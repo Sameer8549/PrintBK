@@ -12,8 +12,6 @@ on:
       - 'PrintBK/staff/**'
       - 'PrintBK/packages/shared/**'
       - 'PrintBK/scripts/release-counter.mjs'
-  tags:
-    - 'counter-v*'
   workflow_dispatch:
 
 permissions:
@@ -40,7 +38,6 @@ jobs:
         uses: pnpm/action-setup@v4
         with:
           version: '10.15.0'
-          run_install: false
 
       - name: Install workspace dependencies
         run: pnpm install --no-frozen-lockfile
@@ -59,8 +56,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'counter-v1.0.1' }
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag --json tagName *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPref
+          if (-not $exists) {
             gh release create $tag --title "PrintBK Counter ($tag)" --notes "Official PrintBK Counter workstation installer."
           }
           gh release upload $tag `
