@@ -1,0 +1,71 @@
+name: Release PrintBK Counter
+
+on:
+  push:
+    branches:
+      - feat/go-live
+      - main
+    paths:
+      - '.github/workflows/release-counter.yml'
+      - 'PrintBK/counter-app/**'
+      - 'PrintBK/agent/**'
+      - 'PrintBK/staff/**'
+      - 'PrintBK/packages/shared/**'
+      - 'PrintBK/scripts/release-counter.mjs'
+  tags:
+    - 'counter-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: PrintBK
+
+jobs:
+  build-and-publish-counter:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '10.15.0'
+          run_install: false
+
+      - name: Install workspace dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build unified web clients and shared package
+        run: pnpm build:client
+
+      - name: Build print agent bundle
+        run: pnpm --filter agent build
+
+      - name: Build and verify Counter NSIS installer
+        run: pnpm release:counter
+
+      - name: Publish Counter installer assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'counter-v1.0.1' }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "PrintBK Counter ($tag)" --notes "Official PrintBK Counter workstation installer."
+          }
+          gh release upload $tag `
+            "counter-app/dist/installer/PrintBK-Counter-Setup-1.0.0.exe" `
+            "counter-app/dist/installer/PrintBK-Counter-Setup.exe" `
+            "counter-app/dist/installer/latest.yml" `
+            "counter-app/dist/installer/checksums.txt" `
+            --clobber
