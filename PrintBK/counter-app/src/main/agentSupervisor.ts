@@ -58,6 +58,9 @@ export class AgentSupervisor extends EventEmitter {
   }
 
   public getStatus(): AgentStatus {
+    if (this.shouldRun && this.child && !this.child.killed) {
+      return this.status === 'offline' ? 'connected' : this.status;
+    }
     return this.status;
   }
 
@@ -73,6 +76,37 @@ export class AgentSupervisor extends EventEmitter {
     if (this.child) {
       this.restart();
     }
+  }
+
+  public updatePrinters(printers: { bw?: string; colour?: string; photo?: string }): void {
+    if (printers.bw !== undefined) this.options.bwPrinter = printers.bw;
+    if (printers.colour !== undefined) this.options.colourPrinter = printers.colour;
+    if (printers.photo !== undefined) this.options.photoPrinter = printers.photo;
+
+    if (this.child && this.child.connected) {
+      try {
+        this.child.send({
+          type: 'update_printers',
+          printerProfiles: {
+            bw: this.options.bwPrinter || '',
+            colour: this.options.colourPrinter || '',
+            photo: this.options.photoPrinter || '',
+          }
+        });
+      } catch (_) {}
+    } else if (this.child) {
+      this.restart();
+    }
+  }
+
+  public wakeAgent(): boolean {
+    if (this.child && this.child.connected) {
+      try {
+        this.child.send({ type: 'poll_now' });
+        return true;
+      } catch (_) {}
+    }
+    return false;
   }
 
   public start(): void {
@@ -177,7 +211,7 @@ export class AgentSupervisor extends EventEmitter {
 
       this.child.stdout?.on('data', (chunk) => {
         const text = chunk.toString();
-        if (text.includes('[Heartbeat] OK') || text.includes('listening')) {
+        if (text.includes('[Heartbeat] OK') || text.includes('listening') || text.includes('printers online') || text.includes('Queue empty') || text.includes('Acquired job') || text.includes('REAL-TIME PRINT AGENT')) {
           this.setStatus('connected');
         }
         if (text.includes('Printing job') || text.includes('Spooling')) {
@@ -208,6 +242,7 @@ export class AgentSupervisor extends EventEmitter {
         if (msg?.type === 'status') {
           this.setStatus(msg.status);
         } else if (msg?.type === 'printers') {
+          this.setStatus('connected');
           this.emit('printers', msg.printers);
         } else if (msg?.type === 'net_fetch_request' && msg.id && msg.url) {
           if (!this.options.fetchHandler) {

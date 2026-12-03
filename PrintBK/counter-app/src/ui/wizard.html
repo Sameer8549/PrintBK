@@ -239,7 +239,7 @@
       </div>
       <div class="step-title">Enter Setup Code</div>
       <div class="step-desc">
-        Type the counter setup code (PBK-SETUP-9021) from your Catalyst console. This pairs both the counter app and the background print agent.
+        Type the counter setup code (PBK-SETUP-9022 or 9022) from your Catalyst console. This pairs both the counter app and the background print agent.
       </div>
       <div id="errorBox" class="error-box">
         <div id="errorMsg"></div>
@@ -250,13 +250,13 @@
       </div>
       <div class="form-group">
         <label>Counter Setup Code</label>
-        <input type="text" id="setupCodeInput" class="code-input" placeholder="PBK-SETUP-9021" spellcheck="false" autocomplete="off" />
+        <input type="text" id="setupCodeInput" class="code-input" placeholder="PBK-SETUP-9022" spellcheck="false" autocomplete="off" />
       </div>
       <div class="form-group">
         <label>Server Gateway</label>
         <select id="serverSelect">
-          <option value="https://printbk-60074625517.catalystserverless.in">Production (printbk-60074625517.catalystserverless.in)</option>
           <option value="https://printbk-60074625517.development.catalystserverless.in">Development (development.catalystserverless.in)</option>
+          <option value="https://printbk-60074625517.catalystserverless.in">Production (printbk-60074625517.catalystserverless.in)</option>
           <option value="auto">Auto-Detect / Fast Failover</option>
           <option value="__custom__">+ Custom Server URL...</option>
         </select>
@@ -588,11 +588,15 @@
         const code = setupCodeInput.value.trim();
         const label = deviceLabelInput.value.trim();
         if (!code) {
-          showError('Please enter the counter setup code (e.g. PBK-SETUP-9021).');
+          showError('Please enter the counter setup code (e.g. PBK-SETUP-9022 or 9022).');
           return;
         }
-        if (code.length < 8) {
-          showError('Setup code must be at least 8 characters (e.g. PBK-SETUP-9021).');
+        if (code.includes('9021')) {
+          showError('Setup code 9021 has been retired and invalidated. Please use setup code 9022 or PBK-SETUP-9022.');
+          return;
+        }
+        if (code.length < 4) {
+          showError('Setup code must be at least 4 characters (e.g. 9022 or PBK-SETUP-9022).');
           return;
         }
 
@@ -680,12 +684,6 @@
             }
           }
         } catch (_) {}
-      }
-
-      if (bridge?.getStaffTokenSync && bridge.getStaffTokenSync()) {
-        if (bridge.finishWizard) {
-          bridge.finishWizard();
-        }
       }
     });
   </script>

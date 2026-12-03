@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.defaultShopConfig = void 0;
+exports.DEFAULT_PHOTO_LAYOUT_RATES = exports.defaultShopConfig = void 0;
 exports.priceOrder = priceOrder;
 exports.computeFilePrintDetails = computeFilePrintDetails;
 const parsePageRange_1 = require("./parsePageRange");
@@ -9,7 +9,7 @@ Object.defineProperty(exports, "defaultShopConfig", { enumerable: true, get: fun
 function roundTo50Paise(val) {
     return Math.round(val * 2) / 2;
 }
-const DEFAULT_PHOTO_LAYOUT_RATES = {
+exports.DEFAULT_PHOTO_LAYOUT_RATES = {
     'Passport 8-up': 40,
     '4×6': 30,
     '1': 10,
@@ -43,16 +43,18 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
                     ? config.rates.photoPassport
                     : (layout === '4×6' && config.rates.photo4x6)
                         ? config.rates.photo4x6
-                        : (config.rates.photoRates?.[layout] ?? DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);
+                        : (config.rates.photoRates?.[layout] ?? exports.DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);
             // Black & white discount: 50% of color rate (minimum ₹5)
             const unitPrice = (colorMode === 'bw')
                 ? Math.max(5, Math.round(baseRate * 0.5))
                 : baseRate;
-            // Paper multiplier (A4: 1, A3: 2, Glossy/Legal: 2 or from paperMultipliers)
-            const paperMult = config.rates.paperMultipliers?.[paper] ?? ((paper === 'A3' || paper === 'Glossy' || paper === 'Legal') ? 2 : 1);
+            // Paper multiplier (4x6 and A4 standard: 1.0, Glossy/A3/Legal: paperMultipliers or 2.0)
+            const paperMult = (paper === '4x6' || paper === 'A4')
+                ? 1
+                : (config.rates.paperMultipliers?.[paper] ?? ((paper === 'A3' || paper === 'Glossy' || paper === 'Legal') ? 2 : 1));
             const totalPerSheet = unitPrice * paperMult;
             const roundedTotal = roundTo50Paise(totalPerSheet * copies);
-            const paperLabel = paper === 'A3' ? ' · A3 Large' : (paper === 'Glossy' || paper === 'Legal') ? ' · Glossy Photo' : '';
+            const paperLabel = paper === 'A3' ? ' · A3 Large' : (paper === '4x6' ? ' · 4×6 Photo' : (paper === 'Glossy' ? ' · Glossy Photo' : ' · Photo Paper'));
             const formulaStr = (paperMult > 1)
                 ? `${copies} sheet${copies > 1 ? 's' : ''} × ₹${unitPrice.toFixed(2)} × ${paperMult} (${paper}) (${colorMode === 'bw' ? 'B&W' : 'Colour'})`
                 : `${copies} sheet${copies > 1 ? 's' : ''} × ₹${unitPrice.toFixed(2)} (${colorMode === 'bw' ? 'B&W' : 'Colour'})`;
@@ -75,7 +77,11 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
         const sided = s.sided ?? 'single';
         const range = s.range ?? 'all';
         const paper = s.paper ?? 'A4';
-        const { pages } = (0, parsePageRange_1.parsePageRange)(range, file.pages || 1);
+        const { pages: rawRangePages } = (0, parsePageRange_1.parsePageRange)(range, file.pages || 1);
+        const separatorSet = new Set(file.separatorPages || []);
+        const pages = separatorSet.size > 0
+            ? rawRangePages.filter(p => !separatorSet.has(p))
+            : rawRangePages;
         let physicalPages = pages.length;
         physicalPages = Math.ceil(physicalPages / nUp);
         if (s.booklet) {
@@ -152,11 +158,11 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
             formulaStr = `${colorPages * copies} pgs × ₹${pricePerPageColor.toFixed(2)}${paperLabel} (Colour) × ${copies} cop${copies > 1 ? 'ies' : 'y'}`;
         }
         else {
-            formulaStr = `${bwPages * copies} pgs × ₹${pricePerPageBW.toFixed(2)}${paperLabel} (${sided === 'double' ? '2-sided' : '1-sided'}) × ${copies} cop${copies > 1 ? 'ies' : 'y'}`;
+            formulaStr = `${bwPages * copies} pgs × ₹${pricePerPageBW.toFixed(2)}${paperLabel} (${sided === 'double' ? '2-2 Double-sided' : '1-1 Single-sided'}) × ${copies} cop${copies > 1 ? 'ies' : 'y'}`;
         }
         const detailStr = (colorPages > 0 && bwPages > 0)
-            ? `${physicalPages} pages (${colorPages * copies} colour, ${bwPages * copies} B&W)${paperLabel ? ` · ${paper}` : ''} · ${sided === 'double' ? 'Double-sided' : 'Single-sided'}${nUp > 1 ? ` · ${nUp}-up` : ''}`
-            : `${physicalPages} pages${paperLabel ? ` · ${paper}` : ''} · ${colorPages > 0 ? 'Colour' : 'B&W'} · ${sided === 'double' ? 'Double-sided' : 'Single-sided'}${nUp > 1 ? ` · ${nUp}-up` : ''}`;
+            ? `${physicalPages} pages (${colorPages * copies} colour, ${bwPages * copies} B&W)${paperLabel ? ` · ${paper}` : ''} · ${sided === 'double' ? '2-2 Double-sided' : '1-1 Single-sided'}${nUp > 1 ? ` · ${nUp}-up` : ''}`
+            : `${physicalPages} pages${paperLabel ? ` · ${paper}` : ''} · ${colorPages > 0 ? 'Colour' : 'B&W'} · ${sided === 'double' ? '2-2 Double-sided' : '1-1 Single-sided'}${nUp > 1 ? ` · ${nUp}-up` : ''}`;
         lines.push({
             id: file.id,
             name: file.name,
@@ -227,8 +233,12 @@ function computeFilePrintDetails(file) {
     const sided = s.sided ?? 'single';
     const range = s.range ?? 'all';
     const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'bw';
-    const { pages } = (0, parsePageRange_1.parsePageRange)(range, file.pages || 1);
-    const colorSet = new Set(s.colorPlan?.colorPages || s.colorPages || []);
+    const { pages: rawRangePages } = (0, parsePageRange_1.parsePageRange)(range, file.pages || 1);
+    const separatorSet = new Set(file.separatorPages || []);
+    const pages = separatorSet.size > 0
+        ? rawRangePages.filter(p => !separatorSet.has(p))
+        : rawRangePages;
+    const colorSet = new Set((s.colorPlan?.colorPages || s.colorPages || []).filter((p) => !separatorSet.has(p)));
     const colorPrintedPages = [];
     const bwPrintedPages = [];
     let colorFaces = 0;

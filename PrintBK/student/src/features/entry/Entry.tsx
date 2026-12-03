@@ -73,7 +73,7 @@ function Entry({
         </div>
       )}
 
-      <Segmented values={["Documents", "Photos", "Other Services"]} selected={tab} onSelect={v => {
+      <Segmented values={["Documents", "Photos", "Report"]} selected={tab} onSelect={v => {
         setTab(v);
         if (v === "Photos") {
           const isPhotoAvail = cfg.services?.photos?.available !== false;
@@ -83,7 +83,7 @@ function Entry({
           }
           openPhoto("");
         }
-        if (v === "Other Services") go("services");
+        if (v === "Report") go("report");
       }} />
       <button
         className="drop-zone"

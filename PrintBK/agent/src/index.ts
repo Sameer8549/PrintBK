@@ -114,12 +114,42 @@ import { loadConfig, saveConfig, AgentConfig } from './config';
 import { discoverPrinters } from './printers';
 import { executeSumatraPrint } from './sumatra';
 import { convertToPdf } from './converter';
-import { processDocumentLayout, PrintPart } from './layout';
+import { processDocumentLayout, expandAndMergePdfParts, PrintPart } from './layout';
 import { generateTestPrintPdf, generateQrPrintPdf } from './testprint';
 import { cleanJobFiles, startSweeper } from './sweeper';
 import { executeDryRunPrint } from './dryrun';
 import { logger } from './logger';
 import { TrayManager } from './tray';
+
+const PLACEHOLDER_PRINTER_NAMES = new Set([
+  '',
+  'none',
+  'null',
+  'undefined',
+  'unassigned',
+  'bw',
+  'colour',
+  'color',
+  'photo',
+  'both',
+  'default printer',
+  'b&w printer',
+  'bw printer',
+  'colour printer',
+  'color printer',
+  'photo printer',
+  'no b&w printer',
+  'no bw printer',
+  'no colour printer',
+  'no color printer',
+  'no photo printer',
+]);
+
+function sanitizePrinterName(name?: string | null): string {
+  const clean = String(name || '').trim();
+  if (!clean || PLACEHOLDER_PRINTER_NAMES.has(clean.toLowerCase())) return '';
+  return clean;
+}
 
 const PID_FILE_PATH = path.resolve(process.cwd(), 'agent.pid');
 
@@ -146,6 +176,26 @@ class PrintAgentDaemon {
   private mixedColourMode: 'split' | 'colour' = 'split';
   private trayManager?: TrayManager;
   private shopSettings?: any;
+  private lastLocalPrinterUpdateAt = 0;
+  private wakePollResolver: (() => void) | null = null;
+  private wakePollTimer: NodeJS.Timeout | null = null;
+  private pendingImmediatePoll = false;
+  private lastSentPrinterSig = '';
+  private lastHeartbeatSentAt = 0;
+  private localPrinterWatchTimer?: NodeJS.Timeout;
+
+  private wakePollLoop(): void {
+    this.pendingImmediatePoll = true;
+    if (this.wakePollTimer) {
+      clearTimeout(this.wakePollTimer);
+      this.wakePollTimer = null;
+    }
+    if (this.wakePollResolver) {
+      const resolve = this.wakePollResolver;
+      this.wakePollResolver = null;
+      resolve();
+    }
+  }
 
   constructor(cliArgs?: string[]) {
     this.config = loadConfig(cliArgs);
@@ -199,6 +249,18 @@ class PrintAgentDaemon {
         if (msg?.type === 'test_print') {
           logger.info(`[Agent] IPC test_print requested for role: ${msg.role || 'bw'}, printer: ${msg.specificPrinter || 'auto'}`);
           await this.triggerLocalTestPrint(msg.specificPrinter || msg.role);
+        } else if (msg?.type === 'update_printers' && msg?.printerProfiles) {
+          const pp = msg.printerProfiles;
+          this.lastLocalPrinterUpdateAt = Date.now();
+          if (pp.bw !== undefined) this.config.printerProfiles.bw = sanitizePrinterName(pp.bw);
+          if (pp.colour !== undefined) this.config.printerProfiles.colour = sanitizePrinterName(pp.colour);
+          if (pp.photo !== undefined) this.config.printerProfiles.photo = sanitizePrinterName(pp.photo);
+          saveConfig({ printerProfiles: this.config.printerProfiles });
+          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
+          await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
+          await this.sendHeartbeat().catch(() => {});
+        } else if (msg?.type === 'poll_now') {
+          this.wakePollLoop();
         } else if (msg?.type === 'shutdown') {
           this.shutdown();
         }
@@ -221,14 +283,24 @@ class PrintAgentDaemon {
     // 3. Initial Heartbeat & Spooler sync
     await this.sendHeartbeat();
 
-    // 4. Start Heartbeat Timer (5s)
-    this.heartbeatTimer = setInterval(() => {
-      this.sendHeartbeat().catch(err => {
-        logger.warn(`[Agent] Heartbeat error: ${err.message}`);
-      });
-    }, this.config.heartbeatIntervalMs);
+    // 4. Local zero-cloud printer change watcher + smart keepalive heartbeat (120s open / 600s closed)
+    this.localPrinterWatchTimer = setInterval(async () => {
+      if (!this.isRunning) return;
+      try {
+        const localPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles);
+        if (process.send) {
+          process.send({ type: 'printers', printers: localPrinters });
+        }
+        const sig = localPrinters.map(p => `${p.name}|${p.role}|${p.online}|${p.status}`).sort().join(';');
+        const isClosed = this.shopSettings?.open === false;
+        const maxIntervalMs = isClosed ? 600000 : Math.max(60000, this.config.heartbeatIntervalMs || 120000);
+        if (sig !== this.lastSentPrinterSig || (Date.now() - this.lastHeartbeatSentAt >= maxIntervalMs)) {
+          await this.sendHeartbeat();
+        }
+      } catch (_) {}
+    }, 20000);
 
-    // 5. Start Adaptive Job Polling Loop
+    // 5. Start Adaptive Event-Driven Job Polling Loop
     this.pollLoop();
 
     // Setup graceful exit
@@ -284,7 +356,10 @@ class PrintAgentDaemon {
   private async sendHeartbeat(): Promise<void> {
     try {
       const printers = await discoverPrinters(this.config.dryRun, this.config.printerProfiles);
+      this.lastSentPrinterSig = printers.map(p => `${p.name}|${p.role}|${p.online}|${p.status}`).sort().join(';');
+      this.lastHeartbeatSentAt = Date.now();
       if (process.send) {
+        process.send({ type: 'status', status: 'connected' });
         process.send({ type: 'printers', printers });
       }
       const res = await agentFetch(`${this.config.apiBase}/server/api/agent/heartbeat`, {
@@ -303,17 +378,39 @@ class PrintAgentDaemon {
       }
 
       if (res.ok) {
+        if (process.send) {
+          process.send({ type: 'status', status: 'connected' });
+        }
+        logger.info(`[Heartbeat] OK - agent connected to ${this.config.apiBase} (${printers.length} printers online)`);
         const body: any = await res.json();
         if (body.shop_settings) {
           this.shopSettings = body.shop_settings;
           if (body.shop_settings.mixed_colour_mode) {
             this.mixedColourMode = body.shop_settings.mixed_colour_mode;
           }
-          if (body.shop_settings.printer_mapping) {
+          if (body.shop_settings.printer_mapping && (Date.now() - this.lastLocalPrinterUpdateAt > 8000)) {
             const pm = body.shop_settings.printer_mapping;
-            if (pm.bw && pm.bw !== 'No B&W printer') this.config.printerProfiles.bw = pm.bw;
-            if (pm.colour && pm.colour !== 'No colour printer') this.config.printerProfiles.colour = pm.colour;
-            if (pm.photo && pm.photo !== 'No photo printer') this.config.printerProfiles.photo = pm.photo;
+            const nextBw = sanitizePrinterName(pm.bw);
+            const nextColour = sanitizePrinterName(pm.colour);
+            const nextPhoto = sanitizePrinterName(pm.photo);
+            let changed = false;
+            if (nextBw && this.config.printerProfiles.bw !== nextBw) {
+              this.config.printerProfiles.bw = nextBw;
+              changed = true;
+            }
+            if (nextColour && this.config.printerProfiles.colour !== nextColour) {
+              this.config.printerProfiles.colour = nextColour;
+              changed = true;
+            }
+            if (nextPhoto && this.config.printerProfiles.photo !== nextPhoto) {
+              this.config.printerProfiles.photo = nextPhoto;
+              changed = true;
+            }
+            if (changed) {
+              saveConfig({ printerProfiles: this.config.printerProfiles });
+              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
+              discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => {});
+            }
           }
         }
         this.trayManager?.updateStatus(`PrintBK Agent (Online - ${printers.length} printer${printers.length > 1 ? 's' : ''})`);
@@ -327,23 +424,45 @@ class PrintAgentDaemon {
   }
 
   private async pollLoop(): Promise<void> {
+    let emptyCycles = 0;
     while (this.isRunning) {
-      let waitMs = this.config.pollIntervalMs;
+      this.pendingImmediatePoll = false;
+      let waitMs = Math.max(10000, this.config.pollIntervalMs || 30000);
       try {
         const hasJob = await this.pollNextJob();
         if (hasJob) {
-          waitMs = 100; // Immediate next cycle if a job was processed
+          emptyCycles = 0;
+          waitMs = 150; // Burst immediately until active print queue drains cleanly
+        } else {
+          emptyCycles++;
+          if (this.shopSettings?.open === false) {
+            waitMs = 120000; // Shop closed: check at most every 2m
+          } else {
+            // Active shop idle: 10s right after activity, easing to 30s steady-state (Counter IPC wakes in <5ms)
+            waitMs = emptyCycles <= 2 ? 10000 : 30000;
+          }
         }
       } catch (err: any) {
         console.warn(`[Agent] Polling cycle error: ${err.message}`);
-        waitMs = 5000;
+        waitMs = 20000;
       }
 
       if (process.argv.includes('--once')) {
         break;
       }
 
-      await new Promise(r => setTimeout(r, waitMs));
+      if (this.pendingImmediatePoll) {
+        continue;
+      }
+
+      await new Promise<void>(resolve => {
+        this.wakePollResolver = resolve;
+        this.wakePollTimer = setTimeout(() => {
+          this.wakePollTimer = null;
+          this.wakePollResolver = null;
+          resolve();
+        }, waitMs);
+      });
     }
   }
 
@@ -553,9 +672,12 @@ class PrintAgentDaemon {
         throw new Error('No document files available for print job');
       }
 
+      const baseSettings = item.payload?.settings || item.payload || {};
+      const fileSpecs = Array.isArray(item.payload?.files) ? item.payload.files : null;
       const allParts: PrintPart[] = [];
 
-      for (const filePath of downloadedFiles) {
+      for (let fileIdx = 0; fileIdx < downloadedFiles.length; fileIdx++) {
+        const filePath = downloadedFiles[fileIdx];
         let pdfPath = filePath;
         const ext = path.extname(filePath).toLowerCase();
         if (ext !== '.pdf') {
@@ -563,8 +685,22 @@ class PrintAgentDaemon {
           tempJobFiles.push(pdfPath);
         }
 
+        const fileSpec = fileSpecs && fileSpecs[fileIdx] ? fileSpecs[fileIdx] : null;
+        const specSettings = fileSpec?.settings ? { ...fileSpec, ...fileSpec.settings } : (fileSpec || {});
+        const effectiveSided = specSettings?.sides || specSettings?.sided || baseSettings.sides || baseSettings.sided || 'single';
+        const resolvedKind = specSettings?.kind || (item.kind === 'report' ? (specSettings.colorMode === 'bw' ? 'document_bw' : specSettings.colorMode === 'colour' || specSettings.colorMode === 'color' ? 'document_colour' : 'report') : item.kind) || baseSettings.kind;
+        const fileOptions = {
+          ...baseSettings,
+          ...specSettings,
+          copies: Number(specSettings?.copies ?? baseSettings.copies ?? 1),
+          sided: effectiveSided,
+          sides: effectiveSided,
+          kind: resolvedKind,
+          separatorPages: specSettings?.separatorPages || baseSettings.separatorPages,
+        };
+
         const buffer = fs.readFileSync(pdfPath);
-        const processed = await processDocumentLayout(buffer, item.payload?.settings || item.payload || {}, this.mixedColourMode, {
+        const processed = await processDocumentLayout(buffer, fileOptions, this.mixedColourMode, {
           orderNumber: item.order_number,
           pickupCode: item.pickup_code
         });
@@ -572,14 +708,17 @@ class PrintAgentDaemon {
         allParts.push(...processed.parts);
       }
 
-      const totalPages = allParts.reduce((acc, p) => acc + p.pageCount, 0);
+      // Expand multi-copy parts directly in PDF bytes (guaranteed physical copies even when Windows drivers ignore Nx)
+      // and merge matching B&W duplex/simplex parts safely without bleeding onto the previous file's sheet.
+      const finalParts = await expandAndMergePdfParts(allParts);
+      const totalPages = finalParts.reduce((acc, p) => acc + p.pageCount, 0);
 
       if (this.config.dryRun) {
         await executeDryRunPrint(
           job.id,
-          job.printer || this.config.printerProfiles.bw,
+          sanitizePrinterName(job.printer) || sanitizePrinterName(this.config.printerProfiles.bw) || 'DryRunPrinter',
           item,
-          allParts,
+          finalParts,
           this.config.dryRunDir,
           async (done, total) => {
             await this.reportProgress(job.id, done, total);
@@ -588,20 +727,36 @@ class PrintAgentDaemon {
       } else {
         // Physical Print via SumatraPDF
         let pagesDoneAcc = 0;
-        const discoveredPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles).catch(() => []);
-        for (const part of allParts) {
-          let targetPrinter = part.role === 'photo'
-            ? (this.config.printerProfiles.photo || this.config.printerProfiles.colour || job.printer)
-            : (part.role === 'colour'
-                ? (this.config.printerProfiles.colour || job.printer)
-                : (this.config.printerProfiles.bw || job.printer));
+        let partIdx = 0;
+        const discoveredPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
+        for (const part of finalParts) {
+          partIdx++;
+          const jobPrinterClean = sanitizePrinterName(job.printer);
+          const profileBw = sanitizePrinterName(this.config.printerProfiles.bw);
+          const profileColour = sanitizePrinterName(this.config.printerProfiles.colour);
+          const profilePhoto = sanitizePrinterName(this.config.printerProfiles.photo);
 
-          const cleanTarget = (targetPrinter || '').trim();
+          // For single-part jobs, prefer an explicit non-placeholder server-assigned job.printer or the updated role profile;
+          // for split mixed jobs (both colour & bw parts), strictly match each part's role profile first.
+          let targetPrinter = '';
+          if (part.role === 'photo') {
+            targetPrinter = profilePhoto || profileColour || (finalParts.length === 1 ? jobPrinterClean : '');
+          } else if (part.role === 'colour') {
+            targetPrinter = (finalParts.length === 1 && jobPrinterClean) ? jobPrinterClean : (profileColour || jobPrinterClean);
+            if (profileColour && profileColour !== jobPrinterClean && finalParts.length === 1) {
+              // Trust whichever is explicitly configured for colour role
+              targetPrinter = profileColour || jobPrinterClean;
+            }
+          } else {
+            targetPrinter = (finalParts.length === 1 && jobPrinterClean && !profileBw) ? jobPrinterClean : (profileBw || jobPrinterClean);
+          }
+
+          const cleanTarget = sanitizePrinterName(targetPrinter);
           const isTargetUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanTarget);
-          
+
           let resolvedPrinter = '';
-          if (!isTargetUuid && cleanTarget && !['bw', 'colour', 'photo', 'both', 'Default Printer'].includes(cleanTarget)) {
-            // 1. Exact match in discovered printers
+          if (!isTargetUuid && cleanTarget) {
+            // 1. Exact match in freshly discovered printers
             const exact = discoveredPrinters.find(p => p.name.toLowerCase() === cleanTarget.toLowerCase());
             if (exact) resolvedPrinter = exact.name;
             // 2. Fuzzy substring match (driver names often have "(Copy 1)" or model prefixes)
@@ -609,20 +764,22 @@ class PrintAgentDaemon {
               const fuzzy = discoveredPrinters.find(p => p.name.toLowerCase().includes(cleanTarget.toLowerCase()) || cleanTarget.toLowerCase().includes(p.name.toLowerCase()));
               if (fuzzy) resolvedPrinter = fuzzy.name;
             }
+            // 3. Trust explicit non-UUID real printer name even if WMI discovery omitted it
+            if (!resolvedPrinter) resolvedPrinter = cleanTarget;
           }
 
           if (!resolvedPrinter) {
-            // 3. Match against configured role profile
-            const profileName = (part.role === 'colour' ? this.config.printerProfiles.colour : (part.role === 'photo' ? (this.config.printerProfiles.photo || this.config.printerProfiles.colour) : this.config.printerProfiles.bw)) || '';
+            // 4. Match against configured role profile
+            const profileName = part.role === 'colour' ? profileColour : (part.role === 'photo' ? (profilePhoto || profileColour) : profileBw);
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
                 || discoveredPrinters.find(p => p.name.toLowerCase().includes(profileName.toLowerCase()) || profileName.toLowerCase().includes(p.name.toLowerCase()));
-              if (profileMatch) resolvedPrinter = profileMatch.name;
+              resolvedPrinter = profileMatch ? profileMatch.name : profileName;
             }
           }
 
           if (!resolvedPrinter) {
-            // 4. Role-based fallback: strictly match printer with corresponding capability
+            // 5. Role-based fallback: match printer with corresponding capability
             const roleMatch = discoveredPrinters.find(p => p.role === part.role)
               || discoveredPrinters.find(p => p.role === 'both');
             if (roleMatch) resolvedPrinter = roleMatch.name;
@@ -630,27 +787,39 @@ class PrintAgentDaemon {
 
           targetPrinter = resolvedPrinter || discoveredPrinters.find(p => p.isDefault)?.name || discoveredPrinters[0]?.name || 'Default Printer';
 
-          const partFile = path.join(this.config.workDir, `print_${job.id}_${part.role}.pdf`);
+          const partFile = path.join(this.config.workDir, `print_${job.id}_part_${partIdx}_${part.role}.pdf`);
           fs.writeFileSync(partFile, part.pdfBytes);
           tempJobFiles.push(partFile);
 
-          const settings = item.payload?.settings || item.payload || {};
-          const duplexMode = settings.sided === 'double'
-            ? (settings.duplexEdge === 'short' ? 'duplexshort' : 'duplexlong')
-            : 'simplex';
-
-          await executeSumatraPrint(
-            partFile,
-            targetPrinter,
-            {
-              copies: Number(settings.copies || 1),
-              duplex: duplexMode,
-              color: (part.role === 'colour' || part.role === 'photo') ? 'color' : 'monochrome',
-              // Map 'Glossy' to 'A4' — SumatraPDF doesn't understand 'Glossy' as a paper size
-              paper: (settings.paper === 'Glossy' || settings.paper === 'glossy') ? 'A4' : (settings.paper || 'A4')
-            },
-            this.config.sumatraPath
+          const duplexMode = part.duplex || (
+            (baseSettings.sides === 'double' || baseSettings.sided === 'double')
+              ? (baseSettings.duplexEdge === 'short' ? 'duplexshort' : 'duplexlong')
+              : 'simplex'
           );
+
+          const isPhotoJob = part.role === 'photo' || (item.kind && item.kind.includes('photo')) || Boolean(baseSettings.isPhotoSheet);
+          let effectivePaper = 'A4';
+          if (isPhotoJob && (baseSettings.paper === 'Glossy' || baseSettings.paper === 'glossy' || baseSettings.paper === '4×6' || baseSettings.paper === '4x6' || baseSettings.photoSize === '4x6' || baseSettings.photoLayout?.includes('4x6') || baseSettings.photoLayout?.includes('4×6'))) {
+            effectivePaper = (baseSettings.photoSize === '4x6' || baseSettings.photoLayout?.includes('4x6') || baseSettings.photoLayout?.includes('4×6') || baseSettings.paper === '4x6' || baseSettings.paper === '4×6') ? '4x6' : 'A4';
+          }
+
+          const remainingCopies = Math.max(1, Number(part.copies || 1));
+          logger.info(`[Agent] Spooling part #${partIdx} role=${part.role} printer="${targetPrinter}" pages=${part.pageCount} copies=${remainingCopies} duplex=${duplexMode}`);
+
+          for (let c = 0; c < remainingCopies; c++) {
+            await executeSumatraPrint(
+              partFile,
+              targetPrinter,
+              {
+                copies: 1,
+                duplex: duplexMode,
+                color: (part.role === 'colour' || part.role === 'photo') ? 'color' : 'monochrome',
+                paper: effectivePaper,
+                scale: 'fit'
+              },
+              this.config.sumatraPath
+            );
+          }
 
           pagesDoneAcc += part.pageCount;
           await this.reportProgress(job.id, pagesDoneAcc, totalPages);
@@ -671,24 +840,65 @@ class PrintAgentDaemon {
 
   private async downloadItemFiles(item: any): Promise<string[]> {
     const downloaded: string[] = [];
-    const fileRefs = Array.isArray(item.file_refs) ? item.file_refs : [];
+    let fileRefs: any[] = [];
+    if (Array.isArray(item.file_refs)) {
+      fileRefs = item.file_refs;
+    } else if (typeof item.file_refs === 'string') {
+      try {
+        const parsed = JSON.parse(item.file_refs);
+        if (Array.isArray(parsed)) fileRefs = parsed;
+        else if (parsed) fileRefs = [parsed];
+      } catch (_) {
+        if (item.file_refs) fileRefs = [item.file_refs];
+      }
+    }
+
+    if (fileRefs.length === 0) {
+      if (Array.isArray(item.payload?.files) && item.payload.files.length > 0) {
+        for (const f of item.payload.files) {
+          if (f.cloudId) fileRefs.push(f.cloudId);
+          else if (f.id) fileRefs.push(f.id);
+        }
+      } else if (item.cloudId) {
+        fileRefs.push(item.cloudId);
+      } else if (item.payload?.cloudId) {
+        fileRefs.push(item.payload.cloudId);
+      } else if (item.payload?.fileId) {
+        fileRefs.push(item.payload.fileId);
+      }
+    }
 
     for (const ref of fileRefs) {
       const fileId = typeof ref === 'string' ? ref : (ref.id || ref.cloudId);
       if (!fileId) continue;
 
       const fileUrl = `${this.config.apiBase}/server/api/files/${fileId}`;
-      const res = await agentFetch(fileUrl, {
-        headers: { 'X-Agent-Token': this.config.agentToken }
-      });
-
-      if (!res.ok) {
-        console.warn(`[Agent] Failed to download file ${fileId} (HTTP ${res.status})`);
-        continue;
+      let buffer: Buffer | null = null;
+      let lastStatus = 0;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        try {
+          const res = await agentFetch(fileUrl, {
+            headers: { 'X-Agent-Token': this.config.agentToken }
+          });
+          lastStatus = res.status;
+          if (res.ok) {
+            const arrayBuf = typeof (res as any).arrayBuffer === 'function' ? await (res as any).arrayBuffer() : await (res as any).buffer();
+            const candidateBuf = Buffer.from(arrayBuf);
+            if (candidateBuf && candidateBuf.length > 0) {
+              buffer = candidateBuf;
+              break;
+            }
+          }
+        } catch (e: any) {
+          console.warn(`[Agent] Download attempt ${attempt}/4 for file ${fileId} failed: ${e.message}`);
+        }
+        await new Promise(r => setTimeout(r, Math.min(500 * attempt, 2000)));
       }
 
-      const arrayBuf = typeof (res as any).arrayBuffer === 'function' ? await (res as any).arrayBuffer() : await (res as any).buffer();
-      const buffer = Buffer.from(arrayBuf);
+      if (!buffer || buffer.length === 0) {
+        console.warn(`[Agent] Failed to download non-empty file ${fileId} after 4 attempts (Last HTTP ${lastStatus})`);
+        continue;
+      }
 
       // Detect authentic extension from magic bytes or payload
       let detectedExt = '.pdf';
@@ -793,6 +1003,8 @@ class PrintAgentDaemon {
     logger.info('\n[Agent] Shutting down agent daemon gracefully...');
     this.isRunning = false;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.localPrinterWatchTimer) clearInterval(this.localPrinterWatchTimer);
+    if (this.wakePollTimer) clearTimeout(this.wakePollTimer);
     if (this.sweeperTimer) clearInterval(this.sweeperTimer);
     this.trayManager?.close();
     cleanJobFiles(this.activeJobTempFiles);

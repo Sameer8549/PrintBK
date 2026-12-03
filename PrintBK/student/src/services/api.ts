@@ -37,18 +37,70 @@ export const api = {
     return defaultShopConfig;
   },
 
-  async uploadFile(file: File): Promise<{ cloudId: string }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    const res = await fetch(`${API_BASE}/upload`, {
-      method: 'POST',
-      body: formData,
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || 'Failed to upload file');
+  async uploadFile(
+    file: File,
+    onProgress?: (percent: number) => void,
+    maxRetries = 3
+  ): Promise<{ cloudId: string }> {
+    let lastError: any = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        const delay = Math.min(800 * Math.pow(1.5, attempt - 1), 3000);
+        await new Promise(r => setTimeout(r, delay));
+      }
+      try {
+        const result = await new Promise<{ cloudId: string }>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `${API_BASE}/upload`, true);
+          xhr.timeout = 45000; // 45 second timeout for low connectivity
+
+          if (xhr.upload && onProgress) {
+            xhr.upload.onprogress = (e) => {
+              if (e.lengthComputable && e.total > 0) {
+                const percent = Math.min(100, Math.round((e.loaded / e.total) * 100));
+                onProgress(percent);
+              }
+            };
+          }
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                const parsed = JSON.parse(xhr.responseText);
+                if (parsed?.cloudId) {
+                  if (onProgress) onProgress(100);
+                  resolve(parsed);
+                } else {
+                  reject(new Error(parsed?.error || 'Invalid upload response from server'));
+                }
+              } catch (e) {
+                reject(new Error('Failed to parse upload response'));
+              }
+            } else {
+              let msg = 'Failed to upload file';
+              try {
+                const err = JSON.parse(xhr.responseText);
+                if (err.error) msg = err.error;
+              } catch (_) {}
+              reject(new Error(msg));
+            }
+          };
+
+          xhr.onerror = () => reject(new Error('Network connection error during file upload'));
+          xhr.ontimeout = () => reject(new Error('Upload timed out due to slow connection'));
+
+          const formData = new FormData();
+          formData.append('file', file);
+          xhr.send(formData);
+        });
+
+        return result;
+      } catch (err: any) {
+        lastError = err;
+        console.warn(`[Upload] Attempt ${attempt + 1}/${maxRetries + 1} failed for ${file.name}:`, err.message);
+      }
     }
-    return res.json();
+    throw lastError || new Error(`Failed to upload ${file.name} after multiple attempts`);
   },
 
   async createOrder(basket: Basket & { payment?: string; expectedTotal?: number; settingsVersion?: number; phone?: string }): Promise<CreateOrderResponse> {

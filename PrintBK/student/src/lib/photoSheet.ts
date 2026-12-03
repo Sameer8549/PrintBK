@@ -4,9 +4,19 @@
  * cutting guidelines, high-contrast B&W processing, and zero-loss reproduction.
  */
 
+export interface SlotTransform {
+  fit?: string;
+  rotation?: number;
+  zoom?: number;
+  offset?: { x: number; y: number };
+  slotScale?: number;
+}
+
 export interface PhotoSheetOptions {
-  primaryFile: File | Blob;
+  primaryFile?: File | Blob | null;
   secondaryFile?: File | Blob | null; // Used for ID / Aadhaar back side
+  slotFiles?: (File | Blob | null)[]; // Optional per-cell uploaded photos
+  slotTransforms?: Record<number, SlotTransform>;
   layout: string;
   colorMode: 'colour' | 'bw';
   zoom: number; // 0 to 100
@@ -62,6 +72,8 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
   const {
     primaryFile,
     secondaryFile,
+    slotFiles = [],
+    slotTransforms = {},
     layout,
     colorMode,
     zoom = 42,
@@ -75,20 +87,34 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
     uiSlotWidth = 115
   } = opts;
 
-  // 1. Load primary image and optional secondary image
-  const primaryImg = await loadImage(primaryFile);
-  const secondaryImg = secondaryFile ? await loadImage(secondaryFile).catch(() => null) : null;
+  // 1. Load per-slot images + primary/secondary fallback images
+  const loadedSlotImgs: (HTMLImageElement | null)[] = await Promise.all(
+    slotFiles.map((f) => (f ? loadImage(f).catch(() => null) : Promise.resolve(null)))
+  );
+  const firstSlotImg = loadedSlotImgs.find((img): img is HTMLImageElement => Boolean(img)) || null;
+  const primaryImg = primaryFile
+    ? await loadImage(primaryFile).catch(() => firstSlotImg)
+    : firstSlotImg;
+  if (!primaryImg) {
+    throw new Error('At least one photo is required for Ultra HD sheet generation');
+  }
+  const secondaryImg = secondaryFile ? await loadImage(secondaryFile).catch(() => null) : (loadedSlotImgs[1] || null);
 
-  // 2. Setup A4 Canvas at 300 DPI
+  // 2. Setup Photographic Substrate at 300 DPI (4x6 photo paper: 1200x1800 / 1800x1200, or A4: 2480x3508)
+  const is4x6 = layout === '4×6' || layout === '4x6';
+  const isLandscapeImg = (primaryImg.naturalWidth || primaryImg.width) > (primaryImg.naturalHeight || primaryImg.height);
+  const sheetW = is4x6 ? (isLandscapeImg ? 1800 : 1200) : A4_W;
+  const sheetH = is4x6 ? (isLandscapeImg ? 1200 : 1800) : A4_H;
+
   const canvas = document.createElement('canvas');
-  canvas.width = A4_W;
-  canvas.height = A4_H;
+  canvas.width = sheetW;
+  canvas.height = sheetH;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Could not get 2D canvas context for Ultra HD sheet');
 
-  // Fill pure white A4 photographic substrate
+  // Fill pure white photographic substrate
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, A4_W, A4_H);
+  ctx.fillRect(0, 0, sheetW, sheetH);
 
   // 3. Compute Slots based on chosen layout
   const slots: SlotRect[] = [];
@@ -104,8 +130,8 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
     const gapY = 80;
     const totalW = cols * slotW + (cols - 1) * gapX;
     const totalH = rows * slotH + (rows - 1) * gapY;
-    const startX = Math.round((A4_W - totalW) / 2);
-    const startY = Math.round((A4_H - totalH) / 2);
+    const startX = Math.round((sheetW - totalW) / 2);
+    const startY = Math.round((sheetH - totalH) / 2);
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
@@ -117,17 +143,9 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
         });
       }
     }
-  } else if (layout === '4×6' || layout === '4x6') {
-    // Two 4 x 6 inch photos (1800 x 1200 px each)
-    const slotW = 1800;
-    const slotH = 1200;
-    const gapY = 140;
-    const totalH = 2 * slotH + gapY;
-    const startX = Math.round((A4_W - slotW) / 2);
-    const startY = Math.round((A4_H - totalH) / 2);
-
-    slots.push({ x: startX, y: startY, w: slotW, h: slotH });
-    slots.push({ x: startX, y: startY + slotH + gapY, w: slotW, h: slotH });
+  } else if (is4x6) {
+    // 4 x 6 inch borderless photo paper fill (zero white border)
+    slots.push({ x: 0, y: 0, w: sheetW, h: sheetH });
   } else if (isCardLayout) {
     // ISO/IEC 7810 ID-1 standard: 85.6 mm x 54.0 mm = 1011 x 638 px at 300 DPI
     const slotW = 1011;
@@ -140,9 +158,8 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
     slots.push({ x: startX, y: startY, w: slotW, h: slotH, isSecondary: false, label: 'FRONT', isCard: true });
     slots.push({ x: startX, y: startY + slotH + gapY, w: slotW, h: slotH, isSecondary: true, label: 'BACK', isCard: true });
   } else if (layout === '1' || layout === 'Resume' || layout === 'Full-page photo') {
-    // Single full A4 photo with 120px safety border
-    const margin = 120;
-    slots.push({ x: margin, y: margin, w: A4_W - 2 * margin, h: A4_H - 2 * margin });
+    // Single full-page photo with 0 margin borderless substrate fill
+    slots.push({ x: 0, y: 0, w: sheetW, h: sheetH });
   } else if (layout === '2') {
     // Two large half-sheet photos
     const margin = 120;
@@ -200,12 +217,18 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
 
   // 4. Render Each Slot
   slots.forEach((slot, index) => {
-    // Determine which image to use for this slot
-    let imgToDraw = primaryImg;
-    if (isCardLayout) {
-      imgToDraw = slot.isSecondary ? (secondaryImg || primaryImg) : primaryImg;
-    } else if (!filledAll && index > 0) {
-      // If user chose not to repeat, only fill the first slot and draw cutting guide outline on others
+    // Determine which image to use for this slot (explicit per-slot photo takes priority)
+    const explicitSlotImg = loadedSlotImgs[index] || null;
+    let imgToDraw: HTMLImageElement | null = explicitSlotImg;
+    if (!imgToDraw) {
+      if (isCardLayout) {
+        imgToDraw = slot.isSecondary ? (secondaryImg || primaryImg) : primaryImg;
+      } else if (filledAll || index === 0) {
+        imgToDraw = primaryImg;
+      }
+    }
+    if (!imgToDraw) {
+      // Leave un-uploaded cell empty with cutting guide outline
       ctx.save();
       ctx.strokeStyle = '#e2e8f0';
       ctx.lineWidth = 2;
@@ -267,30 +290,37 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
     }
     ctx.clip();
 
-    // Calculate transformation
+    // Calculate per-slot transformation (falls back cleanly to sheet defaults)
+    const tr = slotTransforms[index] || {};
+    const sRotation = tr.rotation ?? rotation;
+    const sOffset = tr.offset ?? photoOffset;
+    const sFit = tr.fit ?? fit;
+    const sZoom = tr.zoom ?? zoom;
+    const sSlotScale = tr.slotScale ?? slotScale;
+
     const centerX = slot.x + slot.w / 2;
     const centerY = slot.y + slot.h / 2;
     ctx.translate(centerX, centerY);
 
     // Apply rotation
-    if (rotation !== 0) {
-      ctx.rotate((rotation * Math.PI) / 180);
+    if (sRotation !== 0) {
+      ctx.rotate((sRotation * Math.PI) / 180);
     }
 
     // Apply drag offset
-    const dx = photoOffset.x * offsetScale;
-    const dy = photoOffset.y * offsetScale;
+    const dx = sOffset.x * offsetScale;
+    const dy = sOffset.y * offsetScale;
     ctx.translate(dx, dy);
 
     // Calculate image dimensions and scaling
-    const isRotatedQuarter = rotation === 90 || rotation === 270;
+    const isRotatedQuarter = sRotation === 90 || sRotation === 270;
     const effectiveImgW = isRotatedQuarter ? imgToDraw.naturalHeight : imgToDraw.naturalWidth;
     const effectiveImgH = isRotatedQuarter ? imgToDraw.naturalWidth : imgToDraw.naturalHeight;
 
     let scale = 1;
-    if (fit === 'Fill') {
+    if (sFit === 'Fill') {
       scale = Math.max(slot.w / effectiveImgW, slot.h / effectiveImgH);
-    } else if (fit === 'Fit') {
+    } else if (sFit === 'Fit') {
       scale = Math.min(slot.w / effectiveImgW, slot.h / effectiveImgH);
     } else {
       // Stretch
@@ -298,7 +328,7 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
     }
 
     // Apply zoom and slot scale
-    scale *= (1 + zoom / 180) * (slotScale / 100);
+    scale *= (1 + sZoom / 180) * (sSlotScale / 100);
 
     const drawW = imgToDraw.naturalWidth * scale;
     const drawH = imgToDraw.naturalHeight * scale;

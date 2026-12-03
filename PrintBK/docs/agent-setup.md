@@ -61,7 +61,7 @@ Look for the **PrintBK icon** in the Windows taskbar notification area (bottom-r
 1. On initial startup, if the agent has not yet been paired with your shop, the tray will display a balloon notification:
    > *"PrintBK Agent Needs Setup — Click to configure counter"*
 2. Clicking the notification opens the Staff App pairing page.
-3. The agent automatically submits the shop setup code (`PBK-SETUP-9021` or your custom code) and receives an encrypted device capability token.
+3. The agent automatically submits the shop setup code (`PBK-SETUP-9022` or your custom code) and receives an encrypted device capability token.
 4. The token is persisted securely to `%APPDATA%\PrintBK\agent-config.json` via Windows DPAPI. You will never need to pair again on this PC.
 
 ---

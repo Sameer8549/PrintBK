@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-const staffToken = process.env.STAFF_TOKEN || 'PBK-SETUP-9021';
+const staffToken = process.env.STAFF_TOKEN || 'PBK-SETUP-9022';
 const environments = [
   { name: 'Development', base: 'https://printbk-60074625517.development.catalystserverless.in' },
   { name: 'Production', base: 'https://printbk-60074625517.catalystserverless.in' }
@@ -49,7 +49,7 @@ async function resetEnvironment(env) {
       body: JSON.stringify({
         payments: {
           cash: true,
-          upi: true
+          upi: true,
           upiVpa: 'Q098686787@ybl',
           upiName: 'HKBK Student Point'
         },

@@ -3,9 +3,9 @@ import { HashRouter, Routes, Route, useNavigate, useLocation } from 'react-route
 
 import Entry from '../features/entry/Entry';
 import Uploading from '../features/entry/Uploading';
+import ReportUpload from '../features/entry/ReportUpload';
 import Basket from '../features/basket/Basket';
 import PrintPreview from '../features/preview/PrintPreview';
-import OtherServices from '../features/services/OtherServices';
 import PhotoTool from '../features/photos/PhotoTool';
 import Checkout from '../features/checkout/Checkout';
 import PaymentState from '../features/checkout/PaymentState';
@@ -19,11 +19,6 @@ import History from '../features/history/History';
 import Settings from '../features/settings/Settings';
 import ReceiptSheet from '../features/receipt/ReceiptSheet';
 import ReportSheet from '../features/receipt/ReportSheet';
-import BindingSheet from '../features/services/BindingSheet';
-import LaminationSheet from '../features/services/LaminationSheet';
-import ScanningSheet from '../features/services/ScanningSheet';
-import TypingSheet from '../features/services/TypingSheet';
-import CustomRequestSheet from '../features/services/CustomRequestSheet';
 import BreakdownSheet from '../features/pricing/BreakdownSheet';
 import PrivacyPolicy from '../features/settings/PrivacyPolicy';
 import About from '../features/about/About';
@@ -114,8 +109,9 @@ function RouteMapper() {
       entry: '/',
       basket: '/basket',
       empty: '/basket',
-      services: '/services',
+      report: '/report',
       photo: '/photos',
+      photos: '/photos',
       checkout: '/checkout',
       quoteTicket: '/order/quote',
       orderError: '/order/error',
@@ -139,26 +135,12 @@ function RouteMapper() {
   }, [location.pathname]);
 
   const [sheet, setSheet] = useState<string | null>(null);
-  const [bindingType, setBindingType] = useState<string>("Spiral");
-  const [customNote, setCustomNote] = useState<string>("");
-
-  const addService = (s: any) => {
-    if (!shopOpen) return;
-    basket.addService(s);
-    setSheet(null);
-    navigate('/basket');
-  };
 
   const renderSheet = () => {
     switch (sheet) {
       case 'breakdown': return <BreakdownSheet close={() => setSheet(null)} />;
       case 'receipt':   return <ReceiptSheet setSheet={setSheet as any} services={basket.services as any} />;
       case 'report':    return <ReportSheet close={() => setSheet(null)} />;
-      case 'binding':   return <BindingSheet close={() => setSheet(null)} addService={addService} initialType={bindingType} />;
-      case 'lamination':return <LaminationSheet close={() => setSheet(null)} addService={addService} />;
-      case 'scanning':  return <ScanningSheet close={() => setSheet(null)} addService={addService} />;
-      case 'typing':    return <TypingSheet close={() => setSheet(null)} addService={addService} />;
-      case 'custom':    return <CustomRequestSheet close={() => setSheet(null)} addService={addService} initialNotes={customNote} />;
       default: return null;
     }
   };
@@ -172,8 +154,9 @@ function RouteMapper() {
       <Routes>
         <Route path="/"              element={<Entry go={go} setSheet={setSheet} openPhoto={() => navigate('/photos')} />} />
         <Route path="/basket"        element={<Basket go={go} setSheet={setSheet} />} />
-        <Route path="/services"      element={<OtherServices go={go} setSheet={setSheet} addService={addService} openBinding={(t) => { setBindingType(t); setSheet('binding'); }} openCustom={(t) => { setCustomNote(t); setSheet('custom'); }} />} />
-        <Route path="/photos"        element={<PhotoTool go={go} initialLayout="Passport 8-up" />} />
+        <Route path="/report"        element={<ReportUpload go={go} setSheet={setSheet} />} />
+        <Route path="/services"      element={<ReportUpload go={go} setSheet={setSheet} />} />
+        <Route path="/photos"        element={<PhotoTool go={go} initialLayout="1" />} />
         <Route path="/checkout"      element={<Checkout go={go} setSheet={setSheet} services={[]} />} />
         <Route path="/checkout/:id"  element={<PaymentState go={go} />} />
         <Route path="/pay/:id"       element={<PaymentState go={go} />} />

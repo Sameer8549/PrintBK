@@ -9,39 +9,32 @@ const rootDir = path.resolve(__dirname, '..', '..');
 
 const notes = `### PrintBK Counter — Official Workstation Setup (Windows 64-bit)
 
-Official desktop counter workstation release for HKBK Campus Print Services. Production Go-Live Hardened (v1.0.0, Released November 26, 2026).
+Official desktop counter workstation release for HKBK Campus Print Services. Hardened release (v1.0.0, Updated December 1, 2026).
 
 #### Release Highlights & Verified Fixes
-- **UPILerify Direct-UPI Payment Engine**: Full end-to-end integration of self-hosted open-source UPI payment verification (\`harshavarma02/upilerify\`). Complete removal of legacy payment gateways (Razorpay). Features micro-offset amount generation (e.g., ₹499.03), dynamic vector QR codes, universal UPI intent deep-linking, real-time 3-second bank reconciliation polling, 20-second delayed "I Have Paid" 12-digit UTR manual fallback modal, and HMAC-SHA256 signed webhook processing with idempotent fulfillment.
-- **Enterprise & Institutional Network Hardening**: 
-  - Standardized all desktop agent traffic on Electron's \`net.fetch\` and Chromium network stack (Port 443 HTTPS).
-  - Integrated \`session.defaultSession.setProxy({ mode: 'system' })\` and \`proxy-auto-detect\` to honor institutional PAC scripts, Cyberoam, Sophos, and Fortinet campus firewalls.
-  - Added native proxy authentication dialog handler (\`app.on('login')\`) for LANs requiring proxy credentials.
-  - Dual-stack RFC 8305 Happy Eyeballs with \`app.configureHostResolver\` (\`enableBuiltInResolver: true\`, \`secureDnsMode: 'automatic'\`), safely eliminating legacy IPv4-only pinning.
-  - Comprehensive diagnostic network error mapping (\`ERR_PROXY_CONNECTION_FAILED\`, \`ERR_CERT_AUTHORITY_INVALID\`, \`ERR_INTERNET_DISCONNECTED\`, captive portal detection) with actionable counter UI guidance.
-- **56/56 Physical & Virtual Printer Pipeline Pass**: Complete end-to-end pipeline verified from student upload to Windows print spoolers (SumatraPDF silent engine) across B/W, Colour, Custom Split, and Passport Photo prints.
-- **Role-Aware Exact Hardware Routing**: Counter App and Staff UI explicitly pass selected printer names for B/W (\`PrintBK-BW-Virtual\`), Colour (\`PrintBK-Colour-Virtual\`), and Photo (\`PrintBK-Photo-Virtual\`), preventing colour jobs from inadvertently printing to mono devices.
-- **Clean Slate Protocol & Zero Pre-existing Devices**: Comprehensive system wipe leaving 0 active queue orders and 0 registered counter devices for a fresh, out-of-the-box onboarding experience.
-- **First-Run Workstation Setup**: Seamless pairing with setup code \`PBK-SETUP-9021\`, automatic Windows spooler discovery, and cloud synchronization with \`shop_settings.printer_mapping\`.
-- **Anti-Flapping Heartbeat Sync**: 5-second agent heartbeat with 60-second server threshold (12x buffer) completely eliminates false offline drops on high-latency campus networks.
-- **Student App Cart Resilience**: Hardened file deletion in student basket to prevent blank screen or React hooks order violations on 0 items.
-- **Catalyst Serverless Edge Deployment**: Paginated bulk fetch (\`LIMIT 1, 200\`) and batch updates (\`table.updateRows\`) reduce database operations by >90%.
+- **Zoho Catalyst Free-Tier Optimization & Ultra-Fast Sync**: Replaced aggressive 250ms–1s background polling loops with monotonic epoch caching, pre-ZCQL HTTP \`304\`/\`204\` short-circuits, 15-minute database write throttling for printer/device heartbeats, \`<5ms\` Counter IPC \`poll_now\` instant wakeup for approved jobs, mutation-triggered \`0ms\` Staff UI refresh, and visibility-aware Student polling with \`0ms\` resume when returning from UPI apps.
+- **Simplified Default Print Workflow**: Documents & gallery images default to B&W and 1-1 Single-Sided; **Copies** appears first in settings; Paper size (\`A3\`/\`Legal\`), Orientation, and Image Framing selectors removed for streamlined student and staff experience.
+- **Merged B&W Batch Printing with Sheet Boundary Protection**: Multi-file B&W uploads merge cleanly into a single B&W queue batch and combined PDF spool while inserting duplex blank back-page padding between odd-page files so File 2 never prints onto File 1's page or reverse sheet.
+- **Guaranteed Multi-Copy Expansion**: Multi-copy jobs pre-expand sheet-aligned pages inside PDF bytes (\`<= 300\` pages) or loop spool dispatch, eliminating Windows printer driver drops that printed only 1 copy.
+- **Gallery Image vs PDF Routing Parity & Dynamic Printer Switching**: Gallery images and PDFs both honor selected B&W / Colour mode uniformly, while printer assignments in Staff Settings push immediately over Counter App IPC and \`shop_settings.printer_mapping\` without reverting to stale defaults or overwriting roles on heartbeat.
+- **UPI Payment Enable/Disable Synchronization**: Student Checkout dynamically hides UPI and switches to Cash when disabled by Staff, backed by ETag cache-busting on \`/config\` and validation on \`POST /orders\`.
+- **Enterprise & Institutional Network Hardening**: Standardized Chromium \`net.fetch\`, system PAC/proxy support, RFC 8305 dual-stack resolution, and clean workstation pairing reset (\`PBK-SETUP-9022\`).
 
 #### Direct Downloads
-- **[PrintBK-Counter-Setup.exe](https://github.com/Sameer8549/PrintBK-releases/releases/download/v1.0.0/PrintBK-Counter-Setup.exe)** (100.54 MB)
-- **[PrintBK-Counter-Setup-1.0.0.exe](https://github.com/Sameer8549/PrintBK-releases/releases/download/v1.0.0/PrintBK-Counter-Setup-1.0.0.exe)** (100.54 MB)
+- **[PrintBK-Counter-Setup.exe](https://github.com/Sameer8549/PrintBK-releases/releases/download/v1.0.0/PrintBK-Counter-Setup.exe)** (100.56 MB)
+- **[PrintBK-Counter-Setup-1.0.0.exe](https://github.com/Sameer8549/PrintBK-releases/releases/download/v1.0.0/PrintBK-Counter-Setup-1.0.0.exe)** (100.56 MB)
 
 #### SHA-256 Checksums
 \`\`\`
-78e689511d6cfed4e68cae637920c9f6f03265ac92e0021e109f7a63f1d89785  PrintBK-Counter-Setup.exe
-78e689511d6cfed4e68cae637920c9f6f03265ac92e0021e109f7a63f1d89785  PrintBK-Counter-Setup-1.0.0.exe
+57a9e73f41b6cb8d7a2e6c90edf83ecceb504306c4c92adf2b1c3cb716d11d28  PrintBK-Counter-Setup.exe
+57a9e73f41b6cb8d7a2e6c90edf83ecceb504306c4c92adf2b1c3cb716d11d28  PrintBK-Counter-Setup-1.0.0.exe
 \`\`\`
 
 #### Windows Verification
 \`\`\`powershell
 Get-FileHash "$HOME\\Downloads\\PrintBK-Counter-Setup.exe" -Algorithm SHA256
 \`\`\`
-Expected Hash: \`78e689511d6cfed4e68cae637920c9f6f03265ac92e0021e109f7a63f1d89785\`
+Expected Hash: \`57a9e73f41b6cb8d7a2e6c90edf83ecceb504306c4c92adf2b1c3cb716d11d28\`
 `;
 
 function resolveToken() {

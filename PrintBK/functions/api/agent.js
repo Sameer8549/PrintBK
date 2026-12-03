@@ -54,13 +54,20 @@ async function authenticateAgent(req, res, next) {
     return next();
   }
 
+  // Invalidate any legacy 9021 token immediately
+  if (String(token || '').includes('9021')) {
+    return res.status(401).json({ error: 'Agent token 9021 is retired and invalidated. Re-pair with setup code 9022.' });
+  }
+
   // 1b. Check if token matches setup code directly
   const candidateAgentCodes = [
     process.env.COUNTER_SETUP_CODE,
     process.env.STAFF_SETUP_CODE,
-    'PBK-SETUP-9021',
+    process.env.AGENT_SETUP_CODE,
+    'PBK-SETUP-9022',
+    '9022',
     'dev_test_counter_setup_code_hex_0123456789abcdef'
-  ].filter(Boolean);
+  ].filter(c => c && !c.includes('9021'));
   const tokenUpper = String(token || '').toUpperCase();
   if (candidateAgentCodes.some(c => timingSafeCompare(token, c) || timingSafeCompare(tokenUpper, c.toUpperCase()))) {
     req.agentDevice = { id: 'setup-pass', label: 'Counter Agent PC' };
@@ -75,8 +82,8 @@ async function authenticateAgent(req, res, next) {
     if (cachedDev.revoked === true || String(cachedDev.revoked) === 'true') {
       return res.status(403).json({ error: 'Agent device credential has been revoked' });
     }
-    // Throttle last_seen_at updates to at most once every 60s
-    if (now - (cachedDev.last_seen_at || 0) > 60) {
+    // Throttle last_seen_at updates to at most once every 900s (15m) to save ZCQL writes
+    if (now - (cachedDev.last_seen_at || 0) > 900) {
       cachedDev.last_seen_at = now;
       const catalystApp = getCatalystApp(req);
       const zcql = catalystApp ? catalystApp.zcql() : null;
@@ -144,15 +151,21 @@ router.post('/pair', async (req, res) => {
     return res.status(400).json({ error: 'Setup code is required' });
   }
 
-  const candidateCodes = [
-    process.env.AGENT_SETUP_CODE || 'PBK-SETUP-9021',
-    process.env.STAFF_SETUP_CODE || 'PBK-SETUP-9021',
-    process.env.COUNTER_SETUP_CODE || 'PBK-SETUP-9021',
-    'PBK-SETUP-9021',
-    process.env.AGENT_TOKEN
-  ].filter(Boolean);
+  const cleanSetup = String(setupCode || '').trim();
+  if (cleanSetup.includes('9021')) {
+    return res.status(401).json({ error: 'Setup code 9021 has been retired and invalidated. Use PBK-SETUP-9022 or 9022.' });
+  }
 
-  const matched = candidateCodes.some(code => timingSafeCompare(setupCode.trim(), code.trim()));
+  const candidateCodes = [
+    process.env.AGENT_SETUP_CODE,
+    process.env.STAFF_SETUP_CODE,
+    process.env.COUNTER_SETUP_CODE,
+    'PBK-SETUP-9022',
+    '9022',
+    process.env.AGENT_TOKEN
+  ].filter(c => c && !c.includes('9021'));
+
+  const matched = candidateCodes.some(code => timingSafeCompare(cleanSetup, code.trim()) || timingSafeCompare(cleanSetup.toUpperCase(), code.trim().toUpperCase()));
   if (!matched) {
     return res.status(401).json({ error: 'Invalid agent setup code' });
   }
@@ -213,43 +226,7 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
 
-    // Process and upsert printers
-    if (Array.isArray(printers)) {
-      for (const p of printers) {
-        if (!p.name) continue;
-        const pName = String(p.name).trim();
-        const pRole = p.role || 'both';
-        const pOnline = p.online !== false;
-        const pStatus = p.status || (pOnline ? 'ready' : 'offline');
-        const pPaper = JSON.stringify(p.paper_info || {});
-        const pTray = JSON.stringify(p.tray_info || {});
-
-        if (zcql) {
-          try {
-            const existing = await zcql.executeZCQLQuery(
-              `SELECT id FROM printers WHERE name = '${esc(pName)}' LIMIT 1`
-            );
-            if (existing && existing.length > 0) {
-              const pid = existing[0].printers.id;
-              await zcql.executeZCQLQuery(
-                `UPDATE printers SET role = '${esc(pRole)}', online = ${pOnline}, status = '${esc(pStatus)}', paper_info = '${esc(pPaper)}', tray_info = '${esc(pTray)}', last_seen = ${now} WHERE id = '${pid}'`
-              );
-            } else {
-              const newId = crypto.randomUUID();
-              await zcql.executeZCQLQuery(
-                `INSERT INTO printers (id, name, role, online, status, paper_info, tray_info, last_seen) VALUES ('${newId}', '${esc(pName)}', '${esc(pRole)}', ${pOnline}, '${esc(pStatus)}', '${esc(pPaper)}', '${esc(pTray)}', ${now})`
-              );
-            }
-          } catch (_) {
-            memPrinters.set(pName, { name: pName, role: pRole, online: pOnline, status: pStatus, paper_info: pPaper, tray_info: pTray, last_seen: now });
-          }
-        } else {
-          memPrinters.set(pName, { name: pName, role: pRole, online: pOnline, status: pStatus, paper_info: pPaper, tray_info: pTray, last_seen: now });
-        }
-      }
-    }
-
-    // Fetch shop settings
+    // Fetch authoritative shop settings from warm RAM cache first (refreshes from ZCQL at most every 120s unless invalidated)
     let shopSettings = {
       mixed_colour_mode: 'split',
       delete_delay_minutes: 5,
@@ -257,20 +234,123 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
       printer_mapping: {}
     };
 
-    if (zcql) {
+    const memShop = global.__printbk_shop_settings;
+    const memEpochs = global.__printbk_epochs || {};
+    if (memShop) {
+      const memInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
+      shopSettings = {
+        mixed_colour_mode: memShop.mixed_colour_mode || 'split',
+        delete_delay_minutes: Number(memShop.delete_delay_minutes || 5),
+        open: memShop.open !== false && String(memShop.open) !== 'false',
+        printer_mapping: memInfo.printer_mapping || {}
+      };
+    }
+
+    const configNeedsDb = !memShop || !memEpochs._loadedConfigAt || (now - memEpochs._loadedConfigAt >= 120);
+    if (zcql && configNeedsDb) {
       try {
-        const settingsRows = await zcql.executeZCQLQuery(`SELECT mixed_colour_mode, delete_delay_minutes, open, shop_info FROM shop_settings LIMIT 1`);
+        const settingsRows = await zcql.executeZCQLQuery(`SELECT mixed_colour_mode, delete_delay_minutes, open, shop_info, updated_at FROM shop_settings WHERE id = 'default' LIMIT 1`);
         if (settingsRows && settingsRows.length > 0) {
           const s = settingsRows[0].shop_settings;
           const sInfo = typeof s.shop_info === 'string' ? JSON.parse(s.shop_info || '{}') : (s.shop_info || {});
-          shopSettings = {
-            mixed_colour_mode: s.mixed_colour_mode || 'split',
-            delete_delay_minutes: Number(s.delete_delay_minutes || 5),
-            open: s.open !== false && String(s.open) !== 'false',
-            printer_mapping: sInfo.printer_mapping || {}
-          };
+          const dbUpdated = Number(s.updated_at || 0);
+          const memUpdated = Number(memShop?.updated_at || 0);
+          if (!memShop || dbUpdated >= memUpdated) {
+            shopSettings = {
+              mixed_colour_mode: s.mixed_colour_mode || 'split',
+              delete_delay_minutes: Number(s.delete_delay_minutes || 5),
+              open: s.open !== false && String(s.open) !== 'false',
+              printer_mapping: sInfo.printer_mapping || {}
+            };
+          }
         }
+        memEpochs._loadedConfigAt = now;
       } catch (_) {}
+    }
+
+    const pm = shopSettings.printer_mapping || {};
+    let printersChanged = false;
+
+    // Process and upsert printers while throttling redundant ZCQL writes (only write on change or every 15m)
+    if (Array.isArray(printers)) {
+      for (const p of printers) {
+        if (!p.name) continue;
+        const pName = String(p.name).trim();
+        const existingMem = memPrinters.get(pName);
+        let pRole = p.role || 'both';
+        if (pm.bw && pm.bw === pName) pRole = 'bw';
+        else if (pm.colour && pm.colour === pName) pRole = 'colour';
+        else if (pm.photo && pm.photo === pName) pRole = 'photo';
+        else if (existingMem?.role && ['bw', 'colour', 'photo', 'none'].includes(existingMem.role)) {
+          pRole = existingMem.role;
+        }
+
+        const pOnline = p.online !== false;
+        const pStatus = p.status || (pOnline ? 'ready' : 'offline');
+        const pPaper = JSON.stringify(p.paper_info || {});
+        const pTray = JSON.stringify(p.tray_info || {});
+        const nextSig = `${pRole}|${pOnline}|${pStatus}`;
+        const prevSig = existingMem?._sig || '';
+        const needsDbSync = !existingMem || prevSig !== nextSig || (now - (existingMem._dbSyncedAt || 0) >= 900);
+
+        if (!existingMem || prevSig !== nextSig) {
+          printersChanged = true;
+        }
+
+        // Always update in-memory printer store immediately
+        memPrinters.set(pName, {
+          name: pName,
+          role: pRole,
+          online: pOnline,
+          status: pStatus,
+          paper_info: pPaper,
+          tray_info: pTray,
+          last_seen: now,
+          _sig: nextSig,
+          _dbSyncedAt: existingMem?._dbSyncedAt || 0
+        });
+
+        if (zcql && needsDbSync) {
+          try {
+            const existing = await zcql.executeZCQLQuery(
+              `SELECT id, role FROM printers WHERE name = '${esc(pName)}' LIMIT 1`
+            );
+            if (existing && existing.length > 0) {
+              const pid = existing[0].printers.id;
+              const existingDbRole = existing[0].printers.role;
+              const finalRole = (pm.bw === pName || pm.colour === pName || pm.photo === pName) ? pRole : (existingDbRole || pRole);
+              memPrinters.set(pName, {
+                name: pName,
+                role: finalRole,
+                online: pOnline,
+                status: pStatus,
+                paper_info: pPaper,
+                tray_info: pTray,
+                last_seen: now,
+                _sig: `${finalRole}|${pOnline}|${pStatus}`,
+                _dbSyncedAt: now
+              });
+              await zcql.executeZCQLQuery(
+                `UPDATE printers SET role = '${esc(finalRole)}', online = ${pOnline}, status = '${esc(pStatus)}', paper_info = '${esc(pPaper)}', tray_info = '${esc(pTray)}', last_seen = ${now} WHERE id = '${pid}'`
+              );
+            } else {
+              const newId = crypto.randomUUID();
+              await zcql.executeZCQLQuery(
+                `INSERT INTO printers (id, name, role, online, status, paper_info, tray_info, last_seen) VALUES ('${newId}', '${esc(pName)}', '${esc(pRole)}', ${pOnline}, '${esc(pStatus)}', '${esc(pPaper)}', '${esc(pTray)}', ${now})`
+              );
+              const cur = memPrinters.get(pName);
+              if (cur) cur._dbSyncedAt = now;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (printersChanged && global.__printbk_bumpEpoch) {
+      global.__printbk_bumpEpoch('printers');
+      if (global.__printbk_invalidateCachedQueue) {
+        await global.__printbk_invalidateCachedQueue(catalystApp).catch(() => {});
+      }
     }
 
     res.json({
@@ -291,9 +371,20 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
     const zcql = catalystApp ? catalystApp.zcql() : null;
     const now = nowSec();
 
-    // 1. Check for queued print jobs
+    const epochs = global.__printbk_epochs || { _jobsDirty: true, _lastAgentDbPoll: 0 };
+
+    // 1. Check in-memory queued print jobs FIRST (0 ZCQL ops)
     let queuedJob = null;
-    if (zcql) {
+    for (const [id, j] of memPrintJobs) {
+      if (j.status === 'queued') {
+        queuedJob = { ...j, id };
+        break;
+      }
+    }
+
+    // Only hit ZCQL for queued print jobs when dirty or multi-container 30s safety refresh elapsed
+    const shouldPollDb = zcql && !queuedJob && (epochs._jobsDirty || (now - (epochs._lastAgentDbPoll || 0) >= 30));
+    if (shouldPollDb) {
       try {
         const jobRows = await zcql.executeZCQLQuery(
           `SELECT id, item_id, attempt, status, printer FROM print_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1`
@@ -302,14 +393,6 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
           queuedJob = jobRows[0].print_jobs;
         }
       } catch (_) {}
-    }
-    if (!queuedJob) {
-      for (const [id, j] of memPrintJobs) {
-        if (j.status === 'queued') {
-          queuedJob = { ...j, id };
-          break;
-        }
-      }
     }
 
     if (queuedJob) {
@@ -399,9 +482,15 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
       });
     }
 
-    // 2. Check for early preparation items
+    // 2. Check for early preparation items (memory-first; only scan ZCQL when shouldPollDb)
     let prepItem = null;
-    if (zcql) {
+    for (const it of memOrderItems.values()) {
+      if (it.status === 'preparing') {
+        prepItem = it;
+        break;
+      }
+    }
+    if (!prepItem && shouldPollDb) {
       try {
         const itemRows = await zcql.executeZCQLQuery(
           `SELECT id, order_id, kind, status, payload, price, file_refs, printer_role FROM order_items WHERE status = 'preparing' LIMIT 1`
@@ -410,6 +499,11 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
           prepItem = itemRows[0].order_items;
         }
       } catch (_) {}
+    }
+
+    if (shouldPollDb && !queuedJob && !prepItem) {
+      epochs._jobsDirty = false;
+      epochs._lastAgentDbPoll = now;
     }
 
     if (prepItem) {
@@ -557,16 +651,17 @@ router.post('/jobs/:id/complete', async (req, res) => {
       itemId = j.item_id || j.itemId;
     }
 
-    // Fetch delete delay from settings
-    let deleteDelayMinutes = 5;
-    if (zcql) {
+    // Fetch delete delay from warm shop settings first (avoid extra ZCQL query on every job completion)
+    let deleteDelayMinutes = Number(global.__printbk_shop_settings?.delete_delay_minutes || 0);
+    if (!deleteDelayMinutes && zcql) {
       try {
-        const sRows = await zcql.executeZCQLQuery(`SELECT delete_delay_minutes FROM shop_settings LIMIT 1`);
+        const sRows = await zcql.executeZCQLQuery(`SELECT delete_delay_minutes FROM shop_settings WHERE id = 'default' LIMIT 1`);
         if (sRows && sRows.length > 0) {
           deleteDelayMinutes = Number(sRows[0].shop_settings.delete_delay_minutes || 5);
         }
       } catch (_) {}
     }
+    if (!deleteDelayMinutes) deleteDelayMinutes = 5;
     const deleteAfter = now + (deleteDelayMinutes * 60);
 
     // Update in-memory structures
@@ -727,8 +822,17 @@ router.post('/jobs/:id/status', async (req, res) => {
       it.delete_after = now + 300;
     }
     if (ord) {
-      ord.status = 'ready';
-      ord.updated_at = now;
+      let allDone = true;
+      for (const item of memOrderItems.values()) {
+        if (item.order_id === it?.order_id && !['printed', 'done', 'failed', 'cancelled'].includes(item.status)) {
+          allDone = false;
+          break;
+        }
+      }
+      if (allDone) {
+        ord.status = 'ready';
+        ord.updated_at = now;
+      }
     }
 
     if (zcql) {
@@ -741,7 +845,12 @@ router.post('/jobs/:id/status', async (req, res) => {
           const itemRows = await zcql.executeZCQLQuery(`SELECT order_id FROM order_items WHERE id = '${esc(itemId)}'`);
           if (itemRows && itemRows.length > 0) {
             const orderId = itemRows[0].order_items.order_id;
-            await zcql.executeZCQLQuery(`UPDATE orders SET status = 'ready', updated_at = ${now} WHERE id = '${esc(orderId)}'`);
+            const remainingRows = await zcql.executeZCQLQuery(
+              `SELECT id FROM order_items WHERE order_id = '${esc(orderId)}' AND status NOT IN ('printed', 'done', 'failed', 'cancelled')`
+            );
+            if (!remainingRows || remainingRows.length === 0) {
+              await zcql.executeZCQLQuery(`UPDATE orders SET status = 'ready', updated_at = ${now} WHERE id = '${esc(orderId)}'`);
+            }
           }
         }
       } catch (_) {}

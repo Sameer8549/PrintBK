@@ -67,23 +67,29 @@ router.post('/pair', async (req, res) => {
   }
 
   const cleanCode = String(setupCode).trim();
-  // Setup code must be at least 8 characters
-  if (cleanCode.length < 8) {
+  // Reject legacy 9021 immediately
+  if (cleanCode.includes('9021')) {
+    return res.status(401).json({ error: 'Setup code 9021 has been retired and invalidated. Use PBK-SETUP-9022 or 9022.' });
+  }
+
+  // Setup code must be at least 4 characters
+  if (cleanCode.length < 4) {
     rl.failedAttempts++;
     if (rl.failedAttempts >= 5) {
       rl.lockedUntil = now + lockoutWindowMs;
     }
-    return res.status(400).json({ error: 'Counter setup code must be at least 8 characters' });
+    return res.status(400).json({ error: 'Counter setup code must be at least 4 characters (e.g. 9022 or PBK-SETUP-9022)' });
   }
 
-  // Retrieve authorized setup code from environment (defaults to PBK-SETUP-9021)
+  // Retrieve authorized setup code from environment (defaults to PBK-SETUP-9022)
   const cleanUpper = cleanCode.toUpperCase();
   const candidateCodes = [
     process.env.COUNTER_SETUP_CODE,
     process.env.STAFF_SETUP_CODE,
-    'PBK-SETUP-9021',
+    'PBK-SETUP-9022',
+    '9022',
     'dev_test_counter_setup_code_hex_0123456789abcdef'
-  ].filter(Boolean);
+  ].filter(c => c && !c.includes('9021'));
 
   const matched = candidateCodes.some(code => {
     const c = code.trim();

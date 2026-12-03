@@ -55,6 +55,18 @@ export const ShopConfigSchema = z.object({
 export type ShopConfig = z.infer<typeof ShopConfigSchema>;
 
 
+export const MergedSegmentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  startPage: z.number(),
+  endPage: z.number(),
+  contentPages: z.number(),
+  separatorPage: z.number().optional(),
+  isPpt: z.boolean().optional(),
+  naturalOrientation: z.enum(['portrait', 'landscape']).optional(),
+});
+export type MergedSegment = z.infer<typeof MergedSegmentSchema>;
+
 export const ColorPlanSchema = z.object({
   mode: z.enum(['bw', 'colour', 'color', 'auto', 'custom']).default('bw'),
   colorPages: z.array(z.number()).default([])
@@ -76,16 +88,24 @@ export const PrintFileSchema = z.object({
     rotation: z.number().optional()
   })).optional(),
   cloudId: z.string().optional(),
+  uploadProgress: z.number().optional(),
+  uploadStatus: z.enum(['pending', 'uploading', 'completed', 'error']).optional(),
+  uploadError: z.string().optional(),
   isPhotoSheet: z.boolean().optional(),
   photoLayout: z.string().optional(),
   photoUnitPrice: z.number().optional(),
   previewUrl: z.string().optional(),
+  isMergedDocument: z.boolean().optional(),
+  isReport: z.boolean().optional(),
+  hasPpt: z.boolean().optional(),
+  separatorPages: z.array(z.number()).optional(),
+  mergedSegments: z.array(MergedSegmentSchema).optional(),
   settings: z.object({
     copies: z.number().default(1),
     colorMode: z.enum(['bw', 'color', 'colour', 'auto', 'custom']).default('bw'),
     colorPlan: ColorPlanSchema.optional(),
     sided: z.enum(['single', 'double']).default('single'),
-    paper: z.enum(['A4', 'A3', 'Legal', 'Glossy']).default('A4'),
+    paper: z.enum(['A4', 'A3', 'Legal', 'Glossy', '4x6']).default('A4'),
     orientation: z.enum(['portrait', 'landscape', 'auto']).default('auto'),
     nUp: z.number().default(1),
     layout: z.enum(['standard', 'handout', 'booklet']).default('standard'),
@@ -134,6 +154,7 @@ export const OrderItemTypeSchema = z.enum([
   'document_bw',
   'document_colour',
   'photo',
+  'report',
   'binding',
   'lamination',
   'scanning',
@@ -167,15 +188,29 @@ export const DocumentBwSpecsSchema = z.object({
   pages: z.number(),
   copies: z.number().default(1),
   sides: z.enum(['single', 'double']).default('single'),
-  paper: z.enum(['A4', 'A3', 'Legal', 'Glossy']).default('A4'),
+  sided: z.enum(['single', 'double']).optional(),
+  paper: z.enum(['A4', 'A3', 'Legal', 'Glossy', '4x6']).default('A4'),
   orientation: z.enum(['portrait', 'landscape', 'auto']).default('auto'),
   nUp: z.number().default(1),
   duplexEdge: z.enum(['long', 'short']).optional(),
   fileId: z.string(),
   cloudId: z.string().optional(),
   originalFilename: z.string(),
-  layout: z.enum(['standard', 'handout', 'booklet']).default('standard')
-});
+  layout: z.enum(['standard', 'handout', 'booklet']).default('standard'),
+  colorMode: z.enum(['bw', 'color', 'colour', 'auto', 'custom']).optional(),
+  range: z.string().optional(),
+  pageRotations: z.record(z.string(), z.number()).optional(),
+  mergedBatch: z.boolean().optional(),
+  isMergedDocument: z.boolean().optional(),
+  isReport: z.boolean().optional(),
+  hasPpt: z.boolean().optional(),
+  separatorPages: z.array(z.number()).optional(),
+  mergedSegments: z.array(MergedSegmentSchema).optional(),
+  fileCount: z.number().optional(),
+  totalSheets: z.number().optional(),
+  files: z.array(z.any()).optional(),
+  fileRefs: z.array(z.string()).optional()
+}).passthrough();
 export type DocumentBwSpecs = z.infer<typeof DocumentBwSpecsSchema>;
 
 export const DocumentColourSpecsSchema = DocumentBwSpecsSchema.extend({

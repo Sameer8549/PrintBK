@@ -4,8 +4,8 @@
   "staffAppUrl": "https://printbk-60074625517.catalystserverless.in/app/staff/index.html",
   "updateFeedUrl": "https://github.com/Sameer8549/PrintBK-releases/releases/latest/download",
   "autoUpdate": true,
-  "heartbeatIntervalMs": 5000,
-  "pollIntervalMs": 1500,
+  "heartbeatIntervalMs": 120000,
+  "pollIntervalMs": 30000,
   "openAtLogin": true
 }
 

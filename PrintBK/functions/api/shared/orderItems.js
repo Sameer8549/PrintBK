@@ -12,6 +12,7 @@ const parsePageRange_1 = require("./parsePageRange");
 function basketToOrderItems(basket, cfg) {
     const config = cfg || defaultConfig_1.defaultShopConfig;
     const items = [];
+    const reportEntries = [];
     const processedPhotoFileIds = new Set();
     // 1. Process files
     for (const file of basket.files || []) {
@@ -27,10 +28,7 @@ function basketToOrderItems(basket, cfg) {
             : undefined;
         const isPhoto = Boolean(file.isPhotoSheet ||
             file.photoLayout ||
-            // paper check removed — photo items identified by isPhotoSheet/photoLayout flags
-            // s.paper === 'Glossy' ||
-            s.photoSize ||
-            /\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name));
+            s.photoSize);
         if (isPhoto) {
             // Photo Item strictly for Photos counter queue
             const layoutKey = file.photoLayout || (s.photoSize === '8x8' ? '8×8 Square' : s.photoSize === '4x6' ? '4×6' : 'Full Sheet Photo');
@@ -41,12 +39,20 @@ function basketToOrderItems(basket, cfg) {
                     : 'A4';
             const photoRate = (typeof file.photoUnitPrice === 'number' && file.photoUnitPrice > 0)
                 ? file.photoUnitPrice
-                : config.rates.photoRates?.[layoutKey] ?? config.rates.photo4x6 ?? 20;
+                : (layoutKey === 'Passport 8-up' && config.rates.photoPassport)
+                    ? config.rates.photoPassport
+                    : (layoutKey === '4×6' && config.rates.photo4x6)
+                        ? config.rates.photo4x6
+                        : (config.rates.photoRates?.[layoutKey] ?? pricing_1.DEFAULT_PHOTO_LAYOUT_RATES[layoutKey] ?? 20);
             const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
             const photoPrice = (colorMode === 'bw') ? Math.max(5, Math.round(photoRate * 0.5)) : photoRate;
-            const totalPhotoPrice = photoPrice * copies;
+            const paperMult = (s.paper === '4x6' || s.paper === 'A4')
+                ? 1
+                : (config.rates.paperMultipliers?.[s.paper] ?? ((s.paper === 'A3' || s.paper === 'Glossy' || s.paper === 'Legal') ? 2 : 1));
+            const totalPhotoPrice = photoPrice * paperMult * copies;
             const specs = {
                 size,
+                paper: size === '4x6' ? '4x6' : 'A4',
                 paperType: 'glossy',
                 copies,
                 fileId: file.id,
@@ -81,16 +87,26 @@ function basketToOrderItems(basket, cfg) {
             continue;
         }
         const details = (0, pricing_1.computeFilePrintDetails)(file);
-        const { pages } = (0, parsePageRange_1.parsePageRange)(s.range ?? 'all', file.pages || 1);
+        const { pages: rawRangePages } = (0, parsePageRange_1.parsePageRange)(s.range ?? 'all', file.pages || 1);
+        const separatorSet = new Set(file.separatorPages || []);
+        const pages = separatorSet.size > 0
+            ? rawRangePages.filter(p => !separatorSet.has(p))
+            : rawRangePages;
         // Compute pricing matching calculateOrderPrice
         let physicalPages = pages.length;
         physicalPages = Math.ceil(physicalPages / nUp);
         if (s.booklet) {
             physicalPages = Math.ceil(pages.length / 4) * 2;
         }
-        let sheets = physicalPages;
+        // Total printed sheets including blank separator sheets (so counter staples accurate physical sheets)
+        const printedPageCount = rawRangePages.length;
+        let printedPhysicalPages = Math.ceil(printedPageCount / nUp);
+        if (s.booklet) {
+            printedPhysicalPages = Math.ceil(printedPageCount / 4) * 2;
+        }
+        let sheets = printedPhysicalPages;
         if (sided === 'double') {
-            sheets = Math.ceil(physicalPages / 2);
+            sheets = Math.ceil(printedPhysicalPages / 2);
         }
         const totalSheets = sheets * copies;
         let colorPages = 0;
@@ -145,13 +161,61 @@ function basketToOrderItems(basket, cfg) {
         const colourSubtotal = colorPages * pricePerPageColor * copies;
         const fileTotal = Math.round((bwSubtotal + colourSubtotal) * 100) / 100;
         const unitPrice = Math.round((fileTotal / copies) * 100) / 100;
+        // Check if report upload item (each report file preserves its own settings without merging,
+        // and agent sends report B&W & Colour streams separately inside the same order)
+        if (Boolean(file.isReport)) {
+            reportEntries.push({
+                id: file.id,
+                fileId: file.id,
+                cloudId: file.cloudId,
+                name: file.name,
+                originalFilename: file.name,
+                pages: file.pages || 1,
+                contentPages: pages.length,
+                copies,
+                sides: sided,
+                sided,
+                paper,
+                orientation,
+                nUp,
+                duplexEdge,
+                layout,
+                colorMode,
+                range: s.range ?? 'all',
+                pageRotations: s.pageRotations || {},
+                colorPlan: details.colorPlan,
+                bwPagesCount: details.bwPrintedPages.length,
+                colourPagesCount: details.colorPrintedPages.length,
+                totalSheets,
+                bwSubtotal: Math.round(bwSubtotal * 100) / 100,
+                colourSubtotal: Math.round(colourSubtotal * 100) / 100,
+                lineTotal: fileTotal,
+                settings: {
+                    ...s,
+                    copies,
+                    colorMode,
+                    colorPlan: details.colorPlan,
+                    sided,
+                    sides: sided,
+                    paper,
+                    orientation,
+                    nUp,
+                    range: s.range ?? 'all',
+                    pageRotations: s.pageRotations || {},
+                    totalSheets,
+                },
+            });
+            continue;
+        }
         // Check if colour item or pure B&W
         const hasColour = colorPages > 0 || details.colorPrintedPages.length > 0;
         if (hasColour) {
             const specs = {
                 pages: file.pages || 1,
+                contentPages: pages.length,
                 copies,
                 sides: sided,
+                sided,
                 paper,
                 orientation,
                 nUp,
@@ -160,9 +224,17 @@ function basketToOrderItems(basket, cfg) {
                 cloudId: file.cloudId,
                 originalFilename: file.name,
                 layout,
+                colorMode: colorMode,
+                range: s.range ?? 'all',
+                pageRotations: s.pageRotations || {},
+                totalSheets,
                 colorPlan: details.colorPlan,
                 bwPagesCount: details.bwPrintedPages.length,
-                colourPagesCount: details.colorPrintedPages.length
+                colourPagesCount: details.colorPrintedPages.length,
+                isMergedDocument: Boolean(file.isMergedDocument),
+                hasPpt: Boolean(file.hasPpt),
+                separatorPages: file.separatorPages,
+                mergedSegments: file.mergedSegments,
             };
             const colorDesc = specs.bwPagesCount > 0
                 ? `Colour (${specs.colourPagesCount} colour, ${specs.bwPagesCount} B&W)`
@@ -192,8 +264,10 @@ function basketToOrderItems(basket, cfg) {
         else {
             const specs = {
                 pages: file.pages || 1,
+                contentPages: pages.length,
                 copies,
                 sides: sided,
+                sided,
                 paper,
                 orientation,
                 nUp,
@@ -201,7 +275,15 @@ function basketToOrderItems(basket, cfg) {
                 fileId: file.id,
                 cloudId: file.cloudId,
                 originalFilename: file.name,
-                layout
+                layout,
+                colorMode: 'bw',
+                range: s.range ?? 'all',
+                pageRotations: s.pageRotations || {},
+                totalSheets,
+                isMergedDocument: Boolean(file.isMergedDocument),
+                hasPpt: Boolean(file.hasPpt),
+                separatorPages: file.separatorPages,
+                mergedSegments: file.mergedSegments,
             };
             const sidesDesc = sided === 'double' ? `2-sided, ${duplexEdge}-edge` : '1-sided';
             const printInstructions = `${paper}, B&W, ${sidesDesc}, ${nUp}-up, ${copies} ${copies > 1 ? 'copies' : 'copy'}`;
@@ -222,6 +304,149 @@ function basketToOrderItems(basket, cfg) {
             };
             items.push(schemas_1.OrderItemSchema.parse(item));
         }
+    }
+    // 1b. Merge multiple B&W documents in the same order into one combined B&W batch item
+    // Preserves each file's exact pages/copies/sides so agent separates each file onto fresh sheets without bleeding
+    const bwDocIndices = [];
+    for (let idx = 0; idx < items.length; idx++) {
+        if (items[idx].type === 'document_bw') {
+            bwDocIndices.push(idx);
+        }
+    }
+    if (bwDocIndices.length > 1) {
+        const bwItems = bwDocIndices.map(i => items[i]);
+        const mergedFiles = bwItems.map((it) => {
+            const sp = it.specifications || {};
+            return {
+                id: sp.fileId || it.id,
+                fileId: sp.fileId || it.id,
+                cloudId: sp.cloudId,
+                name: sp.originalFilename || it.title,
+                pages: Number(sp.pages || 1),
+                pageCount: Number(sp.pages || 1),
+                copies: Number(sp.copies || it.quantity || 1),
+                sides: sp.sides || sp.sided || 'single',
+                sided: sp.sides || sp.sided || 'single',
+                paper: sp.paper || 'A4',
+                range: sp.range || 'all',
+                pageRotations: sp.pageRotations || {},
+                totalSheets: Number(sp.totalSheets || Math.ceil(Number(sp.pages || 1) / ((sp.sides || sp.sided) === 'double' ? 2 : 1)) * Number(sp.copies || 1)),
+                settings: {
+                    copies: Number(sp.copies || it.quantity || 1),
+                    colorMode: 'bw',
+                    sided: sp.sides || sp.sided || 'single',
+                    sides: sp.sides || sp.sided || 'single',
+                    paper: sp.paper || 'A4',
+                    range: sp.range || 'all',
+                    pageRotations: sp.pageRotations || {},
+                    totalSheets: Number(sp.totalSheets || 1)
+                }
+            };
+        });
+        const totalPagesSum = mergedFiles.reduce((s, f) => s + f.pages, 0);
+        const totalSheetsSum = mergedFiles.reduce((s, f) => s + f.totalSheets, 0);
+        const totalBwAmount = Math.round(bwItems.reduce((s, it) => s + Number(it.computedPricing?.lineTotal || 0), 0) * 100) / 100;
+        const allSidesDouble = mergedFiles.every(f => f.sides === 'double');
+        const allSidesSingle = mergedFiles.every(f => f.sides === 'single');
+        const firstFile = mergedFiles[0];
+        const batchFileRefs = mergedFiles.map(f => f.cloudId || f.fileId).filter(Boolean);
+        const mergedSpecs = {
+            pages: totalPagesSum,
+            copies: 1,
+            sides: allSidesDouble ? 'double' : 'single',
+            sided: allSidesDouble ? 'double' : 'single',
+            paper: 'A4',
+            orientation: 'auto',
+            nUp: 1,
+            fileId: firstFile.fileId,
+            cloudId: firstFile.cloudId,
+            originalFilename: `${mergedFiles.length} B&W files merged (${firstFile.name} + ${mergedFiles.length - 1} more)`,
+            layout: 'standard',
+            colorMode: 'bw',
+            mergedBatch: true,
+            fileCount: mergedFiles.length,
+            totalSheets: totalSheetsSum,
+            files: mergedFiles,
+            fileRefs: batchFileRefs
+        };
+        const sidesSummary = allSidesSingle ? '1-1 Single-sided' : (allSidesDouble ? '2-2 Double-sided' : 'Mixed 1-1 / 2-2');
+        const mergedItem = {
+            id: `doc-bw-batch-${firstFile.fileId}`,
+            type: 'document_bw',
+            title: `${mergedFiles.length} B&W files (${firstFile.name})`,
+            quantity: 1,
+            specifications: mergedSpecs,
+            computedPricing: {
+                baseRate: bwItems[0].computedPricing?.baseRate,
+                unitPrice: totalBwAmount,
+                lineTotal: totalBwAmount,
+                bwSubtotal: totalBwAmount,
+                colourSubtotal: 0
+            },
+            printInstructions: `Merged B&W batch (${mergedFiles.length} files, ${totalPagesSum} pages, ${totalSheetsSum} sheets, ${sidesSummary}, separate sheet boundary per file)`
+        };
+        const parsedMerged = schemas_1.OrderItemSchema.parse(mergedItem);
+        const firstBwIdx = bwDocIndices[0];
+        const bwSet = new Set(bwDocIndices);
+        const rebuilt = [];
+        for (let idx = 0; idx < items.length; idx++) {
+            if (idx === firstBwIdx) {
+                rebuilt.push(parsedMerged);
+            }
+            else if (!bwSet.has(idx)) {
+                rebuilt.push(items[idx]);
+            }
+        }
+        items.splice(0, items.length, ...rebuilt);
+    }
+    // 1c. Emit consolidated Report Upload order item preserving per-file settings and separate B&W / Colour dispatch
+    if (reportEntries.length > 0) {
+        const reportBwTotal = Math.round(reportEntries.reduce((sum, r) => sum + Number(r.bwSubtotal || 0), 0) * 100) / 100;
+        const reportColTotal = Math.round(reportEntries.reduce((sum, r) => sum + Number(r.colourSubtotal || 0), 0) * 100) / 100;
+        const reportLineTotal = Math.round((reportBwTotal + reportColTotal) * 100) / 100;
+        const totalReportPages = reportEntries.reduce((sum, r) => sum + Number(r.contentPages || r.pages || 1), 0);
+        const totalReportSheets = reportEntries.reduce((sum, r) => sum + Number(r.totalSheets || 1), 0);
+        const totalBwPages = reportEntries.reduce((sum, r) => sum + Number(r.bwPagesCount || 0), 0);
+        const totalColourPages = reportEntries.reduce((sum, r) => sum + Number(r.colourPagesCount || 0), 0);
+        const allReportCloudIds = reportEntries.map(r => r.cloudId || r.fileId).filter(Boolean);
+        const firstRep = reportEntries[0];
+        const reportLabel = reportEntries.length === 1
+            ? firstRep.name
+            : `${reportEntries.length} Report Files (${firstRep.name} + ${reportEntries.length - 1} more)`;
+        const reportItem = {
+            id: `report-${firstRep.fileId}`,
+            type: 'report',
+            title: reportLabel,
+            quantity: 1,
+            specifications: {
+                isReport: true,
+                reportCount: reportEntries.length,
+                pages: totalReportPages,
+                contentPages: totalReportPages,
+                totalSheets: totalReportSheets,
+                bwPagesCount: totalBwPages,
+                colourPagesCount: totalColourPages,
+                copies: reportEntries.length === 1 ? firstRep.copies : 1,
+                sides: reportEntries.every(r => r.sides === 'double') ? 'double' : 'single',
+                sided: reportEntries.every(r => r.sides === 'double') ? 'double' : 'single',
+                paper: 'A4',
+                fileId: firstRep.fileId,
+                cloudId: firstRep.cloudId,
+                originalFilename: reportLabel,
+                files: reportEntries,
+                fileRefs: allReportCloudIds,
+                colorMode: totalColourPages > 0 && totalBwPages > 0 ? 'custom' : totalColourPages > 0 ? 'colour' : 'bw',
+                printInstructions: `Report Upload (${reportEntries.length} file${reportEntries.length > 1 ? 's' : ''}, ${totalReportPages}p, ${totalReportSheets} sheets · Split separately: ${totalBwPages}p B&W + ${totalColourPages}p Colour)`
+            },
+            computedPricing: {
+                unitPrice: reportLineTotal,
+                lineTotal: reportLineTotal,
+                bwSubtotal: reportBwTotal,
+                colourSubtotal: reportColTotal,
+            },
+            printInstructions: `Report Upload (${reportEntries.length} file${reportEntries.length > 1 ? 's' : ''}, ${totalReportPages}p, ${totalReportSheets} sheets · ${totalBwPages}p B&W + ${totalColourPages}p Colour separately)`
+        };
+        items.push(schemas_1.OrderItemSchema.parse(reportItem));
     }
     // 2. Process services
     for (let i = 0; i < (basket.services || []).length; i++) {

@@ -201,7 +201,7 @@ export function DownloadPage({ onPairSuccess }: DownloadPageProps) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', justifyContent: 'center', fontSize: 13, color: '#475569', marginTop: 2 }}>
               <span>✓ <strong>Everything Included:</strong> Counter Screen + Silent Print Daemon + Spoolers</span>
               <span>✓ <strong>Auto-Routing:</strong> B/W, Colour &amp; Photo Printers</span>
-              <span>✓ <strong>Pre-configured:</strong> Setup Code <code>PBK-SETUP-9021</code></span>
+              <span>✓ <strong>Pre-configured:</strong> Setup Code <code>PBK-SETUP-9022</code></span>
             </div>
 
             <div style={{ marginTop: 6 }}>
@@ -246,7 +246,7 @@ export function DownloadPage({ onPairSuccess }: DownloadPageProps) {
                 type="text"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="PBK-SETUP-9021"
+                placeholder="PBK-SETUP-9022"
                 value={setupCode}
                 onChange={(e) => setSetupCode(e.target.value)}
                 className="owner-pairing-input"
@@ -371,7 +371,7 @@ export function DownloadPage({ onPairSuccess }: DownloadPageProps) {
               <span className="changelog-badge changelog-badge--setup">SETUP WIZARD</span>
               <h4>Clean First-Run Pairing</h4>
               <p>
-                First-run workstation wizard pairs seamlessly with setup code <code>PBK-SETUP-9021</code>, configures Windows auto-start, and tests each spooler instantly.
+                First-run workstation wizard pairs seamlessly with setup code <code>PBK-SETUP-9022</code>, configures Windows auto-start, and tests each spooler instantly.
               </p>
             </div>
 

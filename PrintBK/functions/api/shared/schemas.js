@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.StaffActionRecordSchema = exports.OrderEventRecordSchema = exports.ShopSettingsRecordSchema = exports.PrinterRecordSchema = exports.AgentDeviceRecordSchema = exports.StaffDeviceRecordSchema = exports.PrintJobRecordSchema = exports.OrderItemRecordSchema = exports.OrderItemSchema = exports.OrderItemPricingSchema = exports.TypingCustomSpecsSchema = exports.PhotocopySpecsSchema = exports.ScanningSpecsSchema = exports.LaminationSpecsSchema = exports.BindingSpecsSchema = exports.PhotoSpecsSchema = exports.DocumentColourSpecsSchema = exports.DocumentBwSpecsSchema = exports.ItemStatusSchema = exports.OrderItemTypeSchema = exports.OrderStatusSchema = exports.UtrNumberSchema = exports.UpiLerifyStatusSchema = exports.BasketSchema = exports.ServiceLineSchema = exports.PrintFileSchema = exports.ColorPlanSchema = exports.ShopConfigSchema = void 0;
+exports.StaffActionRecordSchema = exports.OrderEventRecordSchema = exports.ShopSettingsRecordSchema = exports.PrinterRecordSchema = exports.AgentDeviceRecordSchema = exports.StaffDeviceRecordSchema = exports.PrintJobRecordSchema = exports.OrderItemRecordSchema = exports.OrderItemSchema = exports.OrderItemPricingSchema = exports.TypingCustomSpecsSchema = exports.PhotocopySpecsSchema = exports.ScanningSpecsSchema = exports.LaminationSpecsSchema = exports.BindingSpecsSchema = exports.PhotoSpecsSchema = exports.DocumentColourSpecsSchema = exports.DocumentBwSpecsSchema = exports.ItemStatusSchema = exports.OrderItemTypeSchema = exports.OrderStatusSchema = exports.UtrNumberSchema = exports.UpiLerifyStatusSchema = exports.BasketSchema = exports.ServiceLineSchema = exports.PrintFileSchema = exports.ColorPlanSchema = exports.MergedSegmentSchema = exports.ShopConfigSchema = void 0;
 exports.isStaffVisibleOrder = isStaffVisibleOrder;
 exports.canApprovePrint = canApprovePrint;
 exports.canCollectCash = canCollectCash;
@@ -57,6 +57,16 @@ exports.ShopConfigSchema = zod_1.z.object({
     maxFileMB: zod_1.z.number().default(25),
     autoDeleteDelay: zod_1.z.number().default(5)
 });
+exports.MergedSegmentSchema = zod_1.z.object({
+    id: zod_1.z.string(),
+    name: zod_1.z.string(),
+    startPage: zod_1.z.number(),
+    endPage: zod_1.z.number(),
+    contentPages: zod_1.z.number(),
+    separatorPage: zod_1.z.number().optional(),
+    isPpt: zod_1.z.boolean().optional(),
+    naturalOrientation: zod_1.z.enum(['portrait', 'landscape']).optional(),
+});
 exports.ColorPlanSchema = zod_1.z.object({
     mode: zod_1.z.enum(['bw', 'colour', 'color', 'auto', 'custom']).default('bw'),
     colorPages: zod_1.z.array(zod_1.z.number()).default([])
@@ -76,16 +86,24 @@ exports.PrintFileSchema = zod_1.z.object({
         rotation: zod_1.z.number().optional()
     })).optional(),
     cloudId: zod_1.z.string().optional(),
+    uploadProgress: zod_1.z.number().optional(),
+    uploadStatus: zod_1.z.enum(['pending', 'uploading', 'completed', 'error']).optional(),
+    uploadError: zod_1.z.string().optional(),
     isPhotoSheet: zod_1.z.boolean().optional(),
     photoLayout: zod_1.z.string().optional(),
     photoUnitPrice: zod_1.z.number().optional(),
     previewUrl: zod_1.z.string().optional(),
+    isMergedDocument: zod_1.z.boolean().optional(),
+    isReport: zod_1.z.boolean().optional(),
+    hasPpt: zod_1.z.boolean().optional(),
+    separatorPages: zod_1.z.array(zod_1.z.number()).optional(),
+    mergedSegments: zod_1.z.array(exports.MergedSegmentSchema).optional(),
     settings: zod_1.z.object({
         copies: zod_1.z.number().default(1),
         colorMode: zod_1.z.enum(['bw', 'color', 'colour', 'auto', 'custom']).default('bw'),
         colorPlan: exports.ColorPlanSchema.optional(),
         sided: zod_1.z.enum(['single', 'double']).default('single'),
-        paper: zod_1.z.enum(['A4', 'A3', 'Legal', 'Glossy']).default('A4'),
+        paper: zod_1.z.enum(['A4', 'A3', 'Legal', 'Glossy', '4x6']).default('A4'),
         orientation: zod_1.z.enum(['portrait', 'landscape', 'auto']).default('auto'),
         nUp: zod_1.z.number().default(1),
         layout: zod_1.z.enum(['standard', 'handout', 'booklet']).default('standard'),
@@ -123,6 +141,7 @@ exports.OrderItemTypeSchema = zod_1.z.enum([
     'document_bw',
     'document_colour',
     'photo',
+    'report',
     'binding',
     'lamination',
     'scanning',
@@ -152,15 +171,29 @@ exports.DocumentBwSpecsSchema = zod_1.z.object({
     pages: zod_1.z.number(),
     copies: zod_1.z.number().default(1),
     sides: zod_1.z.enum(['single', 'double']).default('single'),
-    paper: zod_1.z.enum(['A4', 'A3', 'Legal', 'Glossy']).default('A4'),
+    sided: zod_1.z.enum(['single', 'double']).optional(),
+    paper: zod_1.z.enum(['A4', 'A3', 'Legal', 'Glossy', '4x6']).default('A4'),
     orientation: zod_1.z.enum(['portrait', 'landscape', 'auto']).default('auto'),
     nUp: zod_1.z.number().default(1),
     duplexEdge: zod_1.z.enum(['long', 'short']).optional(),
     fileId: zod_1.z.string(),
     cloudId: zod_1.z.string().optional(),
     originalFilename: zod_1.z.string(),
-    layout: zod_1.z.enum(['standard', 'handout', 'booklet']).default('standard')
-});
+    layout: zod_1.z.enum(['standard', 'handout', 'booklet']).default('standard'),
+    colorMode: zod_1.z.enum(['bw', 'color', 'colour', 'auto', 'custom']).optional(),
+    range: zod_1.z.string().optional(),
+    pageRotations: zod_1.z.record(zod_1.z.string(), zod_1.z.number()).optional(),
+    mergedBatch: zod_1.z.boolean().optional(),
+    isMergedDocument: zod_1.z.boolean().optional(),
+    isReport: zod_1.z.boolean().optional(),
+    hasPpt: zod_1.z.boolean().optional(),
+    separatorPages: zod_1.z.array(zod_1.z.number()).optional(),
+    mergedSegments: zod_1.z.array(exports.MergedSegmentSchema).optional(),
+    fileCount: zod_1.z.number().optional(),
+    totalSheets: zod_1.z.number().optional(),
+    files: zod_1.z.array(zod_1.z.any()).optional(),
+    fileRefs: zod_1.z.array(zod_1.z.string()).optional()
+}).passthrough();
 exports.DocumentColourSpecsSchema = exports.DocumentBwSpecsSchema.extend({
     colorPlan: exports.ColorPlanSchema,
     bwPagesCount: zod_1.z.number(),

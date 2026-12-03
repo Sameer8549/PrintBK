@@ -85,11 +85,11 @@ rem STEP 3: Auto-Configure Production config.json
 rem ─────────────────────────────────────────────────────────────
 echo [3/6] Configuring Station Settings & Setup Code...
 if not exist "config.json" (
-    echo       Creating config.json with setup code PBK-SETUP-9021...
+    echo       Creating config.json with setup code PBK-SETUP-9022...
     (
         echo {
         echo   "apiBase": "https://printbk-60074625517.development.catalystserverless.in",
-        echo   "setupCode": "PBK-SETUP-9021",
+        echo   "setupCode": "PBK-SETUP-9022",
         echo   "printerProfiles": {
         echo     "bw": "PrintBK-BW-Virtual",
         echo     "colour": "PrintBK-Colour-Virtual",
@@ -175,7 +175,7 @@ echo.
 echo   * Print Agent Daemon:  ACTIVE IN BACKGROUND
 echo   * Spooler Network:     IPv4 PINNED (Resilient DNS)
 echo   * Windows Auto-Start:  CONFIGURED (At Logon)
-echo   * Setup Pairing Code:  PBK-SETUP-9021
+echo   * Setup Pairing Code:  PBK-SETUP-9022
 echo   * Staff Counter App:   OPENED IN DEFAULT BROWSER
 echo   * Date:                November 26, 2026
 echo ==============================================================

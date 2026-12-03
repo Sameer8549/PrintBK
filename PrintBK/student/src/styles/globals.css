@@ -42,6 +42,18 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--info); outl
 .screen-transition { width: 100%; min-width: 0; overflow-x: clip; }
 .page { position: relative; z-index: 2; width: min(100%, 768px); max-width: 100%; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: env(safe-area-inset-top) 16px calc(32px + env(safe-area-inset-bottom)); overflow-x: clip; }
 .has-dock { padding-bottom: 132px; }
+html.keyboard-open .bottom-dock,
+html.keyboard-open .basket-checkout-dock {
+  position: static !important;
+  margin-top: 16px !important;
+  box-shadow: none !important;
+}
+html.keyboard-open .has-dock {
+  padding-bottom: 24px !important;
+}
+html.keyboard-open .toast {
+  display: none !important;
+}
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3, .topbar__title { font-family: "Space Grotesk", sans-serif; letter-spacing: -.02em; }
 h1 { font-size: 32px; line-height: 1.02; }

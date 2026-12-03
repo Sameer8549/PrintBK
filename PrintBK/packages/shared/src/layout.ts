@@ -133,6 +133,7 @@ export interface LayoutSheetsInput {
   orientation?: OrientationSetting;
   margins?: Partial<LayoutMargins>;
   pageRotations?: Record<number, number>; // manual override per page: 0, 90, 180, 270
+  separatorPages?: number[]; // blank separator pages inserted between merged documents
 }
 
 export interface PlacedPage {
@@ -425,14 +426,56 @@ export function layoutSheets(input: LayoutSheetsInput): LayoutSheetsResult {
       });
     }
   } else {
-    // Standard N-up placement
+    // Standard N-up placement with duplex separator boundary enforcement
     const pagesPerSheet = nUp;
+    const separatorSet = new Set<number>(input.separatorPages || []);
     let sheetNum = 1;
 
-    for (let i = 0; i < normalizedPages.length; i += pagesPerSheet) {
-      const chunk = normalizedPages.slice(i, i + pagesPerSheet);
-      const placedPages: PlacedPage[] = [];
+    let i = 0;
+    while (i < normalizedPages.length) {
+      const firstPage = normalizedPages[i];
+      if (pagesPerSheet === 1 && separatorSet.has(firstPage.pageNumber)) {
+        const isBack = sides === 'double' && (sheetNum % 2 === 0);
+        const placedSep = [
+          fitPageIntoSlot(firstPage, margins.left, margins.top, slotWidth, slotHeight)
+        ];
+        sheets.push({
+          sheetIndex: sheetNum++,
+          side: isBack ? 'back' : 'front',
+          width: paperWidth,
+          height: paperHeight,
+          orientation: sheetOrientation,
+          pages: placedSep,
+          duplexEdge
+        });
+        // In 2-2 Back-to-Back mode, if the blank separator landed on a FRONT side,
+        // pad its BACK side with a blank face so the NEXT file starts strictly on a fresh Sheet FRONT.
+        if (sides === 'double' && !isBack && i < normalizedPages.length - 1) {
+          sheets.push({
+            sheetIndex: sheetNum++,
+            side: 'back',
+            width: paperWidth,
+            height: paperHeight,
+            orientation: sheetOrientation,
+            pages: [],
+            duplexEdge
+          });
+        }
+        i += 1;
+        continue;
+      }
 
+      // Stop chunk right before a separator page so content & blank separators never share N-up slots
+      const chunk: typeof normalizedPages = [];
+      while (chunk.length < pagesPerSheet && i < normalizedPages.length) {
+        if (chunk.length > 0 && separatorSet.has(normalizedPages[i].pageNumber)) {
+          break;
+        }
+        chunk.push(normalizedPages[i]);
+        i++;
+      }
+
+      const placedPages: PlacedPage[] = [];
       for (let idx = 0; idx < chunk.length; idx++) {
         const page = chunk[idx];
         const col = idx % cols;

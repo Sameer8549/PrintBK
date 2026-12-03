@@ -18,6 +18,7 @@ interface BasketState {
   addFile: (file: PrintFile) => void;
   removeFile: (id: string) => void;
   updateFile: (id: string, updates: Partial<PrintFile>) => void;
+  replaceDocumentFiles: (mergedFile: PrintFile) => void;
   addService: (service: ServiceLine) => void;
   removeService: (id: string) => void;
   clear: () => void;
@@ -72,6 +73,20 @@ export const useBasket = create<BasketState>()(
         return {
           files: updatedFiles,
           services: updatedServices
+        };
+      }),
+      replaceDocumentFiles: (mergedFile) => set((state) => {
+        const preservedFiles = state.files.filter(f => Boolean((f as any).isPhotoSheet) || Boolean((f as any).isReport));
+        const removedIds = state.files
+          .filter(f => !(f as any).isPhotoSheet && !(f as any).isReport && f.id !== mergedFile.id)
+          .map(f => f.id);
+        for (const id of removedIds) {
+          try { rawFileMap.delete(id); } catch (_) {}
+          deleteFileBlob(id).catch(() => {});
+        }
+        return {
+          files: [...preservedFiles, mergedFile],
+          activeFileId: mergedFile.id,
         };
       }),
       addService: (service) => set((state) => ({ services: [...state.services, service] })),
@@ -130,6 +145,7 @@ export function fileFromRaw(raw: File): PrintFile {
   }
 
   const isImg = raw.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(raw.name);
+  const isPpt = /\.(pptx?)$/i.test(raw.name);
 
   return {
     id,
@@ -139,10 +155,11 @@ export function fileFromRaw(raw: File): PrintFile {
     pages: 1,       // placeholder — real count applied in addFile()
     colorPages: isImg ? 1 : 0,
     colorDetection: isImg ? 'done' : 'pending',
+    hasPpt: isPpt || undefined,
     settings: {
       copies: 1,
-      colorMode: isImg ? 'color' : 'bw',
-      sided: isImg ? 'single' : 'double',
+      colorMode: 'bw',
+      sided: 'single',
       paper: 'A4',
       orientation: 'auto',
       nUp: 1,
@@ -156,11 +173,23 @@ export function fileFromRaw(raw: File): PrintFile {
 }
 
 // Order history stored locally
+export interface OrderFileItem {
+  id: string;
+  name: string;
+  pageCount: number;
+  color?: string;
+  sided?: string;
+  copies?: number;
+  totalSheets?: number;
+  paper?: string;
+}
+
 export interface OrderRecord {
   id: string;
   orderNumber?: number;
   date: number;
   files: string[];
+  fileItems?: OrderFileItem[];
   total: number;
   pickupCode: string;
   status: string;

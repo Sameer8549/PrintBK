@@ -3,12 +3,16 @@ import { contextBridge, ipcRenderer } from 'electron';
 // Synchronously sync credentials to localStorage before web page scripts execute
 try {
   const creds = ipcRenderer.sendSync('counter:get-credentials-sync');
-  if (creds && creds.staffToken) {
+  if (creds && creds.paired && creds.staffToken && !creds.staffToken.includes('9021')) {
     window.localStorage.setItem('printbk_staff_token', creds.staffToken);
     if (creds.staffDeviceId) {
       window.localStorage.setItem('printbk_staff_device_id', creds.staffDeviceId);
     }
     window.localStorage.setItem('printbk-paired', 'true');
+  } else {
+    window.localStorage.removeItem('printbk_staff_token');
+    window.localStorage.removeItem('printbk_staff_device_id');
+    window.localStorage.removeItem('printbk-paired');
   }
 } catch (_) {}
 
@@ -19,11 +23,19 @@ contextBridge.exposeInMainWorld('printbkCounter', {
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('counter:get-version'),
   getAgentStatus: (): Promise<string> => ipcRenderer.invoke('counter:get-agent-status'),
   getDiscoveredPrinters: (): Promise<any[]> => ipcRenderer.invoke('counter:get-printers'),
+  updatePrinters: (printers: { bw?: string; colour?: string; photo?: string }): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('counter:update-printers', printers),
+  wakeAgent: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('counter:wake-agent'),
   openWindowsPrinterSettings: (): Promise<void> => ipcRenderer.invoke('counter:open-printer-settings'),
+  openExternalDocument: (payload: { name?: string; base64?: string; filePath?: string; url?: string }): Promise<{ ok: boolean; error?: string; path?: string }> =>
+    ipcRenderer.invoke('counter:open-external-document', payload),
   triggerTestPrint: (role: 'bw' | 'colour' | 'photo', specificPrinter?: string): Promise<{ success: boolean; message?: string }> =>
     ipcRenderer.invoke('counter:test-print', role, specificPrinter),
   pairWorkstation: (setupCode: string, label?: string, serverUrl?: string): Promise<{ ok: boolean; error?: string; serverBase?: string }> =>
     ipcRenderer.invoke('counter:pair', { setupCode, label, serverUrl }),
+  invalidateCredentials: (): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('counter:invalidate-credentials'),
   getServerConfig: (): Promise<{ apiBase: string; staffAppUrl: string; environment: string }> =>
     ipcRenderer.invoke('counter:get-server-config'),
   getHealth: (): Promise<any> => ipcRenderer.invoke('counter:get-health'),
@@ -47,7 +59,11 @@ contextBridge.exposeInMainWorld('printbkCounter', {
     ipcRenderer.invoke('counter:proxy-auth-cancel', { requestId }),
   getStaffTokenSync: (): string | null => {
     try {
-      return ipcRenderer.sendSync('counter:get-credentials-sync')?.staffToken || null;
+      const creds = ipcRenderer.sendSync('counter:get-credentials-sync');
+      if (!creds || !creds.paired || !creds.staffToken || creds.staffToken.includes('9021')) {
+        return null;
+      }
+      return creds.staffToken || null;
     } catch {
       return null;
     }

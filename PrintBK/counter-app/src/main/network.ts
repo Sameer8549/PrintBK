@@ -574,21 +574,32 @@ export function attachWindowLoadDiagnostics(
     });
     recordNetworkDiagnostic(diag, win);
 
-    // Retry transient blips once; if persistent (or cert/proxy error), present actionable diagnostics UI
+    // Resilient retry loop: give slow Wi-Fi or gateway handshakes up to 5 attempts with backoff
     const skipRetry = diag.category === 'SSL_INTERCEPT' || diag.category === 'CAPTIVE_PORTAL' || diag.category === 'PROXY_AUTH';
-    if (!skipRetry && retryAttempt < 1) {
+    const MAX_RETRIES = 5;
+    if (!skipRetry && retryAttempt < MAX_RETRIES) {
       retryAttempt++;
-      setTimeout(() => {
+      const backoffMs = Math.min(1500 * retryAttempt, 6000);
+      console.warn(`[Network] Main frame failed (${diag.code}). Scheduling retry ${retryAttempt}/${MAX_RETRIES} in ${backoffMs}ms...`);
+      setTimeout(async () => {
         if (!win.isDestroyed()) {
-          const currentUrl = win.webContents.getURL();
-          if (currentUrl && currentUrl.startsWith('http')) {
-            console.log(`[Network] Retrying main frame reload after ${diag.code}...`);
-            win.webContents.reload();
-          } else {
-            onExhaustedMainFrameLoad?.(diag);
+          let retryUrl = validatedURL;
+          // After attempt 2, if primary gateway is failing, try alternate gateway
+          if (retryAttempt >= 2) {
+            if (retryUrl.includes('.development.')) {
+              retryUrl = retryUrl.replace('.development.catalystserverless.in', '.catalystserverless.in');
+            } else if (retryUrl.includes('catalystserverless.in')) {
+              retryUrl = retryUrl.replace('.catalystserverless.in', '.development.catalystserverless.in');
+            }
+          }
+          console.log(`[Network] Retrying main frame load: ${retryUrl} (attempt ${retryAttempt}/${MAX_RETRIES})`);
+          try {
+            await win.loadURL(retryUrl);
+          } catch (e: any) {
+            console.warn(`[Network] Retry attempt ${retryAttempt} failed: ${e?.message || e}`);
           }
         }
-      }, 2500);
+      }, backoffMs);
     } else {
       retryAttempt = 0;
       onExhaustedMainFrameLoad?.(diag);

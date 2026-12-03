@@ -1,5 +1,7 @@
 import React from 'react';
 import { Screen, Sheet, ServiceItem } from './types';
+import { browseAndAddFiles, processAndAddFiles } from './filePicker';
+import { useBasket } from '../store/basket';
 
 const logo = "/assets/printbk-logo.svg";
 
@@ -10,14 +12,7 @@ function notify(message: string) {
 }
 
 function browseFiles(go: (screen: Screen) => void) {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.multiple = true;
-  input.accept = ".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.jpg,.jpeg,.png";
-  input.onchange = () => {
-    if (input.files?.length) go("uploading");
-  };
-  input.click();
+  browseAndAddFiles(go, useBasket.getState().addFile);
 }
 
 function scanPages(go: (screen: Screen) => void) {
@@ -28,8 +23,7 @@ function scanPages(go: (screen: Screen) => void) {
   input.setAttribute("capture", "environment");
   input.onchange = () => {
     if (input.files?.length) {
-      notify(`${input.files.length} page${input.files.length > 1 ? "s" : ""} captured`);
-      go("uploading");
+      processAndAddFiles(Array.from(input.files), go, useBasket.getState().addFile);
     }
   };
   input.click();

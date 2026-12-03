@@ -50,6 +50,35 @@ export class CounterStore {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw);
 
+      // If store is explicitly not paired, never restore old tokens
+      if (parsed.paired === false) {
+        delete parsed.staffToken;
+        delete parsed.agentToken;
+        delete parsed._backupStaffToken;
+        delete parsed._encStaffToken;
+        delete parsed._backupAgentToken;
+        delete parsed._encAgentToken;
+        return { paired: false, openAtLogin: true, ...parsed };
+      }
+
+      // Purge any legacy 9021 tokens immediately
+      if (
+        (parsed.staffToken && parsed.staffToken.includes('9021')) ||
+        (parsed.agentToken && parsed.agentToken.includes('9021')) ||
+        (parsed._backupStaffToken && Buffer.from(parsed._backupStaffToken, 'base64').toString('utf8').includes('9021')) ||
+        (parsed._backupAgentToken && Buffer.from(parsed._backupAgentToken, 'base64').toString('utf8').includes('9021'))
+      ) {
+        parsed.paired = false;
+        delete parsed.staffToken;
+        delete parsed.agentToken;
+        delete parsed._backupStaffToken;
+        delete parsed._encStaffToken;
+        delete parsed._backupAgentToken;
+        delete parsed._encAgentToken;
+        delete parsed.counterId;
+        return { paired: false, openAtLogin: true, ...parsed };
+      }
+
       // 1. Recover tokens from plaintext if preserved
       if (parsed.staffToken) {
         // Plaintext available
@@ -79,6 +108,17 @@ export class CounterStore {
         } catch (_) {}
       }
 
+      // Sanity check recovered tokens for legacy 9021
+      if (parsed.staffToken?.includes('9021') || parsed.agentToken?.includes('9021')) {
+        parsed.paired = false;
+        delete parsed.staffToken;
+        delete parsed.agentToken;
+        delete parsed._backupStaffToken;
+        delete parsed._encStaffToken;
+        delete parsed._backupAgentToken;
+        delete parsed._encAgentToken;
+      }
+
       return { paired: false, openAtLogin: true, ...parsed };
     } catch (_) {
       return { paired: false, openAtLogin: true };
@@ -103,17 +143,31 @@ export class CounterStore {
     delete this.data.staffDeviceId;
     delete this.data.agentToken;
     delete this.data.agentDeviceId;
+    delete (this.data as any)._backupStaffToken;
+    delete (this.data as any)._encStaffToken;
+    delete (this.data as any)._backupAgentToken;
+    delete (this.data as any)._encAgentToken;
     delete this.data.apiBase;
     delete this.data.staffAppUrl;
     this.save();
+    try {
+      const baseDir = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+      const agentCfg = path.join(baseDir, 'PrintBK', 'agent-config.json');
+      if (fs.existsSync(agentCfg)) {
+        fs.unlinkSync(agentCfg);
+      }
+    } catch (_) {}
   }
 
   private save(): void {
     try {
       const toWrite: any = { ...this.data };
 
-      // Encrypt sensitive tokens with safeStorage if available, while maintaining non-volatile backup
-      if (toWrite.staffToken) {
+      // Clean up backup/enc fields if tokens are not present
+      if (!toWrite.staffToken) {
+        delete toWrite._backupStaffToken;
+        delete toWrite._encStaffToken;
+      } else {
         toWrite._backupStaffToken = Buffer.from(toWrite.staffToken, 'utf8').toString('base64');
         if (safeStorage?.isEncryptionAvailable()) {
           try {
@@ -121,7 +175,11 @@ export class CounterStore {
           } catch (_) {}
         }
       }
-      if (toWrite.agentToken) {
+
+      if (!toWrite.agentToken) {
+        delete toWrite._backupAgentToken;
+        delete toWrite._encAgentToken;
+      } else {
         toWrite._backupAgentToken = Buffer.from(toWrite.agentToken, 'utf8').toString('base64');
         if (safeStorage?.isEncryptionAvailable()) {
           try {

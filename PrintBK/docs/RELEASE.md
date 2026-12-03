@@ -131,7 +131,7 @@ If an unexpected regression occurs in production:
 1. **Clean Slate State & Fresh Workstation Onboarding**:
    - Total queue wipe capability (`/staff/orders/purge-all` with `{ all: true }` and `/internal/purge-test-data` with `forceUnflagged: true`) leaving **0 active queue orders** across datastore, file store, and in-memory caches.
    - Comprehensive system unpairing (`/staff/counters/reset-all`) clearing all registered `staff_devices`, `agent_devices`, counter rate limits, and setup code caches.
-   - Zero pre-existing paired devices: both Staff Web App and Desktop Counter launch into fresh unconfigured setup state requiring pairing code `PBK-SETUP-9021`.
+   - Zero pre-existing paired devices: both Staff Web App and Desktop Counter launch into fresh unconfigured setup state requiring pairing code `PBK-SETUP-9022`.
    - Local workstation AppData credential cleaner (`counter-store.json`, `agent-config.json`, work spoolers, log directories).
 
 2. **Hardened Test Print & Physical Printer Assignment**:
@@ -165,7 +165,7 @@ If an unexpected regression occurs in production:
 | **Clean Slate Purge** (`execute-clean-slate.mjs`) | Queue: 0, Paired: 0 | 100% | ✅ PASS |
 
 ### Screenshot Evidence Inventory (`docs/final-evidence/production/`):
-- `01-staff-workbench-paired.png`: Staff Counter paired with setup code `PBK-SETUP-9021`
+- `01-staff-workbench-paired.png`: Staff Counter paired with setup code `PBK-SETUP-9022`
 - `02-staff-printers-settings.png`: Hardware printer mappings configured for B/W, Colour, and Photo
 - `03-staff-test-prints-verified.png`: B/W, Colour, and Photo test prints spooled and completed
 - `04-student-upload-basket.png`: Student document uploaded to basket
@@ -180,7 +180,7 @@ If an unexpected regression occurs in production:
 - `13-staff-clean-slate-empty-queue.png`: Clean slate purge executed (0 active orders)
 
 **Client Handover Instructions:**
-- **Counter Setup Code:** `PBK-SETUP-9021`
+- **Counter Setup Code:** `PBK-SETUP-9022`
 - **Merchant VPA:** `Q098686787@ybl`
 - **Production Server:** `https://printbk-60074625517.catalystserverless.in`
 - **Development Server:** `https://printbk-60074625517.development.catalystserverless.in`

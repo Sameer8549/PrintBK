@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { exec } from 'child_process';
 import util from 'util';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
 const execAsync = util.promisify(exec);
 
@@ -65,10 +65,26 @@ export async function convertToPdf(
         image = await doc.embedJpg(imgBytes);
       }
       const { width, height } = image.scale(1);
-      const pageWidth = 595.28;
-      const pageHeight = 841.89;
+      const isLandscape = width > height;
+      const ratio = Math.max(width, height) / Math.min(width, height);
+      // If photo aspect ratio is 4x6 (1.5) or marked photo, match 4x6 photographic dimensions (288 x 432 pt)
+      let pageWidth = 595.28;
+      let pageHeight = 841.89;
+      if (Math.abs(ratio - 1.5) < 0.05 || inputPath.toLowerCase().includes('4x6') || inputPath.toLowerCase().includes('4×6')) {
+        pageWidth = isLandscape ? 432 : 288;
+        pageHeight = isLandscape ? 288 : 432;
+      } else if (Math.abs(ratio - 1.0) < 0.05 || inputPath.toLowerCase().includes('square') || inputPath.toLowerCase().includes('8x8')) {
+        pageWidth = 576;
+        pageHeight = 576;
+      } else {
+        pageWidth = isLandscape ? 841.89 : 595.28;
+        pageHeight = isLandscape ? 595.28 : 841.89;
+      }
       const page = doc.addPage([pageWidth, pageHeight]);
-      const scale = Math.min((pageWidth - 40) / width, (pageHeight - 40) / height, 1);
+      // Full photo paper fill: scale edge-to-edge without white borders
+      const scaleX = pageWidth / width;
+      const scaleY = pageHeight / height;
+      const scale = Math.max(scaleX, scaleY);
       const imgWidth = width * scale;
       const imgHeight = height * scale;
       const x = (pageWidth - imgWidth) / 2;
@@ -79,6 +95,65 @@ export async function convertToPdf(
       return expectedPdfPath;
     } catch (imgErr: any) {
       console.warn(`[Converter] Native image-to-PDF conversion failed: ${imgErr.message}`);
+    }
+  }
+
+  // 2b. Native Text-to-PDF conversion for .txt files
+  if (ext === '.txt') {
+    try {
+      const textContent = fs.readFileSync(inputPath, 'utf8');
+      const doc = await PDFDocument.create();
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      const fontSize = 11;
+      const lineHeight = 14;
+      const margin = 50;
+      const pageWidth = 595.28;
+      const pageHeight = 841.89;
+      const printableWidth = pageWidth - 2 * margin;
+      const printableHeight = pageHeight - 2 * margin;
+      const linesPerPage = Math.floor(printableHeight / lineHeight);
+
+      const rawLines = textContent.split(/\r?\n/);
+      const wrappedLines: string[] = [];
+      for (const rawLine of rawLines) {
+        if (!rawLine) {
+          wrappedLines.push('');
+          continue;
+        }
+        let currentLine = '';
+        const words = rawLine.split(' ');
+        for (const word of words) {
+          const testLine = currentLine ? `${currentLine} ${word}` : word;
+          const textWidth = font.widthOfTextAtSize(testLine, fontSize);
+          if (textWidth > printableWidth && currentLine) {
+            wrappedLines.push(currentLine);
+            currentLine = word;
+          } else {
+            currentLine = testLine;
+          }
+        }
+        if (currentLine) wrappedLines.push(currentLine);
+      }
+
+      for (let i = 0; i < wrappedLines.length; i += linesPerPage) {
+        const page = doc.addPage([pageWidth, pageHeight]);
+        const chunk = wrappedLines.slice(i, i + linesPerPage);
+        let y = pageHeight - margin - fontSize;
+        for (const line of chunk) {
+          page.drawText(line, { x: margin, y, size: fontSize, font, color: rgb(0, 0, 0) });
+          y -= lineHeight;
+        }
+      }
+
+      if (wrappedLines.length === 0) {
+        doc.addPage([pageWidth, pageHeight]);
+      }
+
+      const pdfBytes = await doc.save();
+      fs.writeFileSync(expectedPdfPath, pdfBytes);
+      return expectedPdfPath;
+    } catch (txtErr: any) {
+      console.warn(`[Converter] Native text-to-PDF failed: ${txtErr.message}`);
     }
   }
 

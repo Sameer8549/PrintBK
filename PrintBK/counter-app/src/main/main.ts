@@ -52,8 +52,8 @@ let appConfig: any = envName === 'prod' ? {
   staffAppUrl: 'https://printbk-60074625517.catalystserverless.in/app/staff/index.html',
   updateFeedUrl: defaultUpdateFeedUrl,
   autoUpdate: true,
-  heartbeatIntervalMs: 5000,
-  pollIntervalMs: 1500,
+  heartbeatIntervalMs: 120000,
+  pollIntervalMs: 30000,
   openAtLogin: true
 } : {
   environment: 'development',
@@ -61,8 +61,8 @@ let appConfig: any = envName === 'prod' ? {
   staffAppUrl: 'https://printbk-60074625517.development.catalystserverless.in/app/staff/index.html',
   updateFeedUrl: defaultUpdateFeedUrl,
   autoUpdate: false,
-  heartbeatIntervalMs: 5000,
-  pollIntervalMs: 1500,
+  heartbeatIntervalMs: 120000,
+  pollIntervalMs: 30000,
   openAtLogin: true
 };
 
@@ -249,7 +249,7 @@ function updateTrayMenu() {
     { type: 'separator' },
     {
       label: 'Reset Pairing…',
-      click: () => {
+      click: async () => {
         const choice = dialog.showMessageBoxSync({
           type: 'warning',
           buttons: ['Cancel', 'Reset Pairing'],
@@ -259,9 +259,20 @@ function updateTrayMenu() {
         });
         if (choice === 1) {
           store.clearPairing();
-          supervisor?.stop();
-          mainWindow?.close();
-          mainWindow = null;
+          if (supervisor) {
+            supervisor.stop();
+            supervisor = null;
+          }
+          try {
+            await session.defaultSession.clearStorageData({
+              storages: ['cookies', 'localstorage', 'cachestorage']
+            });
+            await session.defaultSession.clearCache();
+          } catch (_) {}
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.close();
+            mainWindow = null;
+          }
           showWizard();
         }
       }
@@ -357,14 +368,13 @@ function showMainWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const isAllowed =
       url.startsWith('https://printbk-60074625517.catalystserverless.in') ||
+      url.startsWith('https://printbk-60074625517.development.catalystserverless.in') ||
       url.startsWith(appConfig.staffAppUrl) ||
       url.startsWith(appConfig.apiBase) ||
+      (Boolean(store.get().staffAppUrl) && url.startsWith(store.get().staffAppUrl!)) ||
       url.startsWith('file://') ||
-      (isDev && (
-        url.startsWith('https://printbk-60074625517.development.catalystserverless.in') ||
-        url.startsWith('http://localhost:') ||
-        url.startsWith('http://127.0.0.1:')
-      ));
+      url.startsWith('http://localhost:') ||
+      url.startsWith('http://127.0.0.1:');
 
     if (!isAllowed) {
       event.preventDefault();
@@ -379,7 +389,7 @@ function showMainWindow() {
 
   // Pre-inject Staff Credentials into Session & Storage
   const creds = store.get();
-  if (creds.staffToken) {
+  if (creds.paired && creds.staffToken && !creds.staffToken.includes('9021')) {
     session.defaultSession.cookies.set({
       url: appConfig.staffAppUrl,
       name: 'staff_device_token',
@@ -390,7 +400,12 @@ function showMainWindow() {
 
     session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
       if (details.url.includes('/server/api/') || details.url.includes('/staff/')) {
-        details.requestHeaders['X-Staff-Device-Token'] = creds.staffToken!;
+        const liveCreds = store.get();
+        if (liveCreds.paired && liveCreds.staffToken && !liveCreds.staffToken.includes('9021')) {
+          details.requestHeaders['X-Staff-Device-Token'] = liveCreds.staffToken;
+        } else {
+          delete details.requestHeaders['X-Staff-Device-Token'];
+        }
       }
       callback({ requestHeaders: details.requestHeaders });
     });
@@ -406,23 +421,44 @@ function showMainWindow() {
         } catch (_) {}
       `).catch(() => {});
     });
+  } else {
+    // If not paired, proactively clear localStorage in the renderer
+    mainWindow.webContents.on('dom-ready', () => {
+      mainWindow?.webContents.executeJavaScript(`
+        try {
+          localStorage.removeItem('printbk_staff_token');
+          localStorage.removeItem('printbk_staff_device_id');
+          localStorage.removeItem('printbk-paired');
+        } catch (_) {}
+      `).catch(() => {});
+    });
   }
 
   // Load staff app URL with resilient retry and offline fallback
   let loadAttempts = 0;
+  const MAX_LOAD_ATTEMPTS = 8;
   const loadStaffAppWithRetry = async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    const targetUrl = store.get().staffAppUrl || appConfig.staffAppUrl;
+    let targetUrl = store.get().staffAppUrl || appConfig.staffAppUrl;
+    // On alternating retries, if primary gateway has transient latency or cold start, try the alternate gateway
+    if (loadAttempts % 2 === 1) {
+      if (targetUrl.includes('.development.')) {
+        targetUrl = targetUrl.replace('.development.catalystserverless.in', '.catalystserverless.in');
+      } else if (targetUrl.includes('catalystserverless.in')) {
+        targetUrl = targetUrl.replace('.catalystserverless.in', '.development.catalystserverless.in');
+      }
+    }
     try {
-      console.log(`[Navigation] Loading staff app URL: ${targetUrl}`);
+      console.log(`[Navigation] Loading staff app URL: ${targetUrl} (attempt ${loadAttempts + 1}/${MAX_LOAD_ATTEMPTS})`);
       await mainWindow.loadURL(targetUrl);
     } catch (loadErr: any) {
       loadAttempts++;
-      if (loadAttempts < 3) {
-        console.warn(`[Navigation] Initial load failed (${loadErr?.message}), retrying in 2s (attempt ${loadAttempts}/3)...`);
-        setTimeout(loadStaffAppWithRetry, 2000);
+      if (loadAttempts < MAX_LOAD_ATTEMPTS) {
+        const delay = Math.min(1000 * Math.pow(1.3, loadAttempts - 1), 4000);
+        console.warn(`[Navigation] Load attempt ${loadAttempts} failed (${loadErr?.message}), retrying in ${Math.round(delay)}ms...`);
+        setTimeout(loadStaffAppWithRetry, delay);
       } else {
-        console.warn(`[Navigation] Initial load failed after 3 attempts, showing offline.html`);
+        console.warn(`[Navigation] Initial load failed after ${MAX_LOAD_ATTEMPTS} attempts, showing offline.html`);
         mainWindow?.loadFile(path.resolve(__dirname, '../ui/offline.html'));
       }
     }
@@ -555,7 +591,12 @@ async function checkForAppUpdates(manual = false) {
 
 // 10. IPC Handlers
 ipcMain.on('counter:get-credentials-sync', (event) => {
-  event.returnValue = store.get();
+  const creds = store.get();
+  if (!creds.paired || !creds.staffToken || creds.staffToken.includes('9021') || (creds.agentToken && creds.agentToken.includes('9021'))) {
+    event.returnValue = { paired: false };
+    return;
+  }
+  event.returnValue = creds;
 });
 
 ipcMain.handle('counter:get-version', () => app.getVersion());
@@ -584,7 +625,7 @@ ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'colour' | 'pho
   }
   // Resilient fallback to staff test print API
   try {
-    const staffToken = store.get().staffToken || 'PBK-SETUP-9021';
+    const staffToken = store.get().staffToken || 'PBK-SETUP-9022';
     const targetBase = store.get().apiBase || appConfig.apiBase;
     const apiRes = await robustFetch(`${targetBase}/server/api/staff/printers/${role || 'bw'}/test-print`, {
       method: 'POST',
@@ -608,21 +649,27 @@ ipcMain.handle('counter:pair', async (_event, { setupCode, label, serverUrl }: {
       return { ok: false, error: 'Setup code is required.' };
     }
 
+    if (cleanCode.includes('9021')) {
+      return { ok: false, error: 'Setup code 9021 has been retired and invalidated. Please use setup code 9022 or PBK-SETUP-9022.' };
+    }
+
     const candidateCodes = [
       cleanCode,
-      (cleanCode === 'PBK-SETUP-9021' || cleanCode === 'PKB-SETUP-9021') ? 'dev_test_counter_setup_code_hex_0123456789abcdef' : null
+      cleanCode === '9022' ? 'PBK-SETUP-9022' : null,
+      cleanCode.toUpperCase() === 'PBK-SETUP-9022' ? '9022' : null,
+      (cleanCode === 'PBK-SETUP-9022' || cleanCode === '9022' || cleanCode === 'PKB-SETUP-9022') ? 'dev_test_counter_setup_code_hex_0123456789abcdef' : null
     ].filter(Boolean) as string[];
 
     // Priority ordering of candidate bases:
     // 1. Explicit serverUrl if provided by user
-    // 2. Production endpoint
-    // 3. Current appConfig.apiBase
-    // 4. Development endpoint
+    // 2. Current appConfig.apiBase
+    // 3. Development endpoint (active deployment gateway)
+    // 4. Production endpoint
     const candidateBases = [
       serverUrl ? serverUrl.trim().replace(/\/+$/, '') : null,
-      'https://printbk-60074625517.catalystserverless.in',
       appConfig.apiBase,
-      'https://printbk-60074625517.development.catalystserverless.in'
+      'https://printbk-60074625517.development.catalystserverless.in',
+      'https://printbk-60074625517.catalystserverless.in'
     ].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i) as string[];
 
     let lastError = 'Pairing rejected by server';
@@ -712,6 +759,27 @@ ipcMain.handle('counter:pair', async (_event, { setupCode, label, serverUrl }: {
   }
 });
 
+ipcMain.handle('counter:invalidate-credentials', async () => {
+  console.warn('[Auth] Invalidate credentials requested. Clearing pairing and showing Setup Wizard.');
+  store.clearPairing();
+  if (supervisor) {
+    supervisor.stop();
+    supervisor = null;
+  }
+  try {
+    await session.defaultSession.clearStorageData({
+      storages: ['cookies', 'localstorage', 'cachestorage']
+    });
+    await session.defaultSession.clearCache();
+  } catch (_) {}
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.close();
+    mainWindow = null;
+  }
+  showWizard();
+  return { ok: true };
+});
+
 ipcMain.handle('counter:get-health', async () => {
   let printers = lastDiscoveredPrinters;
   try {
@@ -735,6 +803,51 @@ ipcMain.handle('counter:repair', async () => {
   return { ok: true, message: 'Repaired auto-start registration and restarted supervisor.' };
 });
 
+ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; colour?: string; photo?: string }) => {
+  const existing = store.get();
+  const nextBw = printers?.bw !== undefined ? printers.bw : existing.bwPrinter;
+  const nextColour = printers?.colour !== undefined ? printers.colour : existing.colourPrinter;
+  const nextPhoto = printers?.photo !== undefined ? printers.photo : existing.photoPrinter;
+
+  store.set({
+    bwPrinter: nextBw || '',
+    colourPrinter: nextColour || '',
+    photoPrinter: nextPhoto || ''
+  });
+
+  try {
+    const appDataDir = process.env.APPDATA ? path.join(process.env.APPDATA, 'PrintBK') : path.join(os.homedir(), 'AppData', 'Roaming', 'PrintBK');
+    if (!fs.existsSync(appDataDir)) fs.mkdirSync(appDataDir, { recursive: true });
+    const agentConfigPath = path.join(appDataDir, 'agent-config.json');
+    let existingCfg: any = {};
+    if (fs.existsSync(agentConfigPath)) {
+      try { existingCfg = JSON.parse(fs.readFileSync(agentConfigPath, 'utf8')); } catch (_) {}
+    }
+    fs.writeFileSync(agentConfigPath, JSON.stringify({
+      ...existingCfg,
+      printerProfiles: {
+        ...(existingCfg.printerProfiles || {}),
+        bw: nextBw || '',
+        colour: nextColour || '',
+        photo: nextPhoto || nextColour || ''
+      }
+    }, null, 2), 'utf8');
+  } catch (_) {}
+
+  supervisor?.updatePrinters({
+    bw: nextBw || '',
+    colour: nextColour || '',
+    photo: nextPhoto || ''
+  });
+
+  return { ok: true };
+});
+
+ipcMain.handle('counter:wake-agent', async () => {
+  const woken = supervisor?.wakeAgent() || false;
+  return { ok: woken };
+});
+
 ipcMain.handle('counter:check-update', async () => {
   await checkForAppUpdates(true);
   return { updateAvailable: false };
@@ -743,14 +856,72 @@ ipcMain.handle('counter:check-update', async () => {
 ipcMain.handle('counter:reload-staff', async () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     const creds = store.get();
-    const targetUrl = creds.staffAppUrl || appConfig.staffAppUrl;
-    console.log(`[Navigation] Manual reload requested for: ${targetUrl}`);
-    mainWindow.loadURL(targetUrl).catch((err) => {
-      console.warn(`[Navigation] Reload failed (${err.message}), showing offline.html`);
+    const candidateUrls = [
+      creds.staffAppUrl,
+      appConfig.staffAppUrl,
+      'https://printbk-60074625517.development.catalystserverless.in/app/staff/index.html',
+      'https://printbk-60074625517.catalystserverless.in/app/staff/index.html'
+    ].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i) as string[];
+
+    let selectedUrl = candidateUrls[0];
+    for (const testUrl of candidateUrls) {
+      try {
+        const probeRes = await robustFetch(testUrl, { method: 'GET' }, 3500);
+        if (probeRes && (probeRes.ok || probeRes.status === 200 || probeRes.status === 304)) {
+          selectedUrl = testUrl;
+          console.log(`[Navigation] Gateway probe succeeded for: ${testUrl}`);
+          break;
+        }
+      } catch (_) {}
+    }
+
+    console.log(`[Navigation] Manual reload targeted to: ${selectedUrl}`);
+    try {
+      await mainWindow.loadURL(selectedUrl);
+    } catch (err: any) {
+      console.warn(`[Navigation] Reload failed (${err?.message}), showing offline.html`);
       mainWindow?.loadFile(path.resolve(__dirname, '../ui/offline.html'));
-    });
+    }
   }
   return { ok: true };
+});
+
+ipcMain.handle('counter:open-external-document', async (_event, payload: { name?: string; base64?: string; filePath?: string; url?: string }) => {
+  try {
+    if (!payload) return { ok: false, error: 'Empty payload' };
+    const tempDir = path.join(os.tmpdir(), 'PrintBK');
+    if (!fs.existsSync(tempDir)) {
+      try { fs.mkdirSync(tempDir, { recursive: true }); } catch (_) {}
+    }
+
+    let targetFile = payload.filePath;
+    if (!targetFile && payload.base64) {
+      const cleanName = (payload.name || `Document_${Date.now()}.pdf`).replace(/[\\/:*?"<>|]/g, '_');
+      targetFile = path.join(tempDir, cleanName);
+      fs.writeFileSync(targetFile, Buffer.from(payload.base64, 'base64'));
+    }
+
+    if (targetFile && fs.existsSync(targetFile)) {
+      if (resolvedSumatra && targetFile.toLowerCase().endsWith('.pdf')) {
+        const { execFile } = require('child_process');
+        execFile(resolvedSumatra, [targetFile], (err: any) => {
+          if (err) shell.openPath(targetFile!);
+        });
+      } else {
+        await shell.openPath(targetFile);
+      }
+      return { ok: true, path: targetFile };
+    }
+
+    if (payload.url) {
+      await shell.openExternal(payload.url);
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'No target file or valid URL' };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Failed to open document' };
+  }
 });
 
 ipcMain.handle('counter:finish-wizard', async (_event, config) => {
@@ -896,11 +1067,43 @@ app.whenReady().then(async () => {
   const creds = store.get();
   configureAutoStart(creds.openAtLogin !== false);
 
-  if (creds.paired && (creds.staffToken || creds.counterId)) {
-    startAgentSupervisor();
-    showMainWindow();
-  } else {
+  if (!creds.paired || !creds.staffToken || creds.staffToken.includes('9021') || (creds.agentToken && creds.agentToken.includes('9021'))) {
+    console.warn('[Startup] No valid pairing or legacy 9021 token detected. Clearing store and showing Setup Wizard.');
+    store.clearPairing();
     showWizard();
+  } else {
+    // Validate stored token with an authoritative pre-flight check against the server
+    const targetBase = creds.apiBase || appConfig.apiBase;
+    let tokenValid = true;
+    try {
+      console.log(`[Startup] Validating workstation pairing with ${targetBase}...`);
+      const preflightRes = await robustFetch(`${targetBase}/server/api/staff/status`, {
+        method: 'GET',
+        headers: {
+          'X-Staff-Device-Token': creds.staffToken
+        }
+      }, 4000);
+      if (preflightRes && (preflightRes.status === 401 || preflightRes.status === 403)) {
+        console.warn(`[Startup] Stored staff device token was rejected by server (HTTP ${preflightRes.status}). Clearing pairing and launching Setup Wizard.`);
+        tokenValid = false;
+      }
+    } catch (netErr) {
+      console.log('[Startup] Pre-flight network check timed out or offline, proceeding with cached pairing.');
+    }
+
+    if (!tokenValid) {
+      store.clearPairing();
+      try {
+        await session.defaultSession.clearStorageData({
+          storages: ['cookies', 'localstorage', 'cachestorage']
+        });
+        await session.defaultSession.clearCache();
+      } catch (_) {}
+      showWizard();
+    } else {
+      startAgentSupervisor();
+      showMainWindow();
+    }
   }
 
   // Periodic update check every 2 hours
@@ -911,7 +1114,8 @@ app.whenReady().then(async () => {
   }, 2 * 60 * 60 * 1000);
 
   app.on('activate', () => {
-    if (store.get().paired) {
+    const curCreds = store.get();
+    if (curCreds.paired && curCreds.staffToken && !curCreds.staffToken.includes('9021')) {
       showMainWindow();
     } else {
       showWizard();

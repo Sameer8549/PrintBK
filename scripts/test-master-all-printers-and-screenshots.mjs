@@ -30,7 +30,7 @@ import { convertToPdf } from '../PrintBK/agent/src/converter.ts';
 const BASE_URL = (process.env.BASE_URL || 'https://printbk-60074625517.development.catalystserverless.in').replace(/\/$/, '');
 const STUDENT_URL = `${BASE_URL}/app/index.html`;
 const STAFF_URL = `${BASE_URL}/app/staff/index.html`;
-const SETUP_CODE = process.env.SETUP_CODE || 'PBK-SETUP-9021';
+const SETUP_CODE = process.env.SETUP_CODE || 'PBK-SETUP-9022';
 
 // Read CRON_SECRET from env files
 const envPaths = [

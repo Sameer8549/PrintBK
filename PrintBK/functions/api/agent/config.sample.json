@@ -1,6 +1,6 @@
 {
   "apiBase": "https://printbk-60074625517.development.catalystserverless.in",
-  "setupCode": "PBK-SETUP-9021",
+  "setupCode": "PBK-SETUP-9022",
   "printerProfiles": {
     "bw": "PrintBK-BW-Virtual",
     "colour": "PrintBK-Colour-Virtual",

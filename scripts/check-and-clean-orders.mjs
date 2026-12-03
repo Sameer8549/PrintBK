@@ -1,5 +1,5 @@
 const BASE_URL = 'https://printbk-60074625517.development.catalystserverless.in';
-const SETUP_CODE = 'PBK-SETUP-9021';
+const SETUP_CODE = 'PBK-SETUP-9022';
 
 async function purgeTestData() {
   console.log(`Connecting to ${BASE_URL}...`);

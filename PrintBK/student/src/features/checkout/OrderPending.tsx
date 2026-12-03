@@ -63,16 +63,22 @@ export default function OrderPending({
 
     pollStatus();
 
-    // Poll every 5 seconds
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         pollStatus();
       }
-    }, 5000);
+    }, 8000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') pollStatus();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
 
     return () => {
       active = false;
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
     };
   }, [orderId, updateOrder, navigate]);
 

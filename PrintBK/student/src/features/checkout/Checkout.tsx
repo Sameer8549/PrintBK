@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Topbar, UpiLogo, GPayLogo, PhonePeLogo, PaytmLogo, BhimLogo, CashIcon } from '../../components/ui';
 import { Screen, Sheet } from '../../lib/types';
 import { notify } from '../../lib/store';
-import { usePricing, useBasket, useHistory } from '../../store/basket';
+import { usePricing, useBasket, useHistory, rawFileMap } from '../../store/basket';
 import { useShopConfig } from '../../store/shopConfig';
 import { api } from '../../services/api';
 
@@ -11,14 +11,26 @@ function Checkout({ go, setSheet, services }: {
   setSheet: (sheet: Sheet) => void;
   services: any[];
 }) {
-  const [payment, setPayment] = useState<'UPI' | 'Cash'>('UPI');
   const cfg = useShopConfig(s => s.config);
   const isOpen = cfg.open !== false;
 
   const enabledMethods = {
     cash: cfg.paymentMethods?.cash !== false,
-    upi: cfg.paymentMethods?.upi !== false
+    upi: cfg.paymentMethods?.upi !== false && cfg.upi?.enabled !== false
   };
+  const [payment, setPayment] = useState<'UPI' | 'Cash'>(() => (enabledMethods.upi ? 'UPI' : 'Cash'));
+
+  useEffect(() => {
+    useShopConfig.getState().fetchConfig();
+  }, []);
+
+  useEffect(() => {
+    if (!enabledMethods.upi && enabledMethods.cash && payment === 'UPI') {
+      setPayment('Cash');
+    } else if (enabledMethods.upi && !enabledMethods.cash && payment === 'Cash') {
+      setPayment('UPI');
+    }
+  }, [enabledMethods.upi, enabledMethods.cash, payment]);
 
   const [phone, setPhone] = useState(() => {
     try {
@@ -44,6 +56,18 @@ function Checkout({ go, setSheet, services }: {
       setError('Your basket is empty!');
       return;
     }
+    if (!enabledMethods.upi && !enabledMethods.cash) {
+      setError('Payment methods are currently unavailable at this counter.');
+      return;
+    }
+    if (payment === 'UPI' && !enabledMethods.upi) {
+      setError('UPI payment is currently disabled by the shop.');
+      return;
+    }
+    if (payment === 'Cash' && !enabledMethods.cash) {
+      setError('Cash payment is currently disabled by the shop.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -51,6 +75,34 @@ function Checkout({ go, setSheet, services }: {
     } catch (_) {}
 
     try {
+      // Ensure all uploaded files are safely uploaded to cloud gateway before creating order
+      for (const file of basket.files) {
+        if (!file.cloudId) {
+          const raw = rawFileMap.get(file.id);
+          if (raw) {
+            try {
+              const uploadRes = await api.uploadFile(raw);
+              if (uploadRes?.cloudId) {
+                file.cloudId = uploadRes.cloudId;
+                useBasket.getState().updateFile(file.id, {
+                  cloudId: uploadRes.cloudId,
+                  uploadStatus: 'completed',
+                  uploadProgress: 100
+                } as any);
+              }
+            } catch (upErr: any) {
+              console.warn('Pre-checkout upload retry warning:', upErr);
+            }
+          }
+        }
+      }
+
+      // Hard check: absolutely zero tolerance for orders without uploaded files
+      const unverifiedFiles = basket.files.filter(f => !f.cloudId);
+      if (unverifiedFiles.length > 0) {
+        throw new Error(`Upload incomplete for "${unverifiedFiles.map(f => f.name).join(', ')}". Please check your connection and try again.`);
+      }
+
       const isCash = payment === 'Cash';
       const result = await api.createOrder({
         files: basket.files,
@@ -67,6 +119,16 @@ function Checkout({ go, setSheet, services }: {
         orderNumber: result.orderNumber,
         date: Date.now(),
         files: basket.files.map(f => f.name),
+        fileItems: basket.files.map(f => ({
+          id: f.id,
+          name: f.name,
+          pageCount: f.pageCount || (f as any).pages || 1,
+          color: f.settings?.colorMode || 'bw',
+          sided: f.settings?.sided || 'single',
+          copies: f.settings?.copies || 1,
+          paper: f.settings?.paper || 'A4',
+          totalSheets: (f.settings as any)?.totalSheets || (Math.ceil((f.pageCount || (f as any).pages || 1) / (f.settings?.sided === 'double' ? 2 : 1)) * (f.settings?.copies || 1))
+        })),
         total,
         pickupCode: result.pickupCode || '——',
         status: result.status || (isCash ? 'pending_cash' : 'PENDING'),
@@ -172,7 +234,8 @@ function Checkout({ go, setSheet, services }: {
             CHOOSE PAYMENT METHOD
           </div>
 
-          {/* 1. UPI Intent / QR (Primary) */}
+          {/* 1. UPI Intent / QR (Primary - shown only when UPI is enabled by staff) */}
+          {enabledMethods.upi && (
           <div
             onClick={() => setPayment('UPI')}
             style={{
@@ -236,6 +299,13 @@ function Checkout({ go, setSheet, services }: {
               {payment === 'UPI' && <div style={{ width: 8, height: 8, borderRadius: '50%', background: '#fff' }} />}
             </div>
           </div>
+          )}
+
+          {!enabledMethods.upi && !enabledMethods.cash && (
+            <div style={{ padding: '14px 16px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 12, color: '#b91c1c', fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+              Payment methods are currently paused by the counter. Please contact staff.
+            </div>
+          )}
 
           {/* 2. Cash at Counter */}
           {enabledMethods.cash && (
@@ -344,7 +414,7 @@ function Checkout({ go, setSheet, services }: {
       }}>
         <button
           onClick={placeOrder}
-          disabled={loading || !isOpen || (basket.files.length === 0 && basket.services.length === 0)}
+          disabled={loading || !isOpen || (!enabledMethods.upi && !enabledMethods.cash) || (basket.files.length === 0 && basket.services.length === 0)}
           style={{
             width: '100%',
             maxWidth: 440,

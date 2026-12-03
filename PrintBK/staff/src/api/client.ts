@@ -6,11 +6,23 @@ const DEVICE_ID_KEY = "printbk_staff_device_id"
 
 export function getStaffToken(): string | null {
   try {
+    if (typeof localStorage !== "undefined" && localStorage.getItem("printbk_unpaired") === "true") {
+      return null
+    }
     const local = localStorage.getItem(TOKEN_KEY)
-    if (local) return local
+    if (local) {
+      if (local.includes("9021")) {
+        clearStaffCredentials()
+        return null
+      }
+      return local
+    }
     if (typeof window !== "undefined" && (window as any).printbkCounter?.getStaffTokenSync) {
+      if (localStorage.getItem("printbk_unpaired") === "true") {
+        return null
+      }
       const token = (window as any).printbkCounter.getStaffTokenSync()
-      if (token) {
+      if (token && !token.includes("9021")) {
         try {
           localStorage.setItem(TOKEN_KEY, token)
           localStorage.setItem("printbk-paired", "true")
@@ -26,6 +38,7 @@ export function getStaffToken(): string | null {
 
 export function setStaffCredentials(deviceId: string, token: string): void {
   try {
+    localStorage.removeItem("printbk_unpaired")
     localStorage.setItem(DEVICE_ID_KEY, deviceId)
     localStorage.setItem(TOKEN_KEY, token)
     localStorage.setItem("printbk-paired", "true")
@@ -36,9 +49,13 @@ export function setStaffCredentials(deviceId: string, token: string): void {
 
 export function clearStaffCredentials(): void {
   try {
+    localStorage.setItem("printbk_unpaired", "true")
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(DEVICE_ID_KEY)
     localStorage.removeItem("printbk-paired")
+    if (typeof window !== "undefined" && (window as any).printbkCounter?.invalidateCredentials) {
+      (window as any).printbkCounter.invalidateCredentials().catch(() => {})
+    }
   } catch {
     // Ignore
   }
@@ -57,13 +74,18 @@ export function isDesktopCounterApp(): boolean {
 
 export function isStaffPaired(): boolean {
   try {
-    const token = getStaffToken()
-    if (token) return true
-    if (typeof window !== "undefined" && (window as any).printbkCounter?.isCounterApp) {
-      const bridgeToken = (window as any).printbkCounter?.getStaffTokenSync?.()
-      if (bridgeToken) return true
+    if (typeof localStorage !== "undefined" && localStorage.getItem("printbk_unpaired") === "true") {
+      return false
     }
-    return localStorage.getItem("printbk-paired") === "true"
+    const token = getStaffToken()
+    if (token && !token.includes("9021")) return true
+    if (typeof window !== "undefined" && (window as any).printbkCounter?.isCounterApp) {
+      if (localStorage.getItem("printbk_unpaired") === "true") return false
+      const bridgeToken = (window as any).printbkCounter?.getStaffTokenSync?.()
+      if (bridgeToken && !bridgeToken.includes("9021")) return true
+    }
+    const paired = localStorage.getItem("printbk-paired") === "true"
+    return paired && !!token && !token.includes("9021")
   } catch {
     return false
   }
@@ -109,14 +131,20 @@ async function staffFetch(endpoint: string, options: RequestInit = {}): Promise<
       signal
     })
 
-    if (response.status === 401) {
-      // Only clear credentials if explicitly revoked by the server
-      const data = await response.clone().json().catch(() => ({}));
-      if (data?.revoked === true) {
-        clearStaffCredentials()
+    if (response.status === 401 || response.status === 403) {
+      clearStaffCredentials()
+      if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("printbk-unauthorized"))
       }
-      throw new StaffApiError(data?.error || "Unauthorized: Staff device credentials rejected or pending authorization.", 401, data)
+      const data = await response.clone().json().catch(() => ({}));
+      throw new StaffApiError(data?.error || "Unauthorized: Staff device credentials rejected or expired.", response.status, data)
+    }
+
+    if (response.ok && typeof window !== "undefined") {
+      const method = String(options.method || "GET").toUpperCase();
+      if (method !== "GET" && !endpoint.includes("/pair")) {
+        window.dispatchEvent(new CustomEvent("printbk-staff-mutated"));
+      }
     }
 
     return response
@@ -141,12 +169,18 @@ export async function pairStaffDevice(setupCode: string, label = "Counter PC") {
   return data
 }
 
-export async function fetchLiveFeed(cursor?: string, lastEtag?: string) {
+export async function fetchLiveFeed(cursor?: string, lastEtag?: string, forceRefresh?: boolean) {
   const headers: Record<string, string> = {}
-  if (lastEtag) {
+  if (lastEtag && !forceRefresh) {
     headers["If-None-Match"] = lastEtag
   }
-  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""
+  if (forceRefresh) {
+    headers["X-Refresh"] = "true"
+  }
+  const params = new URLSearchParams()
+  if (cursor && !forceRefresh) params.set("cursor", cursor)
+  if (forceRefresh) params.set("refresh", "true")
+  const query = params.toString() ? `?${params.toString()}` : ""
   const res = await staffFetch(`/staff/live${query}`, {
     method: "GET",
     headers,
@@ -164,7 +198,7 @@ export async function fetchLiveFeed(cursor?: string, lastEtag?: string) {
   return { notModified: false as const, data, etag }
 }
 
-export async function collectCash(orderId: number) {
+export async function collectCash(orderId: number | string) {
   const res = await staffFetch(`/staff/orders/${orderId}/collect-cash`, {
     method: "POST",
   })
@@ -184,6 +218,7 @@ export async function approvePrintItem(itemId: string, orderId?: string | number
   if (!res.ok) {
     throw new StaffApiError(data.error || "Failed to approve print", res.status, data)
   }
+  ;(window as any)?.printbkCounter?.wakeAgent?.().catch?.(() => {})
   return data
 }
 
@@ -195,6 +230,7 @@ export async function retryPrintItem(itemId: string) {
   if (!res.ok) {
     throw new StaffApiError(data.error || "Failed to retry print", res.status, data)
   }
+  ;(window as any)?.printbkCounter?.wakeAgent?.().catch?.(() => {})
   return data
 }
 
@@ -221,7 +257,7 @@ export async function quoteItem(itemId: string, price: number) {
   return data
 }
 
-export async function rejectOrder(orderId: number, reason: string) {
+export async function rejectOrder(orderId: number | string, reason: string) {
   const res = await staffFetch(`/staff/orders/${orderId}/reject`, {
     method: "POST",
     body: JSON.stringify({ reason }),
@@ -384,6 +420,17 @@ export async function revokePairedCounter(counterId: string) {
   const data = await res.json()
   if (!res.ok) {
     throw new StaffApiError(data.error || "Failed to revoke counter", res.status, data)
+  }
+  return data
+}
+
+export async function resetAllCounters() {
+  const res = await staffFetch("/staff/counters/reset-all", {
+    method: "POST"
+  })
+  const data = await res.json()
+  if (!res.ok) {
+    throw new StaffApiError(data.error || "Failed to reset connected PCs", res.status, data)
   }
   return data
 }

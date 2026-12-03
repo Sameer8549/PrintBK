@@ -53,8 +53,8 @@ import { processDocumentLayout } from '../PrintBK/agent/src/layout.ts';
 import { generateTestPrintPdf, generateQrPrintPdf } from '../PrintBK/agent/src/testprint.ts';
 import { convertToPdf } from '../PrintBK/agent/src/converter.ts';
 
-const TARGET_URL = (process.env.TARGET_URL || 'https://printbk-60074625517.catalystserverless.in').replace(/\/$/, '');
-const SETUP_CODE = process.env.SETUP_CODE || 'PBK-SETUP-9021';
+const TARGET_URL = (process.env.TARGET_URL || 'https://printbk-60074625517.development.catalystserverless.in').replace(/\/$/, '');
+const SETUP_CODE = process.env.SETUP_CODE || 'PBK-SETUP-9022';
 
 console.log(`\n========================================================================`);
 console.log(`🖨️  PRINTBK PHYSICAL & VIRTUAL PRINTER END-TO-END VERIFICATION SUITE`);

@@ -184,6 +184,10 @@ export const useShopConfig = create<ShopConfigStore>((set, get) => ({
             ...DEFAULT_EXTENDED_CONFIG.shopInfo,
             ...(data.shopInfo || data.shop_info || {})
           },
+          paymentMethods: {
+            cash: data.paymentMethods?.cash !== false,
+            upi: data.paymentMethods?.upi !== false && data.upi?.enabled !== false
+          },
           upi: {
             ...DEFAULT_EXTENDED_CONFIG.upi,
             ...(data.upi || {})
@@ -204,23 +208,23 @@ export const useShopConfig = create<ShopConfigStore>((set, get) => ({
   }
 }));
 
-// Initialize polling every 1.0 second, plus on focus/visibility change
+// Initialize low-cost smart polling every 30 seconds while visible, plus instant resume on focus/visibility/online
 let pollingInitialized = false;
 export function initShopConfigPolling() {
   if (typeof window === 'undefined' || pollingInitialized) return;
   pollingInitialized = true;
 
-  // Immediate fetch
+  // Immediate initial fetch
   useShopConfig.getState().fetchConfig();
 
-  // 1.0 second interval for lightning-fast real-time synchronization
+  // 30-second visible keepalive (down from 1s — 30x fewer cloud invocations, uses 0-DB ETag 304)
   setInterval(() => {
     if (document.visibilityState === 'visible') {
       useShopConfig.getState().fetchConfig();
     }
-  }, 1000);
+  }, 30000);
 
-  // Focus & visibility change listener
+  // Instant refresh when student returns to tab or regains network
   window.addEventListener('focus', () => {
     useShopConfig.getState().fetchConfig();
   });

@@ -235,15 +235,43 @@
       } catch (_) {}
     }
 
+    let isReconnecting = false;
     async function triggerReconnect() {
-      if (window.printbkCounter && typeof window.printbkCounter.reloadStaffApp === 'function') {
-        const statusEl = document.getElementById('statusText');
-        if (statusEl) statusEl.textContent = 'Connecting via Chromium system network stack…';
-        await window.printbkCounter.reloadStaffApp();
-      } else {
-        window.location.reload();
+      if (isReconnecting) return;
+      isReconnecting = true;
+      const statusEl = document.getElementById('statusText');
+      if (statusEl) statusEl.textContent = 'Reconnecting to PrintBK Counter…';
+      try {
+        if (window.printbkCounter && typeof window.printbkCounter.reloadStaffApp === 'function') {
+          await window.printbkCounter.reloadStaffApp();
+        } else {
+          window.location.reload();
+        }
+      } finally {
+        setTimeout(() => { isReconnecting = false; }, 3000);
       }
     }
+
+    // Active background health probe: detects network recovery in real-time without user intervention
+    let probing = false;
+    async function probeServerContinuously() {
+      if (probing || isReconnecting) return;
+      probing = true;
+      try {
+        if (window.printbkCounter?.testNetworkConnectivity) {
+          const res = await window.printbkCounter.testNetworkConnectivity();
+          if (res && res.ok) {
+            console.log('[Offline] Network connectivity restored. Triggering instant reconnect.');
+            triggerReconnect();
+            return;
+          }
+        }
+      } catch (_) {}
+      finally {
+        probing = false;
+      }
+    }
+    const probeInterval = setInterval(probeServerContinuously, 2500);
 
     const timer = setInterval(() => {
       secondsLeft--;

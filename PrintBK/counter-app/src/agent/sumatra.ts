@@ -99,9 +99,11 @@ export async function executeSumatraPrint(
   }
 
   const printSettings = buildSumatraSettings(settings);
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((printerName || '').trim());
-  const isDefaultTarget = !printerName || printerName === 'Default Printer' || isUuid;
-  const primaryTarget = isDefaultTarget ? '-print-to-default' : `-print-to "${printerName}"`;
+  const cleanName = (printerName || '').trim();
+  const isGeneric = ['bw', 'colour', 'color', 'photo', 'both', 'default printer', 'b&w printer', 'colour printer', 'color printer', 'photo printer'].includes(cleanName.toLowerCase());
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanName);
+  const isDefaultTarget = !cleanName || cleanName === 'Default Printer' || isUuid || isGeneric;
+  const primaryTarget = isDefaultTarget ? '-print-to-default' : `-print-to "${cleanName}"`;
   const command = `"${bin}" ${primaryTarget} -print-settings "${printSettings}" -silent "${filePath}"`;
 
   try {
@@ -116,7 +118,18 @@ export async function executeSumatraPrint(
         const { stdout, stderr } = await execAsync(safeCmd, { timeout: 60000 });
         return { success: true, stdout, stderr };
       } catch (safeErr: any) {
-        // Driver still refused or printer offline
+        if (settings.copies && settings.copies > 1) {
+          try {
+            const copyOnlyCmd = `"${bin}" ${primaryTarget} -print-settings "${settings.copies}x" -silent "${filePath}"`;
+            const { stdout, stderr } = await execAsync(copyOnlyCmd, { timeout: 60000 });
+            return { success: true, stdout, stderr };
+          } catch (_) {}
+        }
+        try {
+          const minimalCmd = `"${bin}" ${primaryTarget} -silent "${filePath}"`;
+          const { stdout, stderr } = await execAsync(minimalCmd, { timeout: 60000 });
+          return { success: true, stdout, stderr };
+        } catch (_) {}
       }
     }
     throw new Error(`SumatraPDF print failed for "${printerName || 'default'}": ${err.message}`);

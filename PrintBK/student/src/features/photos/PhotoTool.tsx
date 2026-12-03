@@ -10,7 +10,7 @@ import { saveFileBlob } from '../../lib/fileStorage';
 
 function PhotoTool({
   go,
-  initialLayout = "Passport 8-up"
+  initialLayout = "1"
 }: {
   go: (screen: Screen) => void;
   initialLayout?: string;
@@ -19,8 +19,10 @@ function PhotoTool({
   const addFile = useBasket(s => s.addFile);
   const rawFileRef = React.useRef<File | null>(null);
   const secondaryFileRef = React.useRef<File | null>(null);
+  const slotFilesRef = React.useRef<(File | null)[]>([]);
+  const targetSlotRef = React.useRef<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
-  const [layout, setLayout] = useState<string>(initialLayout || "Passport 8-up");
+  const [layout, setLayout] = useState<string>(initialLayout || "1");
   const [colorMode, setColorMode] = useState<'colour' | 'bw'>('colour');
   const [cloudId, setCloudId] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
@@ -33,6 +35,15 @@ function PhotoTool({
   const [selectedSlot, setSelectedSlot] = useState(0);
   const [filledAll, setFilledAll] = useState(true);
   const [photoSrc, setPhotoSrc] = useState("");
+  const [slotPhotos, setSlotPhotos] = useState<string[]>([]);
+  const [slotTransforms, setSlotTransforms] = useState<Record<number, {
+    fit?: string;
+    rotation?: number;
+    zoom?: number;
+    ratio?: string;
+    offset?: { x: number; y: number };
+    slotScale?: number;
+  }>>({});
   const [cardPhotos, setCardPhotos] = useState<string[]>(["", ""]);
   const [customRows, setCustomRows] = useState(3);
   const [customColumns, setCustomColumns] = useState(3);
@@ -96,6 +107,13 @@ function PhotoTool({
       price: getLayoutBasePrice("4", 20),
       ratio: "Auto"
     },
+    "Custom": {
+      slots: customSlots,
+      className: "layout-custom",
+      label: `${customColumns} × ${customRows} custom grid`,
+      price: getLayoutBasePrice("Custom", 20) + customSlots * 3,
+      ratio: ratio
+    },
     "Passport 8-up": {
       slots: 8,
       className: "layout-passport",
@@ -137,17 +155,10 @@ function PhotoTool({
       label: "One full A4 page",
       price: getLayoutBasePrice("Resume", 10),
       ratio: "Auto"
-    },
-    "Custom": {
-      slots: customSlots,
-      className: "layout-custom",
-      label: `${customColumns} × ${customRows} custom grid`,
-      price: getLayoutBasePrice("Custom", 20) + customSlots * 3,
-      ratio: ratio
     }
   };
 
-  const config = layouts[layout] || layouts["Passport 8-up"];
+  const config = layouts[layout] || layouts["1"];
   const finalPrice = colorMode === 'bw' ? Math.max(5, Math.round(config.price * 0.5)) : config.price;
 
   const selectLayout = (value: string) => {
@@ -163,25 +174,69 @@ function PhotoTool({
     notify(`${layouts[value]?.label || value} selected`);
   };
 
-  const importPhoto = (file?: File) => {
-    if (!file) return;
-    if (isCardLayout && selectedSlot === 1) {
-      secondaryFileRef.current = file;
-    } else {
-      rawFileRef.current = file;
-    }
-    const url = URL.createObjectURL(file);
-    if (isCardLayout) {
-      setCardPhotos(photos => photos.map((photo, index) => index === selectedSlot ? url : photo));
-    } else {
-      setPhotoSrc(url);
-    }
-    setFilledAll(true);
-    notify(isCardLayout ? `${selectedSlot === 0 ? "Front" : "Back"} image added` : "Photo imported and fitted");
+  const openPhotoPickerForSlot = (slotIdx: number) => {
+    targetSlotRef.current = slotIdx;
+    setSelectedSlot(slotIdx);
+    photoInput.current?.click();
+  };
 
-    // Fast background cloud upload immediately — zero wait at checkout!
+  const importPhotos = (fileList?: FileList | File[]) => {
+    const incoming = fileList ? Array.from(fileList).filter(Boolean) : [];
+    if (incoming.length === 0) return;
+
+    const startSlot = targetSlotRef.current !== null ? targetSlotRef.current : selectedSlot;
+    targetSlotRef.current = null;
+
+    if (isCardLayout) {
+      const file = incoming[0];
+      const url = URL.createObjectURL(file);
+      if (startSlot === 1) {
+        secondaryFileRef.current = file;
+      } else {
+        rawFileRef.current = file;
+      }
+      slotFilesRef.current[startSlot] = file;
+      setSlotPhotos(prev => {
+        const next = [...prev];
+        next[startSlot] = url;
+        return next;
+      });
+      setCardPhotos(photos => photos.map((photo, index) => index === startSlot ? url : photo));
+      notify(`${startSlot === 0 ? "Front" : "Back"} image added`);
+      return;
+    }
+
+    const nextSlotPhotos = [...slotPhotos];
+    const maxCap = Math.max(config.slots, startSlot + incoming.length, 24);
+    incoming.forEach((f, idx) => {
+      const targetIdx = incoming.length > 1
+        ? (startSlot + idx) % maxCap
+        : startSlot;
+      const url = URL.createObjectURL(f);
+      slotFilesRef.current[targetIdx] = f;
+      nextSlotPhotos[targetIdx] = url;
+      if (targetIdx === 0 || !rawFileRef.current) {
+        rawFileRef.current = f;
+        setPhotoSrc(url);
+      }
+    });
+
+    setSlotPhotos(nextSlotPhotos);
+    if (incoming.length > 1) {
+      setFilledAll(true);
+      notify(
+        config.slots === 1
+          ? `${incoming.length} photos added (showing first · tap 2, 4 or Custom for grid)`
+          : `${incoming.length} photos placed into cells`
+      );
+    } else {
+      notify(config.slots > 1 ? `Photo placed in cell ${startSlot + 1}` : "Photo imported and fitted");
+    }
+
+    // Background warmup upload for first uploaded photo
+    const firstFile = incoming[0];
     setIsUploading(true);
-    const p = api.uploadFile(file);
+    const p = api.uploadFile(firstFile);
     uploadPromiseRef.current = p;
     p.then(res => {
       if (res?.cloudId) {
@@ -194,14 +249,46 @@ function PhotoTool({
     });
   };
 
-  const imageStyle: React.CSSProperties = {
-    objectFit: fit === "Fit" ? "contain" : fit === "Fill" ? "cover" : "fill",
-    transform: `translate(${photoOffset.x}px, ${photoOffset.y}px) scale(${1 + zoom / 180}) rotate(${rotation}deg)`,
-    filter: colorMode === 'bw' ? 'grayscale(100%) contrast(1.15)' : 'none',
-    imageRendering: 'high-quality' as any,
-    WebkitBackfaceVisibility: 'hidden',
-    backfaceVisibility: 'hidden',
-    transition: 'filter 0.2s ease, transform 0.12s ease',
+  const activeSlotTr = slotTransforms[selectedSlot] || {};
+  const activeFit = activeSlotTr.fit ?? fit;
+  const activeRotation = activeSlotTr.rotation ?? rotation;
+  const activeZoom = activeSlotTr.zoom ?? zoom;
+  const activeRatio = activeSlotTr.ratio ?? ratio;
+  const activeOffset = activeSlotTr.offset ?? photoOffset;
+  const activeSlotScale = activeSlotTr.slotScale ?? slotScale;
+
+  const updateSelectedSlotTransform = (patch: Partial<{
+    fit: string;
+    rotation: number;
+    zoom: number;
+    ratio: string;
+    offset: { x: number; y: number };
+    slotScale: number;
+  }>) => {
+    setSlotTransforms(prev => ({
+      ...prev,
+      [selectedSlot]: {
+        ...(prev[selectedSlot] || {}),
+        ...patch,
+      }
+    }));
+  };
+
+  const getSlotImageStyle = (slotIdx: number): React.CSSProperties => {
+    const tr = slotTransforms[slotIdx] || {};
+    const sFit = tr.fit ?? fit;
+    const sOffset = tr.offset ?? photoOffset;
+    const sZoom = tr.zoom ?? zoom;
+    const sRot = tr.rotation ?? rotation;
+    return {
+      objectFit: sFit === "Fit" ? "contain" : sFit === "Fill" ? "cover" : "fill",
+      transform: `translate(${sOffset.x}px, ${sOffset.y}px) scale(${1 + sZoom / 180}) rotate(${sRot}deg)`,
+      filter: colorMode === 'bw' ? 'grayscale(100%) contrast(1.15)' : 'none',
+      imageRendering: 'high-quality' as any,
+      WebkitBackfaceVisibility: 'hidden',
+      backfaceVisibility: 'hidden',
+      transition: 'filter 0.2s ease, transform 0.12s ease',
+    };
   };
 
   return (
@@ -216,21 +303,29 @@ function PhotoTool({
         ref={photoInput}
         className="visually-hidden"
         type="file"
+        multiple={!isCardLayout}
         accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
-        onChange={event => importPhoto(event.target.files?.[0])}
+        onChange={event => {
+          if (event.target.files?.length) {
+            importPhotos(event.target.files);
+            event.target.value = '';
+          }
+        }}
       />
       <section className="photo-context">
         <div>
           <span className="kicker">A4 PHOTO SHEET</span>
-          <h1>Place it once.<br />We’ll size the rest.</h1>
+          <h1>Place it once.<br />Or set each cell.</h1>
         </div>
-        <button type="button" onClick={() => photoInput.current?.click()}>
+        <button type="button" onClick={() => openPhotoPickerForSlot(selectedSlot)}>
           <Icon name="camera" />
           <span>
             {isCardLayout
               ? (cardPhotos[selectedSlot] ? "Replace image" : `Choose ${selectedSlot === 0 ? "front" : "back"}`)
-              : photoSrc ? "Change photo" : "Choose photo"}
-            <small>{isUploading ? "Uploading in background…" : "JPG, PNG, WEBP, HEIC"}</small>
+              : (slotPhotos[selectedSlot] || (filledAll && photoSrc))
+                ? (config.slots > 1 ? `Replace cell ${selectedSlot + 1}` : "Change photo")
+                : (config.slots > 1 ? `Choose cell ${selectedSlot + 1}` : "Choose photo")}
+            <small>{isUploading ? "Uploading in background…" : config.slots > 1 ? "Tap cell to set individual photo" : "JPG, PNG, WEBP, HEIC"}</small>
           </span>
         </button>
       </section>
@@ -248,8 +343,7 @@ function PhotoTool({
           }}
           onDrop={(e) => {
             e.preventDefault();
-            const file = e.dataTransfer?.files?.[0];
-            if (file) importPhoto(file);
+            if (e.dataTransfer?.files?.length) importPhotos(e.dataTransfer.files);
           }}
           style={layout === "Custom" ? {
             gridTemplateColumns: `repeat(${customColumns}, 1fr)`,
@@ -257,8 +351,11 @@ function PhotoTool({
           } : undefined}
         >
           {Array.from({ length: config.slots }, (_, i) => {
-            const slotPhoto = isCardLayout ? cardPhotos[i] : photoSrc;
-            const hasPhoto = Boolean(slotPhoto) && (isCardLayout ? true : filledAll || i === 0);
+            const explicitPhoto = isCardLayout ? cardPhotos[i] : slotPhotos[i];
+            const slotPhoto = explicitPhoto || (!isCardLayout && filledAll ? (slotPhotos[0] || photoSrc) : "");
+            const hasPhoto = Boolean(slotPhoto);
+            const cellScale = slotTransforms[i]?.slotScale ?? (i === selectedSlot ? activeSlotScale : 100);
+            const cellOffset = slotTransforms[i]?.offset ?? photoOffset;
 
             return (
               <div
@@ -266,44 +363,73 @@ function PhotoTool({
                 role="button"
                 tabIndex={0}
                 className={`photo-slot ${i === selectedSlot ? "selected" : ""} ${hasPhoto ? "filled" : "empty"}`}
-                style={i === selectedSlot ? { transform: `scale(${slotScale / 100})` } : undefined}
+                style={{ transform: `scale(${cellScale / 100})` }}
                 onClick={() => {
                   setSelectedSlot(i);
-                  if (!hasPhoto && !slotPhoto) {
-                    photoInput.current?.click();
+                  if (!hasPhoto) {
+                    openPhotoPickerForSlot(i);
                   }
                 }}
                 onKeyDown={event => event.key === "Enter" && setSelectedSlot(i)}
                 onPointerDown={event => {
                   if (!hasPhoto) return;
+                  setSelectedSlot(i);
                   event.currentTarget.setPointerCapture(event.pointerId);
                   dragState.current = {
                     x: event.clientX,
                     y: event.clientY,
-                    originX: photoOffset.x,
-                    originY: photoOffset.y
+                    originX: cellOffset.x,
+                    originY: cellOffset.y
                   };
                 }}
                 onPointerMove={event => {
                   if (!dragState.current) return;
-                  setPhotoOffset({
+                  const nextOffset = {
                     x: Math.max(-45, Math.min(45, dragState.current.originX + event.clientX - dragState.current.x)),
                     y: Math.max(-45, Math.min(45, dragState.current.originY + event.clientY - dragState.current.y))
-                  });
+                  };
+                  setSlotTransforms(prev => ({
+                    ...prev,
+                    [i]: { ...(prev[i] || {}), offset: nextOffset }
+                  }));
                 }}
                 onPointerUp={() => {
                   dragState.current = null;
                 }}
               >
                 {slotPhoto && hasPhoto ? (
-                  <img src={slotPhoto} alt="" style={imageStyle} />
-                ) : !isCardLayout && hasPhoto ? (
-                  <span className="avatar-shape" style={{ transform: `scale(${1 + zoom / 180}) rotate(${rotation}deg)` }} />
+                  <img src={slotPhoto} alt={`Cell ${i + 1}`} style={getSlotImageStyle(i)} />
                 ) : (
-                  <span className="empty-slot" onClick={() => photoInput.current?.click()}>
+                  <span className="empty-slot" onClick={(e) => { e.stopPropagation(); openPhotoPickerForSlot(i); }}>
                     <strong>+</strong>
-                    <small>{isCardLayout ? (i === 0 ? "Add front" : "Add back") : "Add photo"}</small>
+                    <small>{isCardLayout ? (i === 0 ? "Add front" : "Add back") : `Cell ${i + 1}`}</small>
                   </span>
+                )}
+                {i === selectedSlot && config.slots > 1 && hasPhoto && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openPhotoPickerForSlot(i);
+                    }}
+                    title={`Upload different photo for cell ${i + 1}`}
+                    style={{
+                      position: 'absolute',
+                      top: 4,
+                      left: 4,
+                      zIndex: 8,
+                      padding: '2px 6px',
+                      borderRadius: 5,
+                      border: 'none',
+                      background: 'rgba(15, 23, 42, 0.85)',
+                      color: '#fff',
+                      fontSize: 9,
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    📷 Cell {i + 1}
+                  </button>
                 )}
                 {i === selectedSlot && (
                   <span className="slot-handles" key={`slot-handles-${i}`}>
@@ -315,11 +441,15 @@ function PhotoTool({
                         event.currentTarget.setPointerCapture(event.pointerId);
                         resizeState.current = {
                           x: event.clientX,
-                          origin: slotScale
+                          origin: activeSlotScale
                         };
                       }}
                       onPointerMove={event => {
-                        if (resizeState.current) setSlotScale(Math.max(72, Math.min(100, resizeState.current.origin + (event.clientX - resizeState.current.x) / 2)));
+                        if (resizeState.current) {
+                          const nextScale = Math.max(72, Math.min(100, resizeState.current.origin + (event.clientX - resizeState.current.x) / 2));
+                          setSlotScale(nextScale);
+                          updateSelectedSlotTransform({ slotScale: nextScale });
+                        }
                       }}
                       onPointerUp={event => {
                         event.stopPropagation();
@@ -404,14 +534,17 @@ function PhotoTool({
 
       <div className="tool-panel">
         <div>
-          <label>Crop ratio <span>Slot {selectedSlot + 1}</span></label>
+          <label>Crop ratio <span>Cell {selectedSlot + 1}</span></label>
           <div className="chip-row">
             {["Original", "3:4", "1:1"].map(value => (
               <button
                 key={value}
                 type="button"
-                className={ratio === value ? "active" : ""}
-                onClick={() => setRatio(value)}
+                className={activeRatio === value ? "active" : ""}
+                onClick={() => {
+                  setRatio(value);
+                  updateSelectedSlotTransform({ ratio: value });
+                }}
               >
                 {value}
               </button>
@@ -419,38 +552,112 @@ function PhotoTool({
           </div>
         </div>
         <div>
-          <label>Image fit</label>
-          <Segmented values={["Fit", "Fill", "Stretch"]} selected={fit} onSelect={setFit} />
+          <label>Image fit <span>Cell {selectedSlot + 1}</span></label>
+          <Segmented
+            values={["Fit", "Fill", "Stretch"]}
+            selected={activeFit}
+            onSelect={v => {
+              setFit(v);
+              updateSelectedSlotTransform({ fit: v });
+            }}
+          />
         </div>
         <label className="zoom-control">
-          <span>Zoom <b>{zoom}%</b></span>
-          <input type="range" min="0" max="100" value={zoom} onChange={event => setZoom(Number(event.target.value))} />
+          <span>Zoom (Cell {selectedSlot + 1}) <b>{activeZoom}%</b></span>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            value={activeZoom}
+            onChange={event => {
+              const z = Number(event.target.value);
+              setZoom(z);
+              updateSelectedSlotTransform({ zoom: z });
+            }}
+          />
         </label>
         <div className="action-pair">
-          <button type="button" onClick={() => setRotation((rotation + 90) % 360)}>↻ Rotate 90°</button>
+          <button
+            type="button"
+            onClick={() => {
+              const nextRot = (activeRotation + 90) % 360;
+              setRotation(nextRot);
+              updateSelectedSlotTransform({ rotation: nextRot });
+            }}
+          >
+            ↻ Rotate 90°
+          </button>
           {isCardLayout ? (
-            <button type="button" onClick={() => photoInput.current?.click()}>Replace {selectedSlot === 0 ? "front" : "back"}</button>
+            <button type="button" onClick={() => openPhotoPickerForSlot(selectedSlot)}>Replace {selectedSlot === 0 ? "front" : "back"}</button>
           ) : (
             <button
               type="button"
-              className={filledAll ? "active" : ""}
-              onClick={() => {
-                setFilledAll(!filledAll);
-                notify(filledAll ? "Only the first slot is filled" : `Filled all ${config.slots} slots`);
-              }}
+              onClick={() => openPhotoPickerForSlot(selectedSlot)}
             >
-              {filledAll ? "Clear repeats" : "Fill all slots"}
+              {config.slots > 1 ? `Upload / Replace Cell ${selectedSlot + 1}` : "Change / Select multiple photos"}
             </button>
           )}
         </div>
+        {slotPhotos.filter(Boolean).length > 1 && config.slots > 1 && !isCardLayout && (
+          <div style={{ marginTop: 8 }}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', marginBottom: 4 }}>
+              SELECTED IMAGES (Tap to place in Cell {selectedSlot + 1}):
+            </div>
+            <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 4 }}>
+              {slotPhotos.map((src, idx) => src ? (
+                <button
+                  key={`thumb-${idx}`}
+                  type="button"
+                  onClick={() => {
+                    const chosenFile = slotFilesRef.current[idx] || null;
+                    slotFilesRef.current[selectedSlot] = chosenFile;
+                    setSlotPhotos(prev => {
+                      const next = [...prev];
+                      next[selectedSlot] = src;
+                      return next;
+                    });
+                    notify(`Placed photo #${idx + 1} into Cell ${selectedSlot + 1}`);
+                  }}
+                  style={{
+                    width: 42,
+                    height: 42,
+                    padding: 0,
+                    borderRadius: 6,
+                    overflow: 'hidden',
+                    border: slotPhotos[selectedSlot] === src ? '2px solid #0f172a' : '1px solid #cbd5e1',
+                    flexShrink: 0,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <img src={src} alt={`Selected ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                </button>
+              ) : null)}
+            </div>
+          </div>
+        )}
+        {config.slots > 1 && !isCardLayout && (
+          <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className={filledAll ? "active" : ""}
+              style={{ flex: 1, padding: '8px 10px', borderRadius: 8, border: '1px solid #cbd5e1', background: filledAll ? '#0f172a' : '#fff', color: filledAll ? '#fff' : '#0f172a', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+              onClick={() => {
+                setFilledAll(!filledAll);
+                notify(filledAll ? "Individual cell mode: tap any cell to upload" : `Repeated to empty slots (${config.slots} total)`);
+              }}
+            >
+              {filledAll ? "Repeat mode ON (tap to customize per cell)" : "Repeat photo across empty cells"}
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className={`photo-safe-note ${!layout || (isCardLayout ? cardPhotos.some(photo => !photo) : !photoSrc) ? "pending" : ""}`}>
-        <Icon name={!layout || (isCardLayout ? cardPhotos.some(photo => !photo) : !photoSrc) ? "camera" : "check"} />
+      <div className={`photo-safe-note ${!layout || (isCardLayout ? cardPhotos.some(photo => !photo) : !(photoSrc || slotPhotos.some(Boolean))) ? "pending" : ""}`}>
+        <Icon name={!layout || (isCardLayout ? cardPhotos.some(photo => !photo) : !(photoSrc || slotPhotos.some(Boolean))) ? "camera" : "check"} />
         {isCardLayout && cardPhotos.some(photo => !photo)
           ? "Add both front and back to continue."
-          : !photoSrc
-          ? "Tap Choose photo or tap any empty slot to add photo."
+          : !(photoSrc || slotPhotos.some(Boolean))
+          ? "Tap Choose photo or tap any empty cell to upload photo."
           : `Photo ready · ${colorMode === 'bw' ? 'Black & White' : 'Colour'} print verified.`}
       </div>
 
@@ -463,7 +670,7 @@ function PhotoTool({
         <button
           type="button"
           className="primary"
-          disabled={!isPhotoAvail || isGenerating || (isCardLayout ? cardPhotos.some(photo => !photo) : !photoSrc)}
+          disabled={!isPhotoAvail || isGenerating || (isCardLayout ? cardPhotos.some(photo => !photo) : !(photoSrc || slotPhotos.some(Boolean)))}
           onClick={async () => {
             if (!isPhotoAvail) {
               notify(shopConfig.services?.photos?.reason || 'Photo printing is currently unavailable.');
@@ -473,15 +680,19 @@ function PhotoTool({
             setIsGenerating(true);
             try {
               const fileId = crypto.randomUUID();
-              let targetFile: File | null = rawFileRef.current;
-              let finalPreviewUrl: string = photoSrc;
+              const activeSlotFiles = slotFilesRef.current.slice(0, config.slots);
+              const firstAvailableFile = rawFileRef.current || activeSlotFiles.find(Boolean) || null;
+              let targetFile: File | null = firstAvailableFile;
+              let finalPreviewUrl: string = photoSrc || slotPhotos.find(Boolean) || "";
 
-              if (rawFileRef.current) {
+              if (firstAvailableFile) {
                 notify("Generating Ultra HD 300 DPI photo sheet…");
                 try {
                   const hdResult = await generateUltraHdPhotoSheet({
-                    primaryFile: rawFileRef.current,
+                    primaryFile: firstAvailableFile,
                     secondaryFile: secondaryFileRef.current,
+                    slotFiles: activeSlotFiles,
+                    slotTransforms,
                     layout,
                     colorMode,
                     zoom,
@@ -511,7 +722,7 @@ function PhotoTool({
                 settings: {
                   copies: 1,
                   colorMode: colorMode === 'bw' ? 'bw' : 'colour',
-                  paper: 'A4',      // A4 glossy sheet loaded in photo printer (router reads isPhotoSheet flag)
+                  paper: (layout === '4×6' || layout === '4x6') ? '4x6' : 'A4',
                   sided: 'single',
                   orientation: 'auto',
                   nUp: 1,
@@ -524,7 +735,7 @@ function PhotoTool({
 
               (pFile as any).isPhotoSheet = true;
               (pFile as any).photoLayout = layout;
-              (pFile as any).photoUnitPrice = finalPrice;
+              (pFile as any).photoUnitPrice = config.price; // Base layout rate before B&W calculation
               if (finalPreviewUrl) (pFile as any).previewUrl = finalPreviewUrl;
 
               if (targetFile) {

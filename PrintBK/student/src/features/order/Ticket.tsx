@@ -53,6 +53,36 @@ function Ticket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
       try {
         const data = await api.getOrder(targetId, localOrder?.accessToken);
         if (!isMounted || !data) return;
+        const resolvedFileItems = (data.basket?.files && data.basket.files.length > 0)
+          ? data.basket.files.map((f: any) => ({
+              id: f.id || f.name,
+              name: f.name,
+              pageCount: Number(f.pageCount || f.pages || 1),
+              color: f.settings?.color || f.settings?.colorMode || 'bw',
+              sided: f.settings?.sided || 'single',
+              copies: Number(f.settings?.copies || 1),
+              paper: f.settings?.paper || 'A4',
+              totalSheets: Number(f.settings?.totalSheets) || (Math.ceil(Number(f.pageCount || f.pages || 1) / (f.settings?.sided === 'double' ? 2 : 1)) * Number(f.settings?.copies || 1))
+            }))
+          : (data.items && data.items.length > 0
+              ? data.items.map((it: any) => {
+                  const spec = it.specifications || {};
+                  const pages = Number(spec.pageCount || spec.pages || it.pages_total || 1);
+                  const isDuplex = spec.sided === 'double' || spec.duplex;
+                  const copies = Number(spec.copies || 1);
+                  return {
+                    id: it.id,
+                    name: spec.fileName || spec.name || it.title || 'Document',
+                    pageCount: pages,
+                    color: spec.color || spec.colorMode || (it.kind?.includes('colour') ? 'colour' : 'bw'),
+                    sided: isDuplex ? 'double' : 'single',
+                    copies: copies,
+                    paper: spec.paper || 'A4',
+                    totalSheets: Number(spec.totalSheets) || (Math.ceil(pages / (isDuplex ? 2 : 1)) * copies)
+                  };
+                })
+              : (localOrder?.fileItems || []));
+
         setLiveOrder((prev: any) => ({
           ...localOrder,
           ...prev,
@@ -62,6 +92,7 @@ function Ticket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
           payment_status: data.payment_status || prev?.payment_status || localOrder?.payment_status,
           total: data.total || prev?.total || localOrder?.total,
           files: data.fileNames || prev?.files || localOrder?.files || [],
+          fileItems: resolvedFileItems,
           pickupCode: data.pickupCode || prev?.pickupCode || localOrder?.pickupCode,
           deleteAfter: data.deleteAfter || prev?.deleteAfter || localOrder?.deleteAfter,
           filesDeletedAt: data.filesDeletedAt || prev?.filesDeletedAt || localOrder?.filesDeletedAt
@@ -72,6 +103,7 @@ function Ticket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
             payment_status: data.payment_status || localOrder.payment_status,
             pickupCode: data.pickupCode || localOrder.pickupCode,
             orderNumber: data.orderNumber || localOrder.orderNumber,
+            fileItems: resolvedFileItems,
             deleteAfter: data.deleteAfter || localOrder.deleteAfter,
             filesDeletedAt: data.filesDeletedAt || localOrder.filesDeletedAt,
           });
@@ -83,11 +115,25 @@ function Ticket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
 
     poll();
     const currStatus = liveOrder?.status || localOrder?.status;
-    const isFinal = ['completed', 'cancelled', 'rejected', 'expired'].includes(currStatus);
+    const isFinal = ['ready', 'completed', 'cancelled', 'rejected', 'expired'].includes(currStatus);
     if (!isFinal) {
-      const interval = (currStatus === 'printing' || currStatus === 'processing') ? 1000 : 3000;
-      const timer = setInterval(poll, interval);
-      return () => { isMounted = false; clearInterval(timer); };
+      const interval = (currStatus === 'printing' || currStatus === 'processing') ? 2500 : 6000;
+      const timer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          poll();
+        }
+      }, interval);
+      const onVisible = () => {
+        if (document.visibilityState === 'visible') poll();
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      window.addEventListener('focus', onVisible);
+      return () => {
+        isMounted = false;
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange', onVisible);
+        window.removeEventListener('focus', onVisible);
+      };
     }
     return () => { isMounted = false; };
   }, [id, localOrder?.id, localOrder?.status, localOrder?.accessToken]);

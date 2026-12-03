@@ -186,7 +186,7 @@ export function CashIcon({ size = 32, className = '' }: { size?: number; classNa
       role="img"
       aria-label="Cash logo"
     >
-      <rect width="48" height="48" rx="12" fill="#ECFDF5" border="1.5px solid #A7F3D0" />
+      <rect width="48" height="48" rx="12" fill="#ECFDF5" stroke="#A7F3D0" strokeWidth="1.5" />
       <rect x="8" y="14" width="32" height="20" rx="4" fill="#059669" />
       <circle cx="24" cy="24" r="5" fill="#A7F3D0" />
       <text

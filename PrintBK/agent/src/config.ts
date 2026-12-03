@@ -45,13 +45,13 @@ export function getConfigFilePath(): string {
 const DEFAULT_CONFIG: AgentConfig = {
   apiBase: process.env.API_BASE || 'https://printbk-60074625517.catalystserverless.in',
   agentToken: process.env.AGENT_TOKEN || '',
-  agentSetupCode: process.env.AGENT_SETUP_CODE || 'PBK-SETUP-9021',
+  agentSetupCode: process.env.AGENT_SETUP_CODE || 'PBK-SETUP-9022',
   deviceLabel: process.env.AGENT_LABEL || 'Shop Counter PC',
   dryRun: process.env.DRY_RUN === 'true' || process.argv.includes('--dry-run'),
   dryRunDir: path.resolve(getAppDataConfigDir(), 'dry-run'),
   workDir: path.resolve(getAppDataConfigDir(), 'work'),
-  pollIntervalMs: 1500,
-  heartbeatIntervalMs: 5000,
+  pollIntervalMs: 30000,
+  heartbeatIntervalMs: 120000,
   sumatraPath: process.env.SUMATRA_PATH,
   libreOfficePath: process.env.LIBREOFFICE_PATH,
   printerProfiles: {

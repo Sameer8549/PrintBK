@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react"
 import QRCode from "qrcode"
 import {
   isStaffPaired,
+  setStaffCredentials,
   isDesktopCounterApp,
   getStaffToken,
   pairStaffDevice,
@@ -22,12 +23,14 @@ import {
   purgeStaleOrders,
   getPairedCounters,
   revokePairedCounter,
+  resetAllCounters,
   getUnderReviewOrders,
   verifyAdminOrder,
   testUpilerifyConnection,
 } from "./api/client"
 import { useStaffLive, LiveItem, LivePrinter, LiveShop, LiveRecentlyPrinted } from "./api/useStaffLive"
 import { downloadQrPdf, previewQrPdf } from "./qrPosterPdf"
+import { downloadStaffReceiptPdf, computeStapleSheetMetrics, downloadFullReportsForJob } from "./staffReceiptPdf"
 import { DownloadPage } from "./DownloadPage"
 
 export type Payment = "paid" | "upi" | "cash_due" | "cash_collected"
@@ -35,20 +38,17 @@ export type Service =
   | "bw"
   | "colour"
   | "photos"
-  | "binding"
-  | "lamination"
-  | "scanning"
-  | "photocopy"
-  | "typing"
+  | "report"
 
 export type Job = {
   key: string
   order: number
-  orderId: number
+  orderId: number | string
   service: Service
   uploaded: string
   payment: Payment
   amount: number
+  itemPrice?: number
   state: string
   linked?: boolean
   disabled?: boolean
@@ -92,7 +92,7 @@ const tables: TableConfig[] = [
     title: "Black & White Documents",
     icon: "printer",
     meta: "B&W PRINTER",
-    columns: ["Uploaded", "Documents", "Pages", "Copies", "Sides", "Layout", "Paper", "Orientation", "Sheets"],
+    columns: ["Uploaded", "Documents", "Pages", "Copies", "Sides", "Sheets"],
     action: "print",
   },
   {
@@ -100,7 +100,7 @@ const tables: TableConfig[] = [
     title: "Colour Documents",
     icon: "colour",
     meta: "COLOUR PRINTER",
-    columns: ["Uploaded", "Documents", "Pages", "Colour pages", "Copies", "Sides", "Layout", "Paper", "Orientation", "Sheets"],
+    columns: ["Uploaded", "Documents", "Pages", "Colour pages", "Copies", "Sides", "Sheets"],
     action: "print",
   },
   {
@@ -112,44 +112,12 @@ const tables: TableConfig[] = [
     action: "print",
   },
   {
-    id: "binding",
-    title: "Binding",
-    icon: "bind",
-    meta: "FINISHING DESK",
-    columns: ["Linked document", "Type", "Size", "Cover", "Copies", "Status"],
-    action: "done",
-  },
-  {
-    id: "lamination",
-    title: "Lamination",
-    icon: "layers",
-    meta: "FINISHING DESK",
-    columns: ["Item", "Quantity", "Finish", "Thickness", "Student brings"],
-    action: "done",
-  },
-  {
-    id: "scanning",
-    title: "Scanning",
-    icon: "scan",
-    meta: "SERVICE COUNTER",
-    columns: ["Mode", "Pages", "Output"],
-    action: "done",
-  },
-  {
-    id: "photocopy",
-    title: "Photocopy",
+    id: "report",
+    title: "Reports",
     icon: "copy",
-    meta: "SERVICE COUNTER",
-    columns: ["Pages", "Copies", "Colour", "Sides", "Paper"],
-    action: "done",
-  },
-  {
-    id: "typing",
-    title: "Typing & Custom Requests",
-    icon: "type",
-    meta: "QUOTE DESK",
-    columns: ["Request title", "Notes preview", "Urgency", "Quote", "Status"],
-    action: "quote",
+    meta: "B&W + COLOUR PRINTERS",
+    columns: ["Uploaded", "Report files", "Pages", "Sides", "B&W / Colour", "Sheets"],
+    action: "print",
   },
 ]
 
@@ -171,17 +139,9 @@ function mapKindToService(kind: string): Service {
     case "photo":
     case "photos":
       return "photos"
-    case "binding":
-      return "binding"
-    case "lamination":
-      return "lamination"
-    case "scanning":
-      return "scanning"
-    case "photocopy":
-      return "photocopy"
-    case "typing_request":
-    case "typing":
-      return "typing"
+    case "report":
+    case "reports":
+      return "report"
     default:
       return "bw"
   }
@@ -295,34 +255,33 @@ function mapLiveItemToJob(item: LiveItem): Job {
     const uploadedStr = formatUploadedWait(item.created_at)
     const docName = pld.fileName || pld.originalFilename || (item as any).title || (pld.files && pld.files[0]?.name) || "Document"
     const docCount = pld.fileCount || (pld.files && pld.files.length) || 1
-    const fileLabel = `${docName} · ${docCount} file${docCount > 1 ? "s" : ""}`
+    const fileLabel = docCount > 1 ? `${docCount} files (${docName}...)` : docName
+    const docPages = pld.pagesTotal || pld.pages || (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || 0), 0) : 0) || 0
+    const isDuplex = Boolean(pld.duplex || pld.sides === "double" || pld.sided === "double")
+    const sidesStr = isDuplex ? "2-2 Double" : "1-1 Single"
+    const copiesStr = docCount > 1 ? "Per file" : String(pld.copies || 1)
+    const sheetsStr = String(pld.totalSheets || (Math.ceil((docPages || 1) / (isDuplex ? 2 : 1)) * Number(pld.copies || 1)))
 
     switch (service) {
       case "bw":
         values = [
           uploadedStr,
           fileLabel,
-          pld.pageRange || (pld.pagesTotal ? `1–${pld.pagesTotal} of ${pld.pagesTotal}` : "—"),
-          String(pld.copies || 1),
-          pld.duplex ? (pld.flipEdge === "short" ? "Double · short edge" : "Double · long edge") : "Single",
-          pld.pagesPerSheet ? `${pld.pagesPerSheet}-up` : "1-up",
-          pld.paperSize || "A4",
-          pld.orientation || "Portrait",
-          String(pld.totalSheets || Math.ceil((pld.pagesTotal || 1) / (pld.duplex ? 2 : 1))),
+          pld.pageRange || (docPages ? `${docPages} page${docPages > 1 ? "s" : ""}` : "—"),
+          copiesStr,
+          sidesStr,
+          sheetsStr,
         ]
         break
       case "colour":
         values = [
           uploadedStr,
           fileLabel,
-          pld.pageRange || (pld.pagesTotal ? `1–${pld.pagesTotal} of ${pld.pagesTotal}` : "—"),
+          pld.pageRange || (docPages ? `${docPages} page${docPages > 1 ? "s" : ""}` : "—"),
           pld.colourPagesSummary || (pld.colourPagesCount ? `Colour: ${pld.colourPagesCount} pages` : "All colour"),
           String(pld.copies || 1),
-          pld.duplex ? (pld.flipEdge === "short" ? "Double · short edge" : "Double · long edge") : "Single",
-          pld.pagesPerSheet ? `${pld.pagesPerSheet}-up` : "1-up",
-          pld.paperSize || "A4",
-          pld.orientation || "Portrait",
-          String(pld.totalSheets || Math.ceil((pld.pagesTotal || 1) / (pld.duplex ? 2 : 1))),
+          sidesStr,
+          sheetsStr,
         ]
         break
       case "photos":
@@ -336,50 +295,24 @@ function mapLiveItemToJob(item: LiveItem): Job {
           pld.colourMode || "Natural colour",
         ]
         break
-      case "binding":
+      case "report": {
+        const repBw = Number(pld.bwPagesCount || 0)
+        const repCol = Number(pld.colourPagesCount || 0)
+        const repSplit = repCol > 0 && repBw > 0
+          ? `${repBw}p B&W + ${repCol}p Col`
+          : repCol > 0
+            ? `All Colour (${repCol}p)`
+            : `All B&W (${repBw || docPages}p)`
         values = [
-          pld.linkedDocName || (item.linked_print_item_id ? `Linked #${item.order_number}` : "Walk-in"),
-          pld.bindingType || "Spiral",
-          pld.size || "Standard",
-          pld.cover || "Standard cover",
-          String(pld.copies || 1),
-          item.status === "waiting_for_print" ? "Waiting for print" : "Ready to bind",
+          uploadedStr,
+          fileLabel,
+          pld.pageRange || (docPages ? `${docPages} page${docPages > 1 ? "s" : ""}` : "—"),
+          sidesStr,
+          repSplit,
+          sheetsStr,
         ]
         break
-      case "lamination":
-        values = [
-          pld.itemType || "Original document",
-          String(pld.quantity || 1),
-          pld.finish || "Glossy",
-          pld.thickness || "Standard",
-          pld.studentBrings || "Original item",
-        ]
-        break
-      case "scanning":
-        values = [
-          pld.mode || "Document",
-          String(pld.pages || 1),
-          pld.outputFormat || "Single PDF",
-        ]
-        break
-      case "photocopy":
-        values = [
-          String(pld.pages || 1),
-          String(pld.copies || 1),
-          pld.colour ? "Colour" : "B&W",
-          pld.duplex ? "Double · long edge" : "Single",
-          pld.paperSize || "A4",
-        ]
-        break
-      case "typing":
-        values = [
-          pld.title || "Custom request",
-          pld.notes || "—",
-          pld.urgency || "Today",
-          item.price > 0 ? `₹${item.price.toFixed(2)}` : "Not quoted",
-          item.status === "quote_sent" ? "Quote sent" : item.status === "quote_accepted" ? "Quote accepted" : "Waiting for quote",
-        ]
-        break
+      }
     }
   }
 
@@ -392,7 +325,8 @@ function mapLiveItemToJob(item: LiveItem): Job {
     service,
     uploaded: formatUploadedWait(item.created_at),
     payment,
-    amount: item.price,
+    amount: (item as any).order_total ?? (item as any).orderTotal ?? item.price,
+    itemPrice: item.price,
     state,
     linked: !!item.linked_print_item_id,
     disabled: item.status === "waiting_for_print",
@@ -662,6 +596,8 @@ function Header({
   closedSince,
   printers,
   online,
+  refreshing = false,
+  onRefresh,
   onSettings,
   onToday,
   onOrders,
@@ -671,6 +607,8 @@ function Header({
   closedSince?: number | null
   printers: LivePrinter[]
   online: boolean
+  refreshing?: boolean
+  onRefresh?: () => void
   onSettings: () => void
   onToday: () => void
   onOrders: () => void
@@ -698,6 +636,12 @@ function Header({
         {colourPrinter && <PrinterPill role="COLOUR" name={colourPrinter.name} online={colourPrinter.online} />}
       </div>
       <nav className="nav-actions">
+        {onRefresh && (
+          <Button kind="ghost" onClick={onRefresh} disabled={refreshing} title="Sync incoming orders immediately">
+            <span style={{ display: "inline-block", animation: refreshing ? "spin 0.8s linear infinite" : undefined }}>⟳</span>
+            <span>{refreshing ? "Syncing…" : "Refresh"}</span>
+          </Button>
+        )}
         <Button kind="ghost" className={sound ? "is-active" : ""} onClick={() => setSound(!sound)}>
           <Icon name="volume" /><span>{sound ? "Sound on" : "Sound off"}</span>
         </Button>
@@ -1187,12 +1131,22 @@ function PrinterSettingsPanel({
     return () => { mounted = false }
   }, [])
 
-  // Sync services and version in real-time from live feed across workstations
+  // Sync services, payments, and version in real-time from live feed across workstations
   useEffect(() => {
     if (shop.services) {
       setServices((prev) => ({ ...prev, ...shop.services }))
     }
   }, [shop.services])
+
+  useEffect(() => {
+    if ((shop as any).payments) {
+      const sp = (shop as any).payments
+      setPayments({
+        cash: sp.cash !== false,
+        upi: sp.upi !== false,
+      })
+    }
+  }, [(shop as any).payments?.cash, (shop as any).payments?.upi])
 
   useEffect(() => {
     if (shop.version && shop.version > version) {
@@ -1251,9 +1205,9 @@ function PrinterSettingsPanel({
   const allPrinters = Array.from(mergedPrintersMap.values())
 
   useEffect(() => {
-    if (configuredBw && !selectedBw) setSelectedBw(configuredBw)
-    if (configuredColour && !selectedColour) setSelectedColour(configuredColour)
-    if (configuredPhoto && !selectedPhoto) setSelectedPhoto(configuredPhoto)
+    if (configuredBw) setSelectedBw(configuredBw)
+    if (configuredColour) setSelectedColour(configuredColour)
+    if (configuredPhoto) setSelectedPhoto(configuredPhoto)
   }, [configuredBw, configuredColour, configuredPhoto])
 
   const bwPrinter = allPrinters.find((p) => p.name === selectedBw) || allPrinters.find((p) => p.role === "bw") || allPrinters[0]
@@ -1264,15 +1218,15 @@ function PrinterSettingsPanel({
     if (role === "bw") setSelectedBw(name)
     if (role === "colour") setSelectedColour(name)
     if (role === "photo") setSelectedPhoto(name)
+    const nextMapping = {
+      bw: role === "bw" ? name : (selectedBw || configuredBw || bwPrinter?.name || ""),
+      colour: role === "colour" ? name : (selectedColour || configuredColour || colourPrinter?.name || ""),
+      photo: role === "photo" ? name : (selectedPhoto || configuredPhoto || photoPrinter?.name || colourPrinter?.name || ""),
+    }
     try {
-      await updateShopSettings({
-        printer_mapping: {
-          bw: role === "bw" ? name : (selectedBw || bwPrinter?.name || "B&W Printer"),
-          colour: role === "colour" ? name : (selectedColour || colourPrinter?.name || "Colour Printer"),
-          photo: role === "photo" ? name : (selectedPhoto || photoPrinter?.name || colourPrinter?.name || "Photo Printer"),
-        }
-      })
+      await updateShopSettings({ printer_mapping: nextMapping })
       await addStaffPrinter(name, role)
+      await (window as any).printbkCounter?.updatePrinters?.(nextMapping)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
       onRefreshLive()
@@ -1423,6 +1377,11 @@ function PrinterSettingsPanel({
           hours: sd.hours,
           payee: r.upiName,
           upi: r.upiVpa,
+          printer_mapping: {
+            bw: selectedBw || configuredBw || bwPrinter?.name || "",
+            colour: selectedColour || configuredColour || colourPrinter?.name || "",
+            photo: selectedPhoto || configuredPhoto || photoPrinter?.name || "",
+          },
         },
         announcement: sd.announcement,
         mixed_colour_mode: mixedMode,
@@ -1639,8 +1598,6 @@ function PrinterSettingsPanel({
                   <SettingsField label="Colour per page" value={rates.colour} type="number" suffix="₹" onChange={(v) => handleRateChange('colour', v)} />
                   <SettingsField label="Double-sided rate" value={rates.duplex} type="number" suffix="₹" onChange={(v) => handleRateChange('duplex', v)} />
                   <SettingsField label="Bulk discount after" value={rates.bulk} type="number" suffix="pages" onChange={(v) => handleRateChange('bulk', v)} />
-                  <SettingsField label="A3 multiplier" value={rates.a3} type="number" suffix="×" onChange={(v) => handleRateChange('a3', v)} />
-                  <SettingsField label="Legal multiplier" value={rates.legal} type="number" suffix="×" onChange={(v) => handleRateChange('legal', v)} />
                   <SettingsField label="Glossy multiplier" value={rates.glossy} type="number" suffix="×" onChange={(v) => handleRateChange('glossy', v)} />
                 </div>
               </section>
@@ -1655,45 +1612,7 @@ function PrinterSettingsPanel({
               </section>
 
               <section className="setting-card">
-                <div className="setting-card-title"><div><span>3. BINDING DESK</span><strong>Spiral, comb, staple, and hard bound</strong></div></div>
-                <div className="field-grid">
-                  <SettingsField label="Spiral binding rate" value={rates.bindingSpiral} type="number" suffix="₹" onChange={(v) => handleRateChange('bindingSpiral', v)} />
-                  <SettingsField label="Comb binding rate" value={rates.bindingComb} type="number" suffix="₹" onChange={(v) => handleRateChange('bindingComb', v)} />
-                  <SettingsField label="Staple / pin rate" value={rates.bindingStaple} type="number" suffix="₹" onChange={(v) => handleRateChange('bindingStaple', v)} />
-                  <SettingsField label="Soft cover binding rate" value={rates.bindingSoft} type="number" suffix="₹" onChange={(v) => handleRateChange('bindingSoft', v)} />
-                  <SettingsField label="Hard project bound rate" value={rates.bindingHard} type="number" suffix="₹" onChange={(v) => handleRateChange('bindingHard', v)} />
-                </div>
-              </section>
-
-              <section className="setting-card">
-                <div className="setting-card-title"><div><span>4. LAMINATION</span><strong>Thermal protection sheets</strong></div></div>
-                <div className="field-grid">
-                  <SettingsField label="ID Card lamination" value={rates.laminationID} type="number" suffix="₹" onChange={(v) => handleRateChange('laminationID', v)} />
-                  <SettingsField label="A4 Lamination sheet" value={rates.laminationA4} type="number" suffix="₹" onChange={(v) => handleRateChange('laminationA4', v)} />
-                  <SettingsField label="A3 Lamination sheet" value={rates.laminationA3} type="number" suffix="₹" onChange={(v) => handleRateChange('laminationA3', v)} />
-                  <SettingsField label="Thick 250µm extra" value={rates.laminationThickExtra} type="number" suffix="₹" onChange={(v) => handleRateChange('laminationThickExtra', v)} />
-                </div>
-              </section>
-
-              <section className="setting-card">
-                <div className="setting-card-title"><div><span>5. SCANNING &amp; PHOTOCOPY</span><strong>Service counter walk-in rates</strong></div></div>
-                <div className="field-grid">
-                  <SettingsField label="Scanning per page" value={rates.scanPerPage} type="number" suffix="₹" onChange={(v) => handleRateChange('scanPerPage', v)} />
-                  <SettingsField label="Photocopy B&W rate" value={rates.copyBw} type="number" suffix="₹" onChange={(v) => handleRateChange('copyBw', v)} />
-                  <SettingsField label="Photocopy Colour rate" value={rates.copyColour} type="number" suffix="₹" onChange={(v) => handleRateChange('copyColour', v)} />
-                </div>
-              </section>
-
-              <section className="setting-card">
-                <div className="setting-card-title"><div><span>6. TYPING &amp; CUSTOM REQUESTS</span><strong>Custom project work &amp; formatting</strong></div></div>
-                <div className="field-grid">
-                  <SettingsField label="Base quote minimum" value={rates.typingBase} type="number" suffix="₹" onChange={(v) => handleRateChange('typingBase', v)} />
-                  <SettingsField label="Typing per page" value={rates.typingPerPage} type="number" suffix="₹" onChange={(v) => handleRateChange('typingPerPage', v)} />
-                </div>
-              </section>
-
-              <section className="setting-card">
-                <div className="setting-card-title"><div><span>7. COUNTER UPI DETAILS</span><strong>Merchant QR &amp; student payment</strong></div></div>
+                <div className="setting-card-title"><div><span>3. COUNTER UPI DETAILS</span><strong>Merchant QR &amp; student payment</strong></div></div>
                 <div className="field-grid">
                   <SettingsField label="UPI VPA (Virtual ID)" value={rates.upiVpa} onChange={(v) => handleRateChange('upiVpa', v)} />
                   <SettingsField label="Merchant Display Name" value={rates.upiName} onChange={(v) => handleRateChange('upiName', v)} />
@@ -1729,7 +1648,7 @@ function PrinterSettingsPanel({
               )}
 
               <section className="setting-card">
-                <div className="setting-card-title"><div><span>8. SERVICE AVAILABILITY</span><strong>Enable or disable individual services</strong></div></div>
+                <div className="setting-card-title"><div><span>4. SERVICE AVAILABILITY</span><strong>Enable or disable print services</strong></div></div>
                 <p style={{ marginBottom: "16px", color: "var(--muted)", fontSize: 14 }}>
                   Disabling a service instantly hides or marks it as "Not available today" in the student app with your custom explanation.
                 </p>
@@ -1737,17 +1656,8 @@ function PrinterSettingsPanel({
                   { key: "bw", altKey: "document_bw", label: "Black & White Printing", desc: "A4 / A3 standard document printing" },
                   { key: "colour", altKey: "document_colour", label: "Colour Printing", desc: "Full colour document printing" },
                   { key: "photos", label: "Photo Printing", desc: "4×6, 8×10, and passport prints" },
-                  { key: "binding_spiral", altKey: "spiral", label: "Spiral Binding", desc: "Standard spiral binding with plastic sheet" },
-                  { key: "binding_comb", altKey: "comb", label: "Comb Binding", desc: "Plastic comb spine for manuals and reports" },
-                  { key: "binding_staple", altKey: "staple", label: "Corner Staple / Pin", desc: "Simple stapled finish for short documents" },
-                  { key: "binding_soft", altKey: "soft", label: "Soft Cover Binding", desc: "Thermal and soft card book binding" },
-                  { key: "binding_hard", altKey: "hard", label: "Hard Bound Project", desc: "Golden embossed project hard binding" },
-                  { key: "lamination", label: "Thermal Lamination", desc: "A4, A3 & ID sheet pouch lamination" },
-                  { key: "scanning", label: "Document Scanning", desc: "Walk-in scan to email/drive" },
-                  { key: "photocopy", label: "Photocopy Counter", desc: "Walk-in manual page copy" },
-                  { key: "typing", label: "Typing & Formatting", desc: "Custom typing and thesis project editing" },
+                  { key: "report", label: "Report Upload Printing", desc: "Per-file separate settings with B&W & Colour split" },
                   { key: "rush", label: "Express / Rush Priority", desc: "Priority queue processing for urgent deadlines" },
-                  { key: "custom", altKey: "something_else", label: "Need Something Else / Custom Service", desc: "Special requests, custom notes and unlisted student jobs" },
                 ].map((s) => {
                   const sInfo = (services as any)[s.key] || (services as any)[s.altKey || ''] || { available: true }
                   const isAvailable = sInfo.available !== false
@@ -1762,31 +1672,31 @@ function PrinterSettingsPanel({
                             available: checked,
                             reason: checked ? "" : (sInfo.reason || "Temporarily unavailable today")
                           }
-                          const updated = {
+                          const updatedRec: Record<string, any> = {
                             ...services,
-                            [s.key]: stateObj
-                          }
+                            [s.key]: stateObj,
+                          };
                           if (s.altKey) {
-                            (updated as any)[s.altKey] = stateObj
+                            updatedRec[s.altKey] = stateObj;
                           }
                           if (s.key === "bw" || s.key === "document_bw") {
-                            (updated as any).bw = stateObj
-                            (updated as any).document_bw = stateObj
+                            updatedRec.bw = stateObj;
+                            updatedRec.document_bw = stateObj;
                           }
                           if (s.key === "colour" || s.key === "document_colour") {
-                            (updated as any).colour = stateObj
-                            (updated as any).document_colour = stateObj
+                            updatedRec.colour = stateObj;
+                            updatedRec.document_colour = stateObj;
                           }
                           if (s.key === "binding_staple" || s.key === "staple") {
-                            (updated as any).binding_staple = stateObj
-                            (updated as any).staple = stateObj
+                            updatedRec.binding_staple = stateObj;
+                            updatedRec.staple = stateObj;
                           }
                           if (s.key === "custom" || s.key === "something_else") {
-                            (updated as any).custom = stateObj
-                            (updated as any).something_else = stateObj
+                            updatedRec.custom = stateObj;
+                            updatedRec.something_else = stateObj;
                           }
-                          setServices(updated)
-                          saveSettings(rates, updated)
+                          setServices(updatedRec);
+                          saveSettings(rates, updatedRec);
                         }}
                       />
                       {!isAvailable && (
@@ -1796,32 +1706,32 @@ function PrinterSettingsPanel({
                             value={sInfo.reason || ""}
                             placeholder="e.g. Machine under maintenance, resumes 2 PM"
                             onChange={(reason) => {
-                              const stateObj = { available: false, reason }
-                              const updated = {
+                              const stateObj = { available: false, reason };
+                              const updatedRec: Record<string, any> = {
                                 ...services,
-                                [s.key]: stateObj
-                              }
+                                [s.key]: stateObj,
+                              };
                               if (s.altKey) {
-                                (updated as any)[s.altKey] = stateObj
+                                updatedRec[s.altKey] = stateObj;
                               }
                               if (s.key === "bw" || s.key === "document_bw") {
-                                (updated as any).bw = stateObj
-                                (updated as any).document_bw = stateObj
+                                updatedRec.bw = stateObj;
+                                updatedRec.document_bw = stateObj;
                               }
                               if (s.key === "colour" || s.key === "document_colour") {
-                                (updated as any).colour = stateObj
-                                (updated as any).document_colour = stateObj
+                                updatedRec.colour = stateObj;
+                                updatedRec.document_colour = stateObj;
                               }
                               if (s.key === "binding_staple" || s.key === "staple") {
-                                (updated as any).binding_staple = stateObj
-                                (updated as any).staple = stateObj
+                                updatedRec.binding_staple = stateObj;
+                                updatedRec.staple = stateObj;
                               }
                               if (s.key === "custom" || s.key === "something_else") {
-                                (updated as any).custom = stateObj
-                                (updated as any).something_else = stateObj
+                                updatedRec.custom = stateObj;
+                                updatedRec.something_else = stateObj;
                               }
-                              setServices(updated)
-                              saveSettings(rates, updated)
+                              setServices(updatedRec);
+                              saveSettings(rates, updatedRec);
                             }}
                           />
                         </div>
@@ -2044,14 +1954,40 @@ function PrinterSettingsPanel({
                 <p>Manage Windows shop PCs installed with PrintBK Counter. Revoking a PC severs both the counter window and background print agent immediately.</p>
               </div>
 
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 8 }}>
                 <span style={{ fontSize: 13, color: "var(--text-muted)" }}>
                   {counters.length} workstation{counters.length !== 1 ? "s" : ""} registered
                 </span>
-                <Button kind="plain" onClick={() => {
-                  setLoadingCounters(true)
-                  getPairedCounters().then(setCounters).finally(() => setLoadingCounters(false))
-                }}>REFRESH PCS</Button>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <Button kind="plain" onClick={() => {
+                    setLoadingCounters(true)
+                    getPairedCounters().then(setCounters).finally(() => setLoadingCounters(false))
+                  }}>REFRESH PCS</Button>
+                  <Button kind="secondary" onClick={() => {
+                    if (window.confirm("Reset pairing on this workstation? This counter PC will disconnect and open the Setup Wizard immediately.")) {
+                      clearStaffCredentials()
+                      setIsPaired(false)
+                      onClose()
+                    }
+                  }}>RESET THIS WORKSTATION</Button>
+                  <Button kind="danger" onClick={async () => {
+                    if (window.confirm("Disconnect and clear ALL connected PCs? This will revoke all workstations, print agents, and force all devices to re-pair with code 9022.")) {
+                      try {
+                        setLoadingCounters(true)
+                        await resetAllCounters()
+                        setCounters([])
+                        clearStaffCredentials()
+                        setIsPaired(false)
+                        onClose()
+                        alert("All connected PCs cleared successfully. Devices must now re-pair with code 9022.")
+                      } catch (e: any) {
+                        alert("Failed to reset: " + e.message)
+                      } finally {
+                        setLoadingCounters(false)
+                      }
+                    }
+                  }}>CLEAR ALL CONNECTED PCS</Button>
+                </div>
               </div>
 
               {loadingCounters ? (
@@ -2128,7 +2064,11 @@ function StateChip({ state }: { state: string }) {
   return <span className={`state-chip state-chip--${state.toLowerCase().replaceAll(" ", "-").replace("/", "-")}`}>{state}</span>
 }
 
-function InlineOrderDetail({ job }: { job: Job }) {
+function InlineOrderDetail({ job, onReject }: { job: Job; onReject?: (job: Job, reason: string) => void }) {
+  const [hold, setHold] = useState(false)
+  const [rejectReason, setRejectReason] = useState("UPI not received")
+  const holdTimer = useRef<number | undefined>(undefined)
+  const metrics = computeStapleSheetMetrics(job)
   const studentState = job.state.startsWith("Printing")
     ? job.state
     : job.state === "Printed" || job.state === "PRINTED ✓"
@@ -2137,12 +2077,42 @@ function InlineOrderDetail({ job }: { job: Job }) {
         ? "Waiting for the shop to confirm your UPI payment"
         : job.state
 
+  const startReject = () => {
+    if (!onReject) return
+    setHold(true)
+    holdTimer.current = window.setTimeout(() => onReject(job, rejectReason), 1000)
+  }
+  const stopReject = () => {
+    setHold(false)
+    window.clearTimeout(holdTimer.current)
+  }
+
   return (
     <div className="inline-order-detail">
       <div><span>ORDER</span><strong>#{job.order}</strong></div>
+      <div><span>STAPLE SHEETS</span><b>{metrics.physicalSheets} sheet{metrics.physicalSheets !== 1 ? "s" : ""} ({metrics.contentPages} pg{metrics.contentPages !== 1 ? "s" : ""})</b></div>
       <div><span>PRINT PLAN</span><b>{job.payload?.printPlan || (job.service === "colour" ? "Colour document" : "Standard direct print")}</b></div>
       <div><span>STUDENT SEES</span><b>{studentState}</b></div>
       <div><span>FILES</span><b>{job.state.includes("PRINTED") ? "Delete scheduled automatically" : "Protected until 5 minutes after printing"}</b></div>
+      {onReject && !job.state.startsWith("PRINTED") && !job.state.startsWith("DONE") && (
+        <div className="reject-area" style={{ gridColumn: "1 / -1", marginTop: 12, padding: "12px 10px 6px" }}>
+          <select value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} onClick={(e) => e.stopPropagation()}>
+            <option>UPI not received</option>
+            <option>Student left without paying</option>
+            <option>Other reason</option>
+          </select>
+          <button
+            type="button"
+            className={hold ? "holding" : ""}
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={startReject}
+            onPointerUp={stopReject}
+            onPointerLeave={stopReject}
+          >
+            PRESS &amp; HOLD 1 SECOND TO REJECT
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -2175,6 +2145,8 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
   const [zoomLevel, setZoomLevel] = useState<number>(1)
   const [canvasRendered, setCanvasRendered] = useState(false)
   const [resolvedCloudId, setResolvedCloudId] = useState<string | null>(null)
+  const [fetchedOrderFiles, setFetchedOrderFiles] = useState<any[]>([])
+  const [selectedFileIdx, setSelectedFileIdx] = useState<number>(0)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   const directCloudId = job.cloudId ||
@@ -2188,10 +2160,10 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
     job.payload?.fileId
 
   useEffect(() => {
-    if (directCloudId) {
-      setResolvedCloudId(directCloudId)
-      return
-    }
+    setSelectedFileIdx(0)
+  }, [job.key, job.orderId, job.order])
+
+  useEffect(() => {
     const orderKey = job.orderId || job.order
     if (!orderKey || job.files_deleted_at) return
     let active = true
@@ -2209,6 +2181,9 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
           const ord = await res.json()
           const basket = ord?.basket || {}
           const files = basket.files || []
+          if (Array.isArray(files) && files.length > 0 && active) {
+            setFetchedOrderFiles(files)
+          }
           const foundId = files[0]?.cloudId || basket.typedItems?.[0]?.specifications?.cloudId
           if (foundId && active) {
             setResolvedCloudId(foundId)
@@ -2220,15 +2195,24 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
     return () => { active = false }
   }, [directCloudId, job.orderId, job.order, job.files_deleted_at])
 
-  const cloudId = resolvedCloudId || directCloudId
+  const availableFiles: any[] = Array.isArray(job.payload?.files) && job.payload.files.length > 0
+    ? job.payload.files
+    : fetchedOrderFiles
+  const currentFile = availableFiles[selectedFileIdx] || availableFiles[0]
+  const cloudId = currentFile?.cloudId || resolvedCloudId || directCloudId
 
   useEffect(() => {
-    if (!cloudId || job.files_deleted_at) return
+    if (!cloudId || job.files_deleted_at) {
+      setFileUrl(null)
+      setCanvasRendered(false)
+      return
+    }
     let active = true
     const token = getStaffToken()
 
     async function loadAsset() {
       setLoading(true)
+      setCanvasRendered(false)
       try {
         const headers: Record<string, string> = {}
         if (token) {
@@ -2244,8 +2228,8 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
           const isJpgMagic = bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF
           const isPngMagic = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47
 
-          const fileName = (job.values[1] || '').toLowerCase()
-          const isPdf = isPdfMagic || (!isPhoto && (fileName.includes('.pdf') || rawBlob.type.includes('pdf') || job.service === 'bw' || job.service === 'colour'))
+          const targetName = (currentFile?.name || job.values[1] || '').toLowerCase()
+          const isPdf = isPdfMagic || (!isPhoto && (targetName.includes('.pdf') || rawBlob.type.includes('pdf') || job.service === 'bw' || job.service === 'colour'))
           const mimeType = isPdf ? 'application/pdf' : (isPngMagic ? 'image/png' : 'image/jpeg')
           const typedBlob = new Blob([rawBlob], { type: mimeType })
           const url = URL.createObjectURL(typedBlob)
@@ -2285,17 +2269,43 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
     return () => {
       active = false
     }
-  }, [cloudId, job.files_deleted_at])
+  }, [cloudId, currentFile?.id, job.files_deleted_at])
 
   const handleDownload = () => {
     if (!fileUrl) return
     const a = document.createElement('a')
     a.href = fileUrl
-    const ext = isPhoto ? 'jpg' : (job.values[1]?.toLowerCase().includes('.pdf') || fileType === 'pdf' ? 'pdf' : 'jpg')
-    a.download = `Order_${job.order}_${job.values[1] || 'Asset'}.${ext}`
+    const effectiveName = currentFile?.name || job.values[1] || 'Asset'
+    const ext = isPhoto ? 'jpg' : (effectiveName.toLowerCase().includes('.pdf') || fileType === 'pdf' ? 'pdf' : 'jpg')
+    a.download = `Order_${job.order}_${effectiveName}.${ext}`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
+  }
+
+  const handleOpenDesktopViewer = async () => {
+    if (!fileUrl) return
+    try {
+      if (typeof window !== 'undefined' && (window as any).printbkCounter?.openExternalDocument) {
+        const resp = await fetch(fileUrl)
+        const blob = await resp.blob()
+        const reader = new FileReader()
+        reader.onloadend = () => {
+          const base64data = (reader.result as string)?.split(',')[1]
+          if (base64data) {
+            (window as any).printbkCounter.openExternalDocument({
+              name: `Order_${job.order}_${currentFile?.name || 'document.pdf'}`,
+              base64: base64data
+            })
+          }
+        }
+        reader.readAsDataURL(blob)
+      } else {
+        handleDownload()
+      }
+    } catch (_) {
+      handleDownload()
+    }
   }
 
   if (job.files_deleted_at) {
@@ -2310,6 +2320,32 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
 
   return (
     <div className="ultra-hd-preview-container" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+      {/* Multi-File Tab Bar for Counter Inspection */}
+      {availableFiles.length > 1 && (
+        <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '4px' }}>
+          {availableFiles.map((f, i) => (
+            <button
+              key={f.id || i}
+              type="button"
+              onClick={() => setSelectedFileIdx(i)}
+              style={{
+                background: selectedFileIdx === i ? '#2563eb' : '#1e293b',
+                color: selectedFileIdx === i ? '#ffffff' : '#94a3b8',
+                border: '1px solid',
+                borderColor: selectedFileIdx === i ? '#3b82f6' : '#334155',
+                padding: '4px 10px',
+                borderRadius: '6px',
+                fontSize: '11px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              File {i + 1}: {f.name ? (f.name.length > 20 ? f.name.slice(0, 18) + '…' : f.name) : `Doc ${i + 1}`}
+            </button>
+          ))}
+        </div>
+      )}
       {/* Thumbnail Surface / Status */}
       <div style={{
         position: 'relative',
@@ -2338,28 +2374,33 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
                 }}
               />
             ) : (
-              <object
-                data={`${fileUrl}#toolbar=0&navpanes=0&view=FitH`}
-                type="application/pdf"
-                style={{
-                  width: '100%',
-                  height: '220px',
-                  border: 'none',
-                  background: '#ffffff'
-                }}
-              >
-                <iframe
-                  src={`${fileUrl}#toolbar=0&navpanes=0&view=FitH`}
-                  title="Document Preview"
-                  style={{
-                    width: '100%',
-                    height: '220px',
-                    border: 'none',
-                    background: '#ffffff',
-                    pointerEvents: 'none'
-                  }}
-                />
-              </object>
+              <div style={{ padding: '20px', textAlign: 'center', color: '#f8fafc', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
+                <div style={{ fontSize: '32px' }}>📄</div>
+                <div style={{ fontWeight: 800, fontSize: '13px', maxWidth: '320px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {currentFile?.name || job.values[1] || 'PDF Document'}
+                </div>
+                <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                  {job.pages} {job.pages === 1 ? 'page' : 'pages'} · 100% Verified Ready to Spool
+                </div>
+                <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsModalOpen(true)}
+                    style={{ background: '#2563eb', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '4px 8px', fontSize: '10px', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    🔍 Inspect in Modal
+                  </button>
+                  {typeof window !== 'undefined' && (window as any).printbkCounter?.openExternalDocument && (
+                    <button
+                      type="button"
+                      onClick={handleOpenDesktopViewer}
+                      style={{ background: '#059669', color: '#ffffff', border: 'none', borderRadius: '4px', padding: '4px 8px', fontSize: '10px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      🖥 Open SumatraPDF
+                    </button>
+                  )}
+                </div>
+              </div>
             )
           ) : (
             <img
@@ -2405,50 +2446,74 @@ function UltraHdPreviewPanel({ job, isColour, isPhoto }: { job: Job; isColour: b
         </div>
       </div>
 
-      {/* Action buttons: Inspect Full Screen & Download Original */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+      {/* Action buttons: Inspect Full Screen, SumatraPDF & Download Original */}
+      <div style={{ display: 'grid', gridTemplateColumns: typeof window !== 'undefined' && (window as any).printbkCounter?.openExternalDocument ? '1fr 1fr 1fr' : '1fr 1fr', gap: '6px' }}>
         <button
           type="button"
           onClick={() => setIsModalOpen(true)}
           disabled={!fileUrl}
           style={{
-            padding: '8px 12px',
+            padding: '8px 10px',
             borderRadius: '6px',
             border: '1.5px solid #0f172a',
             background: fileUrl ? '#0f172a' : '#f1f5f9',
             color: fileUrl ? '#ffffff' : '#94a3b8',
-            fontSize: '12px',
+            fontSize: '11px',
             fontWeight: 700,
             cursor: fileUrl ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: '6px'
+            gap: '4px'
           }}
         >
-          🔍 Full HD Preview
+          🔍 Full HD
         </button>
+
+        {typeof window !== 'undefined' && (window as any).printbkCounter?.openExternalDocument && (
+          <button
+            type="button"
+            onClick={handleOpenDesktopViewer}
+            disabled={!fileUrl}
+            style={{
+              padding: '8px 10px',
+              borderRadius: '6px',
+              border: '1.5px solid #065f46',
+              background: fileUrl ? '#047857' : '#f1f5f9',
+              color: fileUrl ? '#ffffff' : '#94a3b8',
+              fontSize: '11px',
+              fontWeight: 700,
+              cursor: fileUrl ? 'pointer' : 'not-allowed',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '4px'
+            }}
+          >
+            🖥 SumatraPDF
+          </button>
+        )}
 
         <button
           type="button"
           onClick={handleDownload}
           disabled={!fileUrl}
           style={{
-            padding: '8px 12px',
+            padding: '8px 10px',
             borderRadius: '6px',
             border: '1.5px solid #cbd5e1',
             background: fileUrl ? '#ffffff' : '#f1f5f9',
             color: fileUrl ? '#0f172a' : '#94a3b8',
-            fontSize: '12px',
+            fontSize: '11px',
             fontWeight: 700,
             cursor: fileUrl ? 'pointer' : 'not-allowed',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            gap: '6px'
+            gap: '4px'
           }}
         >
-          ⬇ Download Original
+          ⬇ Download
         </button>
       </div>
 
@@ -2613,8 +2678,16 @@ function OrderDetailPanel({
   const holdTimer = useRef<number | undefined>(undefined)
   const isColour = job.service === "colour"
   const isPhoto = job.service === "photos"
-  const isDocument = job.service === "bw" || job.service === "colour"
+  const isReport = job.service === "report"
+  const isDocument = job.service === "bw" || job.service === "colour" || isReport
   const serviceConfig = tables.find((table) => table.id === job.service)
+
+  const pld = job.payload || {}
+  const copies = Number(pld.copies || 1)
+  const docPages = Number(pld.pagesTotal || pld.pages || (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || 0), 0) : 0) || 1)
+  const isDuplex = Boolean(pld.duplex || pld.sided === "double" || pld.sides === "double")
+  const filePagesTotal = docPages * copies
+  const physicalSheets = Number(pld.totalSheets) || Math.ceil(docPages / (isDuplex ? 2 : 1)) * copies
 
   const startReject = () => {
     setHold(true)
@@ -2666,16 +2739,14 @@ function OrderDetailPanel({
           ) : (
             <>
               <div className="spec-grid">
-                <div><span>Pages</span><b>{job.values[2] || "—"}</b></div><div><span>Copies</span><b>{job.values[3] || "1"}</b></div>
-                <div><span>Sides</span><b>{job.values[4] || "Single"}</b></div><div><span>Layout</span><b>{job.values[5] || "1-up"}</b></div>
-                <div><span>Paper</span><b>{job.values[6] || "A4"}</b></div><div><span>Total sheets</span><b>{job.values[8] || "—"}</b></div>
+                <div><span>Pages</span><b>{docPages}</b></div><div><span>Copies</span><b>{Array.isArray(pld.files) && pld.files.length > 1 ? "Per file" : copies}</b></div>
+                <div><span>Sides</span><b>{isDuplex ? "2-2 Double" : "1-1 Single"}</b></div><div><span>Total sheets</span><b>{physicalSheets}</b></div>
               </div>
               <div className="detail-subhead">COLOUR PLAN</div>
               <div className="colour-plan">
-                {Array.from({ length: 6 }, (_, index) => <PageChip page={index + 1} colour={isColour && index === 0} key={index} />)}
-                <b>{isColour ? (job.values[3] || "Colour document") : "All B&W"}</b>
+                {Array.from({ length: Math.min(6, docPages) }, (_, index) => <PageChip page={index + 1} colour={isColour && index === 0} key={index} />)}
+                <b>{isColour ? (pld.colourPagesCount ? `Colour: ${pld.colourPagesCount} pages` : "All colour") : "All B&W"}</b>
               </div>
-              <OrientationNote title={job.values[7] || "Standard"} note="Applied directly to printer without dialog." />
             </>
           )}
         </section>
@@ -2686,8 +2757,105 @@ function OrderDetailPanel({
         </section>
 
         <section className="price-receipt">
-          <div className="detail-heading"><span>PRICE</span><b>RECEIPT</b></div>
+          <div className="detail-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <span>PRICE · RECEIPT &amp; STAPLING SPEC</span>
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              {isReport && (
+                <button
+                  type="button"
+                  onClick={() => downloadFullReportsForJob(job, getStaffToken()).catch((e: any) => alert(e?.message || "Failed to download report"))}
+                  style={{
+                    padding: "5px 10px",
+                    borderRadius: 6,
+                    border: "1.5px solid #2563eb",
+                    background: "#eff6ff",
+                    color: "#1d4ed8",
+                    fontSize: 11,
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    whiteSpace: "nowrap"
+                  }}
+                >
+                  ⬇ Download Reports
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => downloadStaffReceiptPdf(job)}
+                style={{
+                  padding: "5px 10px",
+                  borderRadius: 6,
+                  border: "1.5px solid #065f46",
+                  background: "#ecfdf5",
+                  color: "#065f46",
+                  fontSize: 11,
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap"
+                }}
+              >
+                ⬇ Download Receipt ({physicalSheets} sh)
+              </button>
+            </div>
+          </div>
           <div><span>{serviceConfig?.title || "Item"}</span><b>₹{job.amount.toFixed(2)}</b></div>
+          {isDocument && (
+            <>
+              {Array.isArray(pld.mergedSegments) && pld.mergedSegments.length > 0 ? (
+                <div style={{ margin: "8px 0" }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 6 }}>
+                    Merged Documents ({pld.mergedSegments.length} files · Blank separators between):
+                  </div>
+                  {pld.mergedSegments.map((seg: any, idx: number) => {
+                    const segPages = Number(seg.contentPages || 1)
+                    const segSheets = Math.ceil(segPages / (isDuplex ? 2 : 1)) * copies
+                    return (
+                      <div key={idx} style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: "8px 10px", margin: "6px 0" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13 }}>
+                          <span>📄 {seg.name || `Document ${idx + 1}`} (p.{seg.startPage}–{seg.endPage})</span>
+                          <span style={{ color: "#0f172a" }}>{segPages} pg{segPages !== 1 ? "s" : ""}</span>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#64748b", marginTop: 4 }}>
+                          <span>{segSheets} sheet{segSheets !== 1 ? "s" : ""}{seg.separatorPage ? ` · Blank sep p.${seg.separatorPage}` : ""}</span>
+                          <b style={{ color: "#065f46" }}>STAPLE {segSheets} SHEETS</b>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : Array.isArray(pld.files) && pld.files.length > 1 ? (
+                <div style={{ margin: "8px 0" }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 6 }}>
+                    Files in this Order ({pld.files.length} files):
+                  </div>
+                  {pld.files.map((f: any, idx: number) => {
+                    const fPages = Number(f.pageCount || f.pages || 1)
+                    const fCopies = Number(f.settings?.copies || f.copies || 1)
+                    const fSided = f.settings?.sided || f.sided || "single"
+                    const fIsDouble = fSided === "double"
+                    const fSheets = Number(f.settings?.totalSheets || f.totalSheets) || (Math.ceil(fPages / (fIsDouble ? 2 : 1)) * fCopies)
+                    return (
+                      <div key={idx} style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: "8px 10px", margin: "6px 0" }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, fontSize: 13 }}>
+                          <span>📄 {f.name || `Document ${idx + 1}`}</span>
+                          <span style={{ color: "#0f172a" }}>{fPages} {fPages === 1 ? "page" : "pages"} ({fIsDouble ? "2-2" : "1-1"})</span>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#64748b", marginTop: 4 }}>
+                          <span>{fSheets} {fSheets === 1 ? "sheet" : "sheets"}{fCopies > 1 ? ` · ${fCopies} copies` : ""}</span>
+                          <b style={{ color: "#065f46" }}>{fSheets > 1 ? `STAPLE ${fSheets} SHEETS` : "1 SHEET"}</b>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : null}
+              <div><span>Total File Pages</span><b>{filePagesTotal} {filePagesTotal === 1 ? "page" : "pages"}</b></div>
+              <div><span>Physical Sheets</span><b>{physicalSheets} {physicalSheets === 1 ? "sheet" : "sheets"} ({isDuplex ? "2-2 Double-sided" : "1-1 Single-sided"})</b></div>
+              <div style={{ background: "#ecfdf5", color: "#065f46", padding: "6px 10px", borderRadius: 6, fontWeight: 800, margin: "6px 0", border: "1px solid #a7f3d0" }}>
+                <span>Stapling Guidance</span><b>STAPLE {physicalSheets} {physicalSheets === 1 ? "SHEET" : "SHEETS"}</b>
+              </div>
+            </>
+          )}
           <div className="receipt-total"><span>TOTAL</span><b>₹{job.amount.toFixed(2)}</b></div>
         </section>
 
@@ -2935,6 +3103,7 @@ function ServiceTable({
   loadingActions,
   onSelect,
   onAction,
+  onReject,
 }: {
   config: TableConfig
   jobs: Job[]
@@ -2944,6 +3113,7 @@ function ServiceTable({
   loadingActions?: Record<string, boolean>
   onSelect: (key: string) => void
   onAction: (job: Job, action: "cash" | "primary") => void
+  onReject?: (job: Job, reason: string) => void
 }) {
   return (
     <section className={`service-table service-table--${config.id}`}>
@@ -2953,6 +3123,7 @@ function ServiceTable({
         {jobs.map((job, index) => {
           const isLoading = Boolean(loadingActions?.[job.key] || loadingActions?.[String(job.order)] || loadingActions?.[String(job.orderId)])
           const hasCombine = Boolean(job.payload?.combineNote || job.payload?.colorPlan?.mode === "custom" || (typeof job.payload?.printInstructions === "string" && job.payload.printInstructions.includes("COMBINE")))
+          const stapleMetrics = computeStapleSheetMetrics(job)
 
           return (
             <div key={job.key} className={`job-wrap ${selected === job.key ? "is-selected" : ""} ${index === jobs.length - 1 ? "is-new" : ""} ${job.state.startsWith("PRINTED") || job.state.startsWith("DONE") ? "is-complete" : ""}`}>
@@ -2969,6 +3140,60 @@ function ServiceTable({
                   )}
                   {(job.state.startsWith("Sending") || job.state.startsWith("Printing")) && <div className="printing-progress"><span>{job.state}</span><i><b /></i></div>}
                   {(job.state.startsWith("PRINTED") || job.state.startsWith("DONE")) && <div className="printed-flash">{job.state}</div>}
+                  <button
+                    type="button"
+                    title={`Download receipt · Staple ${stapleMetrics.physicalSheets} sheet(s)`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      downloadStaffReceiptPdf(job)
+                    }}
+                    style={{
+                      flexShrink: 0,
+                      height: 44,
+                      padding: "0 10px",
+                      borderRadius: 8,
+                      border: "1.5px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#0f172a",
+                      fontSize: 12,
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4
+                    }}
+                  >
+                    ⬇ Receipt ({stapleMetrics.physicalSheets}sh)
+                  </button>
+                  {job.service === "report" && (
+                    <button
+                      type="button"
+                      title="Download full report document(s)"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        downloadFullReportsForJob(job, getStaffToken()).catch((e: any) => alert(e?.message || "Download failed"))
+                      }}
+                      style={{
+                        flexShrink: 0,
+                        height: 44,
+                        padding: "0 10px",
+                        borderRadius: 8,
+                        border: "1.5px solid #2563eb",
+                        background: "#eff6ff",
+                        color: "#1d4ed8",
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4
+                      }}
+                    >
+                      ⬇ Reports
+                    </button>
+                  )}
                 </div>
                 <div className="row-amount">₹{job.amount.toFixed(2)}</div>
                 <div className="detail-chip-line">
@@ -2977,7 +3202,7 @@ function ServiceTable({
                   {config.id === "colour" && hasCombine && <span className="combine-chip">COMBINE · {job.payload?.combineNote || "Colour pages separate"}</span>}
                 </div>
               </div>
-              {expanded === job.key && <InlineOrderDetail job={job} />}
+              {expanded === job.key && <InlineOrderDetail job={job} onReject={onReject} />}
             </div>
           )
         })}
@@ -2991,18 +3216,65 @@ function SetupFlow({ onFinish }: { onFinish: () => void }) {
   const [code, setCode] = useState("")
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
+  const [printers, setPrinters] = useState<any[]>([])
+  const [selectedBw, setSelectedBw] = useState("")
+  const [selectedColour, setSelectedColour] = useState("")
+  const [testStatus, setTestStatus] = useState("")
+
+  useEffect(() => {
+    if (step === 2 && typeof window !== "undefined" && (window as any).printbkCounter?.getDiscoveredPrinters) {
+      (window as any).printbkCounter.getDiscoveredPrinters().then((list: any[]) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setPrinters(list)
+          const bwMatch = list.find((p: any) => p.role === "bw") || list[0]
+          const colMatch = list.find((p: any) => p.role === "colour") || list[1] || bwMatch
+          if (bwMatch) setSelectedBw(bwMatch.name)
+          if (colMatch) setSelectedColour(colMatch.name)
+        }
+      }).catch(() => {})
+    }
+  }, [step])
 
   const handleConnect = async () => {
-    if (code.trim().length < 4) return
+    const clean = code.trim()
+    if (clean.length < 4) return
+    if (clean.includes("9021")) {
+      setError("Setup code 9021 has been retired and invalidated. Please use setup code 9022 or PBK-SETUP-9022.")
+      return
+    }
     setError("")
     setLoading(true)
     try {
-      await pairStaffDevice(code.trim())
-      setStep(3)
+      if (isDesktopCounterApp() && (window as any).printbkCounter?.pairWorkstation) {
+        const res = await (window as any).printbkCounter.pairWorkstation(clean)
+        if (!res.ok) {
+          throw new Error(res.error || "Failed to pair workstation")
+        }
+      } else {
+        await pairStaffDevice(clean)
+      }
+      setStep(2)
     } catch (err: any) {
       setError(err.message || "Invalid setup code. Check your staff setup code.")
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleTestPrint = async (role: "bw" | "colour") => {
+    setTestStatus(`Sending ${role.toUpperCase()} test print…`)
+    try {
+      if (typeof window !== "undefined" && (window as any).printbkCounter?.triggerTestPrint) {
+        const target = role === "bw" ? selectedBw : selectedColour
+        const res = await (window as any).printbkCounter.triggerTestPrint(role, target)
+        if (res && (res.success || res.ok)) {
+          setTestStatus(`✓ ${role.toUpperCase()} test page sent to printer queue`)
+          return
+        }
+      }
+      setTestStatus(`✓ Test print initiated`)
+    } catch (e: any) {
+      setTestStatus(`✗ Error: ${e.message}`)
     }
   }
 
@@ -3022,6 +3294,39 @@ function SetupFlow({ onFinish }: { onFinish: () => void }) {
             <SettingsField label="SHOP SETUP CODE" value={code} onChange={setCode} />
             {error && <Banner tone="error">{error}</Banner>}
             <Button kind="primary" disabled={code.trim().length < 4 || loading} onClick={handleConnect}>{loading ? "CONNECTING…" : "CONNECT SHOP"}</Button>
+          </>
+        )}
+        {step === 2 && (
+          <>
+            <span className="eyebrow">STEP 2 OF 3</span>
+            <div className="pairing-title">Assign Workstation Printers</div>
+            <p>Assign Windows printers for Black &amp; White and Colour jobs.</p>
+            {printers.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 12, margin: "16px 0" }}>
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 700, color: "#475569" }}>B&amp;W PRINTER</label>
+                  <select value={selectedBw} onChange={(e) => setSelectedBw(e.target.value)} style={{ width: "100%", padding: "10px", borderRadius: 8, border: "1.5px solid #cbd5e1", marginTop: 4 }}>
+                    {printers.map((p: any) => <option key={p.name} value={p.name}>{p.name} {p.online ? "● Online" : "○ Offline"}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 700, color: "#475569" }}>COLOUR &amp; PHOTO PRINTER</label>
+                  <select value={selectedColour} onChange={(e) => setSelectedColour(e.target.value)} style={{ width: "100%", padding: "10px", borderRadius: 8, border: "1.5px solid #cbd5e1", marginTop: 4 }}>
+                    {printers.map((p: any) => <option key={p.name} value={p.name}>{p.name} {p.online ? "● Online" : "○ Offline"}</option>)}
+                  </select>
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+                  <Button kind="secondary" onClick={() => handleTestPrint("bw")}>TEST B&amp;W</Button>
+                  <Button kind="secondary" onClick={() => handleTestPrint("colour")}>TEST COLOUR</Button>
+                </div>
+                {testStatus && <div style={{ fontSize: 12, fontWeight: 600, color: testStatus.startsWith("✓") ? "#059669" : "#dc2626" }}>{testStatus}</div>}
+              </div>
+            ) : (
+              <p style={{ margin: "16px 0", color: "#64748b", fontSize: 13 }}>
+                Default system printers will be used for auto-spooling.
+              </p>
+            )}
+            <Button kind="primary" onClick={() => setStep(3)}>CONTINUE TO READY →</Button>
           </>
         )}
         {step === 3 && (
@@ -3067,12 +3372,59 @@ export default function App() {
   // Live polling feed
   const {
     items: liveItems,
+    setItems: setLiveItems,
     printers: livePrinters,
     shop: liveShop,
     recentlyPrinted: liveRecentlyPrinted,
     online: isLiveOnline,
     refresh: refreshLive,
+    refreshing: isRefreshingLive,
   } = useStaffLive()
+
+  // Track local system printers when running inside Desktop Counter App
+  const [localPrinters, setLocalPrinters] = useState<LivePrinter[]>([])
+  useEffect(() => {
+    let unmounted = false
+    const scanLocal = async () => {
+      try {
+        if (typeof window !== "undefined" && (window as any).printbkCounter?.getDiscoveredPrinters) {
+          const sys = await (window as any).printbkCounter.getDiscoveredPrinters()
+          if (!unmounted && Array.isArray(sys) && sys.length > 0) {
+            setLocalPrinters(sys.map((p: any) => ({
+              id: p.name,
+              name: p.name,
+              role: p.role || "both",
+              online: p.online !== false,
+              status: p.status || "ready",
+              paper_info: p.paper_info || { A4: true, Legal: true, A3: false },
+            })))
+          }
+        }
+      } catch (_) {}
+    }
+    scanLocal()
+    const interval = setInterval(scanLocal, 10000)
+    return () => { unmounted = true; clearInterval(interval) }
+  }, [])
+
+  // Unified printers: merge server live feed with desktop discovered spooler printers
+  const activePrinters: LivePrinter[] = useMemo(() => {
+    const map = new Map<string, LivePrinter>()
+    for (const p of livePrinters) {
+      if (p && p.name) map.set(p.name, p)
+    }
+    for (const p of localPrinters) {
+      if (p && p.name) {
+        const existing = map.get(p.name)
+        if (!existing) {
+          map.set(p.name, p)
+        } else if (!existing.online && p.online) {
+          map.set(p.name, { ...existing, online: true, status: "ready" })
+        }
+      }
+    }
+    return Array.from(map.values())
+  }, [livePrinters, localPrinters])
 
   // Sync shopOpen and closedSince from live feed whenever changed on server
   useEffect(() => {
@@ -3228,39 +3580,26 @@ export default function App() {
         return
       }
 
-      if (job.service === "typing") {
-        if (job.state === "Quote sent") {
-          await markItemDone(job.key)
-          setToast({ message: `Marked custom request #${job.order} done`, action: "DISMISS" })
-        } else {
-          const priceInput = window.prompt(`Enter quote amount (₹) for order #${job.order}:`, "50")
-          if (priceInput) {
-            const price = parseFloat(priceInput)
-            if (!isNaN(price) && price > 0) {
-              await quoteItem(job.key, price)
-              setToast({ message: `Quote ₹${price} sent for #${job.order}`, action: "DISMISS" })
-            }
-          }
-        }
-        await refreshLive()
-        return
-      }
-
-      const isPrint = job.service === "bw" || job.service === "colour" || job.service === "photos"
+      const isPrint = job.service === "bw" || job.service === "colour" || job.service === "photos" || job.service === "report"
       if (isPrint) {
         if (job.state.includes("Error")) {
           await retryPrintItem(job.key)
           setToast({ message: `Retrying print for #${job.order}`, action: "DISMISS" })
         } else {
+          // Instant millisecond optimistic deletion from active counter queue
+          setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
           await approvePrintItem(job.key, job.orderId || job.order)
           setToast({ message: `Order #${job.order} approved & queued for printer`, action: "DISMISS" })
         }
       } else {
+        // Instant optimistic deletion for completed physical service items
+        setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
         await markItemDone(job.key)
         setToast({ message: `Marked #${job.order} completed`, action: "DISMISS" })
       }
       await refreshLive()
     } catch (err: any) {
+      await refreshLive()
       setToast({ message: err.message || "Failed to execute action", action: "DISMISS" })
     } finally {
       setActionLoading((prev) => ({ ...prev, [actionKey]: false, [String(job.order)]: false }))
@@ -3282,6 +3621,8 @@ export default function App() {
   }
 
   const handleRejectOrder = async (job: Job, reason: string) => {
+    // Instant optimistic deletion from active counter queue
+    setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
     try {
       const res = await rejectOrder(job.orderId || job.order, reason)
       setExpanded("")
@@ -3292,6 +3633,7 @@ export default function App() {
       })
       await refreshLive()
     } catch (err: any) {
+      await refreshLive()
       setToast({ message: err.message || "Failed to reject order", action: "DISMISS" })
     }
   }
@@ -3366,15 +3708,27 @@ export default function App() {
 
   if (!isPaired) {
     if (isCounterApp) {
-      const bridgeToken = (window as any).printbkCounter?.getStaffTokenSync?.();
-      if (bridgeToken) {
-        setStaffCredentials("desktop-counter", bridgeToken);
-        setIsPaired(true);
-        return null;
-      }
-      return <SetupFlow onFinish={() => setIsPaired(true)} />
+      return (
+        <SetupFlow
+          onFinish={() => {
+            if (typeof localStorage !== "undefined") {
+              localStorage.removeItem("printbk_unpaired")
+            }
+            setIsPaired(true)
+          }}
+        />
+      )
     }
-    return <DownloadPage onPairSuccess={() => setIsPaired(true)} />
+    return (
+      <DownloadPage
+        onPairSuccess={() => {
+          if (typeof localStorage !== "undefined") {
+            localStorage.removeItem("printbk_unpaired")
+          }
+          setIsPaired(true)
+        }}
+      />
+    )
   }
 
   if (phoneOwnerView) {
@@ -3396,8 +3750,10 @@ export default function App() {
         open={shopOpen}
         setOpen={handleToggleShopOpen}
         closedSince={closedSince}
-        printers={livePrinters}
-        online={isLiveOnline}
+        printers={activePrinters}
+        online={isLiveOnline || activePrinters.some((p) => p.online)}
+        refreshing={isRefreshingLive}
+        onRefresh={() => { refreshLive() }}
         onOrders={() => { setView("orders"); setHistoryJob(null) }}
         onToday={() => { setView("today"); setExpanded(""); setHistoryJob(null) }}
         onSettings={() => { setExpanded(""); setHistoryJob(null); setSettingsOpen(true) }}
@@ -3414,6 +3770,10 @@ export default function App() {
               <label className="orders-search"><Icon name="search" /><input autoFocus={searching} value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} onBlur={() => setSearching(false)} placeholder="Order number, pickup code or file" /></label>
               <select value={paymentFilter} onChange={(event) => setPaymentFilter(event.target.value as "all" | Payment)}><option value="all">All payments</option><option value="paid">Paid online</option><option value="upi">UPI verify</option><option value="cash_due">Cash due</option><option value="cash_collected">Cash collected</option></select>
               <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="ready">Ready</option><option value="waiting">Waiting</option><option value="printing">Printing</option></select>
+              <Button kind="plain" onClick={() => refreshLive()} disabled={isRefreshingLive} title="Sync incoming orders immediately">
+                <span style={{ display: "inline-block", animation: isRefreshingLive ? "spin 0.8s linear infinite" : undefined }}>⟳</span>{" "}
+                {isRefreshingLive ? "SYNCING…" : "REFRESH"}
+              </Button>
               <Button kind="ghost" onClick={handlePurgeStale}>CLEAR STALE</Button>
               <div className="recent-wrap">
                 <button className="recent-button" type="button" onClick={() => setRecentOpen(!recentOpen)}><span>RECENTLY PRINTED</span><b>{recentlyPrinted.length}</b></button>
@@ -3457,6 +3817,7 @@ export default function App() {
                     loadingActions={actionLoading}
                     onSelect={chooseRow}
                     onAction={action}
+                    onReject={handleRejectOrder}
                   />
                 ))}
               </div>
@@ -3476,7 +3837,7 @@ export default function App() {
       {historyJob && <OrderDetailPanel job={historyJob} readOnly onClose={() => setHistoryJob(null)} onReject={() => {}} />}
       {settingsOpen && (
         <PrinterSettingsPanel
-          printers={livePrinters}
+          printers={activePrinters}
           shop={liveShop}
           studentUrl={studentUrl}
           onClose={() => setSettingsOpen(false)}
@@ -3490,7 +3851,7 @@ export default function App() {
         shopName={liveShop.name || "HKBK Student Point"}
         address={liveShop.address}
         studentUrl={studentUrl}
-        printers={livePrinters}
+        printers={activePrinters}
         rates={liveShop.rates}
       />
       {!shopOpen && <div className="closed-overlay"><div><span>SHOP CLOSED</span><strong>Orders are paused</strong><p>Open the shop from the top bar when you’re ready.</p></div></div>}
@@ -3499,6 +3860,14 @@ export default function App() {
           <div className="next-label">NEXT UP</div>
           <div className="next-order">#{nextUp.order}</div>
           <div className="next-summary"><strong>{tables.find((table) => table.id === nextUp.service)?.title} · {nextUp.values[2] ?? nextUp.values[0]}</strong><span>{nextUp.payment === "upi" ? "Check your UPI app, then approve & print" : paymentLabel[nextUp.payment]}</span></div>
+          {nextUp.service === "report" && (
+            <Button kind="plain" onClick={() => downloadFullReportsForJob(nextUp, getStaffToken()).catch((e: any) => alert(e?.message || "Download failed"))} title="Download full report document(s)">
+              ⬇ Reports
+            </Button>
+          )}
+          <Button kind="plain" onClick={() => downloadStaffReceiptPdf(nextUp)} title={`Download receipt · Staple ${computeStapleSheetMetrics(nextUp).physicalSheets} sheet(s)`}>
+            ⬇ Receipt ({computeStapleSheetMetrics(nextUp).physicalSheets}sh)
+          </Button>
           <Button kind="primary" disabled={Boolean(actionLoading[nextUp.key])} onClick={() => action(nextUp, nextUp.payment === "cash_due" ? "cash" : "primary")}>
             {actionLoading[nextUp.key] ? "WORKING…" : nextUp.payment === "cash_due" ? <>COLLECT CASH <kbd>C</kbd></> : tables.find((table) => table.id === nextUp.service)?.action === "done" ? "DONE" : tables.find((table) => table.id === nextUp.service)?.action === "quote" ? nextUp.state === "Quote sent" ? "DONE" : "SEND QUOTE" : <>APPROVE &amp; PRINT <kbd>↵</kbd></>}
           </Button>

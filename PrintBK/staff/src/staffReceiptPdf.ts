@@ -1,0 +1,321 @@
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+
+function safeAscii(text: string): string {
+  return String(text || '')
+    .replace(/\u20B9/g, 'Rs.')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
+}
+
+export function computeStapleSheetMetrics(job: { payload?: any; amount?: number; values?: string[]; service?: string }) {
+  const pld = job.payload || {};
+  const copies = Math.max(1, Number(pld.copies || 1));
+  const rawTotalPages = Number(
+    pld.pagesTotal ||
+      pld.pages ||
+      (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || f.pageCount || 0), 0) : 0) ||
+      1
+  );
+  const sepCount = Array.isArray(pld.separatorPages) ? pld.separatorPages.length : 0;
+  const contentPages = Number(pld.contentPages) || Math.max(1, rawTotalPages - sepCount);
+  const isDuplex = Boolean(pld.duplex || pld.sided === 'double' || pld.sides === 'double');
+  const physicalSheets =
+    Number(pld.totalSheets) || Math.ceil(rawTotalPages / (isDuplex ? 2 : 1)) * copies;
+  const sheetsPerCopy = Math.ceil(rawTotalPages / (isDuplex ? 2 : 1));
+  return {
+    copies,
+    rawTotalPages,
+    contentPages,
+    sepCount,
+    isDuplex,
+    physicalSheets,
+    sheetsPerCopy,
+    segments: Array.isArray(pld.mergedSegments) ? pld.mergedSegments : [],
+    files: Array.isArray(pld.files) ? pld.files : [],
+  };
+}
+
+export async function downloadStaffReceiptPdf(job: {
+  order: number;
+  pickup_code: string;
+  uploaded: string;
+  amount: number;
+  payment: string;
+  service: string;
+  values: string[];
+  payload?: any;
+}) {
+  const metrics = computeStapleSheetMetrics(job);
+  const doc = await PDFDocument.create();
+  const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const regular = await doc.embedFont(StandardFonts.Helvetica);
+
+  const pageWidth = 420;
+  const lineCount = Math.max(1, metrics.segments.length || metrics.files.length || 1);
+  const pageHeight = Math.max(520, 380 + lineCount * 36);
+  const page = doc.addPage([pageWidth, pageHeight]);
+
+  let y = pageHeight - 36;
+  const marginX = 24;
+
+  // Header
+  page.drawText('PrintBK COUNTER STAFF RECEIPT', {
+    x: marginX,
+    y,
+    size: 14,
+    font: bold,
+    color: rgb(0.05, 0.09, 0.16),
+  });
+  y -= 18;
+  page.drawText(safeAscii(`Order #${job.order}   |   Pickup Code: ${job.pickup_code || '----'}`), {
+    x: marginX,
+    y,
+    size: 11,
+    font: bold,
+    color: rgb(0.12, 0.25, 0.68),
+  });
+  y -= 16;
+  page.drawText(
+    safeAscii(`Time: ${job.uploaded || 'Now'}   |   Service: ${job.service.toUpperCase()}   |   Total: Rs.${Number(job.amount || 0).toFixed(2)}`),
+    { x: marginX, y, size: 9, font: regular, color: rgb(0.35, 0.4, 0.48) }
+  );
+  y -= 14;
+  page.drawLine({
+    start: { x: marginX, y },
+    end: { x: pageWidth - marginX, y },
+    thickness: 1,
+    color: rgb(0.82, 0.85, 0.9),
+  });
+  y -= 24;
+
+  // Highlighted Stapling Box for Staff
+  page.drawRectangle({
+    x: marginX,
+    y: y - 40,
+    width: pageWidth - marginX * 2,
+    height: 52,
+    color: rgb(0.92, 0.99, 0.95),
+    borderColor: rgb(0.06, 0.55, 0.35),
+    borderWidth: 1.5,
+  });
+  page.drawText(
+    safeAscii(`STAPLE GUIDANCE: ${metrics.physicalSheets} SHEET${metrics.physicalSheets !== 1 ? 'S' : ''} TOTAL`),
+    { x: marginX + 12, y: y - 4, size: 12, font: bold, color: rgb(0.03, 0.38, 0.24) }
+  );
+  page.drawText(
+    safeAscii(
+      `${metrics.contentPages} content page(s) · ${metrics.isDuplex ? '2-2 Double-sided' : '1-1 Single-sided'} · ${metrics.copies} cop${metrics.copies > 1 ? 'ies' : 'y'}${metrics.sepCount > 0 ? ` · ${metrics.sepCount} blank separator sheet(s)` : ''}`
+    ),
+    { x: marginX + 12, y: y - 24, size: 9, font: regular, color: rgb(0.06, 0.42, 0.28) }
+  );
+  y -= 62;
+
+  page.drawText('DOCUMENT BREAKDOWN & PAGE COUNTS TO STAPLE', {
+    x: marginX,
+    y,
+    size: 9.5,
+    font: bold,
+    color: rgb(0.3, 0.36, 0.45),
+  });
+  y -= 16;
+
+  if (metrics.segments.length > 0) {
+    for (let i = 0; i < metrics.segments.length; i++) {
+      const seg = metrics.segments[i];
+      const segPages = Number(seg.contentPages || 1);
+      const segSheets = Math.ceil(segPages / (metrics.isDuplex ? 2 : 1)) * metrics.copies;
+      page.drawText(
+        safeAscii(`${i + 1}. ${String(seg.name || 'Document').slice(0, 38)} (p.${seg.startPage}-${seg.endPage})`),
+        { x: marginX, y, size: 9.5, font: bold, color: rgb(0.08, 0.1, 0.14) }
+      );
+      y -= 13;
+      page.drawText(
+        safeAscii(
+          `   ${segPages} page(s) -> Staple ${segSheets} sheet(s)${seg.separatorPage ? ` · Blank Separator at p.${seg.separatorPage}` : ''}`
+        ),
+        { x: marginX, y, size: 8.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
+      );
+      y -= 18;
+    }
+  } else if (metrics.files.length > 0) {
+    for (let i = 0; i < metrics.files.length; i++) {
+      const f = metrics.files[i];
+      const fPages = Number(f.pageCount || f.pages || 1);
+      const fCopies = Number(f.settings?.copies || f.copies || metrics.copies || 1);
+      const fDuplex = (f.settings?.sided || f.sided) === 'double' || metrics.isDuplex;
+      const fSheets = Number(f.settings?.totalSheets || f.totalSheets) || Math.ceil(fPages / (fDuplex ? 2 : 1)) * fCopies;
+      page.drawText(
+        safeAscii(`${i + 1}. ${String(f.name || f.originalFilename || 'Document').slice(0, 40)}`),
+        { x: marginX, y, size: 9.5, font: bold, color: rgb(0.08, 0.1, 0.14) }
+      );
+      y -= 13;
+      page.drawText(
+        safeAscii(`   ${fPages} page(s) · ${fDuplex ? '2-2' : '1-1'} · x${fCopies} -> Staple ${fSheets} sheet(s)`),
+        { x: marginX, y, size: 8.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
+      );
+      y -= 18;
+    }
+  } else {
+    const fileTitle = job.values?.[1] || job.payload?.originalFilename || 'Document';
+    page.drawText(safeAscii(`1. ${String(fileTitle).slice(0, 44)}`), {
+      x: marginX,
+      y,
+      size: 9.5,
+      font: bold,
+      color: rgb(0.08, 0.1, 0.14),
+    });
+    y -= 14;
+    page.drawText(
+      safeAscii(
+        `   ${metrics.contentPages} page(s) · ${metrics.isDuplex ? '2-2' : '1-1'} · ${metrics.copies} cop${metrics.copies > 1 ? 'ies' : 'y'} -> Staple ${metrics.physicalSheets} sheet(s)`
+      ),
+      { x: marginX, y, size: 8.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
+    );
+    y -= 20;
+  }
+
+  y -= 10;
+  page.drawLine({
+    start: { x: marginX, y },
+    end: { x: pageWidth - marginX, y },
+    thickness: 0.75,
+    color: rgb(0.85, 0.88, 0.92),
+  });
+  y -= 16;
+  page.drawText(
+    safeAscii(`Payment: ${job.payment.toUpperCase()}   |   Amount: Rs.${Number(job.amount || 0).toFixed(2)}`),
+    { x: marginX, y, size: 9.5, font: bold, color: rgb(0.1, 0.12, 0.16) }
+  );
+
+  const bytes = await doc.save();
+  const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `PrintBK_Receipt_#${job.order}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+/**
+ * Downloads the FULL uploaded report document(s) for a report order cleanly without opening blank popups.
+ * When multiple report PDF/image files exist in the same order, bundles them full-resolution into one PDF download,
+ * preserving every page intact.
+ */
+export async function downloadFullReportsForJob(
+  job: { order: number; payload?: any; cloudId?: string },
+  staffToken: string | null
+): Promise<number> {
+  const pld = job.payload || {};
+  const filesList: Array<{ cloudId?: string; fileId?: string; name?: string }> = [];
+  if (Array.isArray(pld.files) && pld.files.length > 0) {
+    filesList.push(...pld.files);
+  } else if (Array.isArray(pld.fileRefs) && pld.fileRefs.length > 0) {
+    pld.fileRefs.forEach((cid: string, idx: number) => filesList.push({ cloudId: cid, name: `Report_${idx + 1}.pdf` }));
+  } else if (job.cloudId || pld.cloudId) {
+    filesList.push({ cloudId: job.cloudId || pld.cloudId, name: pld.originalFilename || `Report_#${job.order}.pdf` });
+  }
+
+  const seen = new Set<string>();
+  const uniqueEntries = filesList.filter((f) => {
+    const cid = f.cloudId || f.fileId;
+    if (!cid || seen.has(cid)) return false;
+    seen.add(cid);
+    return true;
+  });
+
+  if (uniqueEntries.length === 0) {
+    throw new Error('No downloadable report file reference found for this order.');
+  }
+
+  const headers: Record<string, string> = {};
+  if (staffToken) {
+    headers['X-Staff-Device-Token'] = staffToken;
+    headers['X-Staff-Token'] = staffToken;
+  }
+
+  const fetched = await Promise.all(
+    uniqueEntries.map(async (entry) => {
+      const cid = entry.cloudId || entry.fileId!;
+      const res = await fetch(`/server/api/files/${cid}`, { headers });
+      if (!res.ok) throw new Error(`Failed to fetch report "${entry.name || cid}" (${res.status})`);
+      const ab = await res.arrayBuffer();
+      const bytes = new Uint8Array(ab);
+      const isPdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+      const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47;
+      const isJpg = bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF;
+      return {
+        name: entry.name || `Report_${cid}.pdf`,
+        bytes,
+        isPdf,
+        isPng,
+        isJpg,
+        mime: res.headers.get('content-type') || 'application/octet-stream',
+      };
+    })
+  );
+
+  // If 1 file: download verbatim full file immediately
+  if (fetched.length === 1) {
+    const f = fetched[0];
+    const mime = f.isPdf ? 'application/pdf' : f.isPng ? 'image/png' : f.isJpg ? 'image/jpeg' : f.mime;
+    const blob = new Blob([new Uint8Array(f.bytes)], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = f.name || `PrintBK_Report_#${job.order}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    return 1;
+  }
+
+  // Multiple report files: bundle all PDFs/Images into ONE full multi-page PDF if possible, else download individually
+  const bundled = await PDFDocument.create();
+  let addedAny = false;
+  for (const f of fetched) {
+    if (f.isPdf) {
+      const srcDoc = await PDFDocument.load(f.bytes, { ignoreEncryption: true });
+      const copied = await bundled.copyPages(srcDoc, srcDoc.getPageIndices());
+      copied.forEach((p) => bundled.addPage(p));
+      addedAny = true;
+    } else if (f.isPng || f.isJpg) {
+      const img = f.isPng ? await bundled.embedPng(f.bytes) : await bundled.embedJpg(f.bytes);
+      const page = bundled.addPage([595.28, 841.89]);
+      const scale = Math.min(555 / img.width, 800 / img.height);
+      const w = img.width * scale;
+      const h = img.height * scale;
+      page.drawImage(img, { x: (595.28 - w) / 2, y: (841.89 - h) / 2, width: w, height: h });
+      addedAny = true;
+    } else {
+      const blob = new Blob([new Uint8Array(f.bytes)], { type: f.mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = f.name;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+  }
+
+  if (addedAny) {
+    const outBytes = await bundled.save();
+    const blob = new Blob([new Uint8Array(outBytes)], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `PrintBK_Reports_#${job.order}_${fetched.length}_files.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  return fetched.length;
+}

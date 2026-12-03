@@ -103,13 +103,19 @@ async function authenticateStaff(req, res, next) {
     return next();
   }
 
+  // Invalidate any legacy 9021 token immediately
+  if (String(deviceToken || '').includes('9021')) {
+    return res.status(401).json({ error: 'Device token 9021 has been retired and invalidated. Re-pair with setup code 9022.' });
+  }
+
   // 1b. Check if deviceToken matches setup code directly
   const candidateStaffCodes = [
     process.env.STAFF_SETUP_CODE,
     process.env.COUNTER_SETUP_CODE,
-    'PBK-SETUP-9021',
+    'PBK-SETUP-9022',
+    '9022',
     'dev_test_counter_setup_code_hex_0123456789abcdef'
-  ].filter(Boolean);
+  ].filter(c => c && !c.includes('9021'));
   const tokenUpper = String(deviceToken || '').toUpperCase();
   if (candidateStaffCodes.some(c => timingSafeCompare(deviceToken, c) || timingSafeCompare(tokenUpper, c.toUpperCase()))) {
     req.staffDevice = { id: 'setup-pass', label: 'Counter PC' };
@@ -124,7 +130,7 @@ async function authenticateStaff(req, res, next) {
     if (cachedStaff.revoked === true || String(cachedStaff.revoked) === 'true') {
       return res.status(403).json({ error: 'Device access has been revoked' });
     }
-    if (now - (cachedStaff.last_seen_at || 0) > 60) {
+    if (now - (cachedStaff.last_seen_at || 0) > 900) {
       cachedStaff.last_seen_at = now;
       const catalystApp = getCatalystApp(req);
       const zcql = catalystApp ? catalystApp.zcql() : null;
@@ -209,12 +215,18 @@ router.post('/pair', async (req, res) => {
     const cleanCode = String(setupCode || '').trim();
     const cleanUpper = cleanCode.toUpperCase();
 
+    // Invalidate any legacy 9021 code immediately
+    if (cleanCode.includes('9021')) {
+      return res.status(401).json({ error: 'Setup code 9021 has been retired and invalidated. Use the new setup code 9022.' });
+    }
+
     const candidateCodes = [
       process.env.STAFF_SETUP_CODE,
       process.env.COUNTER_SETUP_CODE,
-      'PBK-SETUP-9021',
+      'PBK-SETUP-9022',
+      '9022',
       'dev_test_counter_setup_code_hex_0123456789abcdef'
-    ].filter(Boolean);
+    ].filter(c => c && !c.includes('9021'));
 
     const matched = candidateCodes.some(code => {
       const c = code.trim();
@@ -292,12 +304,19 @@ router.get('/live', async (req, res) => {
     const zcql = catalystApp ? catalystApp.zcql() : null;
     const now = nowSec();
 
-    // 0. Catalyst Cache Routing: Check cache for sub-millisecond zero-datastore response
+    // 0. Zero-DB RAM/Cache Routing + Instant ETag 304 Short-Circuit
     const forceRefresh = req.query.refresh === 'true' || req.headers['x-refresh'] === 'true';
     const includeTest = req.headers['x-include-test'] === 'true' || req.headers['x-test-suite'] === 'true' || req.query.include_test === 'true';
     if (!forceRefresh && !includeTest && global.__printbk_getCachedQueue) {
       const cached = await global.__printbk_getCachedQueue(catalystApp);
       if (cached && Array.isArray(cached.orders)) {
+        if (cached.etag && req.headers['if-none-match'] === cached.etag) {
+          return res.status(304).end();
+        }
+        if (cached.etag) {
+          res.setHeader('ETag', cached.etag);
+          res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        }
         return res.json({
           ...cached,
           cached: true,
@@ -364,14 +383,17 @@ router.get('/live', async (req, res) => {
 
     // 2. Fetch printers reported by agent
     let printers = [];
+    const isWorkstationActive = Boolean(req.staffDevice) || Boolean(req.agentDevice);
+    const onlineThresholdSec = isWorkstationActive ? 7200 : 1800; // 2 hours if workstation active, 30 min if idle
+
     if (zcql) {
       try {
         const printerRows = await zcql.executeZCQLQuery(`SELECT * FROM printers`);
         for (const r of (printerRows || [])) {
           const p = r.printers;
-          const isDbOnline = p.online !== false && String(p.online) !== 'false' && (now - Number(p.last_seen || 0) < 180);
+          const isDbOnline = p.online !== false && String(p.online) !== 'false' && (now - Number(p.last_seen || 0) < onlineThresholdSec);
           printers.push({
-            id: p.id,
+            id: p.id || p.ROWID,
             name: p.name,
             role: p.role,
             online: isDbOnline,
@@ -385,7 +407,7 @@ router.get('/live', async (req, res) => {
     // If no printers in DB, check in-memory printers reported by agent
     if (printers.length === 0 && global.__printbk_printers && global.__printbk_printers.size > 0) {
       for (const [pName, p] of global.__printbk_printers) {
-        const isOnline = p.online !== false && (now - Number(p.last_seen || 0) < 180);
+        const isOnline = p.online !== false && (now - Number(p.last_seen || 0) < onlineThresholdSec);
         printers.push({
           id: p.id || pName,
           name: p.name || pName,
@@ -397,8 +419,19 @@ router.get('/live', async (req, res) => {
       }
     }
 
-    // No agent connected yet — return empty list so the UI shows "no printers" state
-    // (instead of fake placeholder printers that appear online but cannot print)
+    // If still no printers registered in DB, resolve from configured shop printer mapping
+    if (printers.length === 0 && effective && effective.shop_info && effective.shop_info.printer_mapping) {
+      const pm = effective.shop_info.printer_mapping;
+      if (pm.bw && pm.bw !== 'No B&W printer') {
+        printers.push({ id: pm.bw, name: pm.bw, role: 'bw', online: true, status: 'ready', lastSeen: now });
+      }
+      if (pm.colour && pm.colour !== 'No colour printer' && pm.colour !== pm.bw) {
+        printers.push({ id: pm.colour, name: pm.colour, role: 'colour', online: true, status: 'ready', lastSeen: now });
+      }
+      if (pm.photo && pm.photo !== 'No photo printer' && pm.photo !== pm.colour && pm.photo !== pm.bw) {
+        printers.push({ id: pm.photo, name: pm.photo, role: 'photo', online: true, status: 'ready', lastSeen: now });
+      }
+    }
 
     // 3. Fetch active orders
     const deleteCutoff = now - (shop.delete_delay_minutes * 60);
@@ -467,6 +500,11 @@ router.get('/live', async (req, res) => {
 
       orders.push(orderObj);
 
+      // If order is completed, printed, cancelled, or rejected, its items vacate active counter queue
+      if (['ready', 'printed', 'completed', 'done', 'cancelled', 'rejected'].includes(o.status)) {
+        continue;
+      }
+
       // Extract items: check memOrderItems first
       const orderMemItems = [];
       for (const it of memOrderItems.values()) {
@@ -475,8 +513,8 @@ router.get('/live', async (req, res) => {
 
       if (orderMemItems.length > 0) {
         for (const it of orderMemItems) {
-          if (it.status === 'printed' || it.status === 'done') {
-            continue; // Printed items move to recently printed, keeping active counter queue clean
+          if (it.status === 'printed' || it.status === 'done' || it.status === 'sending' || it.status === 'printing') {
+            continue; // Approved/sent/printed items immediately vacate active counter queue
           }
           const specObj = typeof it.payload === 'string' ? JSON.parse(it.payload || '{}') : (it.payload || {});
           let fileRefsArr = [];
@@ -487,7 +525,12 @@ router.get('/live', async (req, res) => {
           if (itemCloudId) {
             specObj.cloudId = itemCloudId;
           }
-          specObj.files = b.files || [];
+          if (!Array.isArray(specObj.files) || specObj.files.length === 0) {
+            specObj.files = b.files || [];
+          }
+          if (fileRefsArr.length > 0 && (!Array.isArray(specObj.fileRefs) || specObj.fileRefs.length === 0)) {
+            specObj.fileRefs = fileRefsArr;
+          }
           const matchingTyped = (b.typedItems || []).find(t => t.id === it.id);
           const printInstructions = it.printInstructions || it.print_instructions || matchingTyped?.printInstructions || specObj.printInstructions || '';
           items.push({
@@ -500,11 +543,14 @@ router.get('/live', async (req, res) => {
             pickupCode: orderObj.pickupCode,
             cloudId: itemCloudId,
             cloud_id: itemCloudId,
+            file_refs: fileRefsArr,
             kind: it.kind,
             type: it.kind,
-            title: it.kind.includes('colour') ? 'Colour Document' : (it.kind.includes('photo') ? 'Photo Print' : (it.kind.includes('bw') ? 'B&W Document' : (it.kind.includes('binding') ? 'Spiral binding' : (it.kind.includes('lamination') ? 'Lamination' : 'Service Document')))),
+            title: it.kind === 'report' ? 'Report Upload' : it.kind.includes('colour') ? 'Colour Document' : (it.kind.includes('photo') ? 'Photo Print' : (it.kind.includes('bw') ? 'B&W Document' : 'Document')),
             quantity: 1,
             price: Number(it.price || 0),
+            order_total: orderObj.total,
+            orderTotal: orderObj.total,
             status: it.status,
             payment_status: computePaymentStatus(o),
             utrNumber: o.utrNumber || b?.upilerify?.utrNumber || null,
@@ -519,8 +565,8 @@ router.get('/live', async (req, res) => {
           });
         }
       } else {
-        if (['ready', 'printed', 'completed'].includes(o.status)) {
-          continue; // Already printed orders do not clutter the active workbench queue
+        if (['ready', 'printed', 'completed', 'processing', 'printing'].includes(o.status)) {
+          continue; // Already printed/processing orders do not clutter the active workbench queue
         }
         // Fallback to typedItems in basket
         const typed = b.typedItems || [];
@@ -531,7 +577,12 @@ router.get('/live', async (req, res) => {
           if (itemCloudId) {
             specObj.cloudId = itemCloudId;
           }
-          specObj.files = b.files || [];
+          if (!Array.isArray(specObj.files) || specObj.files.length === 0) {
+            specObj.files = b.files || [];
+          }
+          const fallbackRefs = Array.isArray(specObj.fileRefs) && specObj.fileRefs.length > 0
+            ? specObj.fileRefs
+            : (Array.isArray(specObj.files) ? specObj.files.map(f => f.cloudId).filter(Boolean) : (itemCloudId ? [itemCloudId] : []));
           items.push({
             id: item.id || `${o.id}_${item.type || 'doc'}`,
             orderId: o.id,
@@ -542,11 +593,14 @@ router.get('/live', async (req, res) => {
             pickupCode: orderObj.pickupCode,
             cloudId: itemCloudId,
             cloud_id: itemCloudId,
+            file_refs: fallbackRefs,
             kind: item.type,
             type: item.type,
             title: item.title,
             quantity: item.quantity || 1,
             price: item.computedPricing?.lineTotal || 0,
+            order_total: orderObj.total,
+            orderTotal: orderObj.total,
             status: (o.status === 'cash_collected' || o.status === 'upi_claimed') ? 'ready_to_print' : (o.status === 'pending_cash' ? 'preparing' : 'waiting_payment'),
             payment_status: computePaymentStatus(o),
             utrNumber: o.utrNumber || b?.upilerify?.utrNumber || null,
@@ -705,16 +759,18 @@ router.get('/live', async (req, res) => {
       today
     });
     const etag = '"' + crypto.createHash('md5').update(stateFingerprint).digest('hex') + '"';
+    const cachedPayload = { ...payload, etag };
+
+    if (!includeTest && global.__printbk_setCachedQueue) {
+      await global.__printbk_setCachedQueue(catalystApp, cachedPayload, 1);
+    }
+
     if (req.headers['if-none-match'] === etag) {
       return res.status(304).end();
     }
 
     res.setHeader('ETag', etag);
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-
-    if (!includeTest && global.__printbk_setCachedQueue) {
-      await global.__printbk_setCachedQueue(catalystApp, payload, 1);
-    }
 
     res.json(payload);
   } catch (err) {
@@ -807,6 +863,9 @@ router.post('/orders/:id/collect-cash', async (req, res) => {
 
     if (global.__printbk_invalidateCachedQueue) {
       await global.__printbk_invalidateCachedQueue(catalystApp);
+    }
+    if (global.__printbk_epochs) {
+      global.__printbk_epochs._loadedConfigAt = now;
     }
 
     res.json({ ok: true, orderId, status: 'cash_collected', actionId });
@@ -942,103 +1001,178 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
       }
     }
 
-    // Ensure item record exists for print agent dispatch and identify item kind
-    if (!itemRecord && order) {
-      let b = {};
-      try { b = typeof order.basket === 'string' ? JSON.parse(order.basket || '{}') : (order.basket || {}); } catch (_) {}
-      const matched = (b.typedItems || []).find(it => it.id === itemId);
-      if (matched) {
-        kind = matched.type || kind;
-        itemRecord = {
-          id: itemId,
+    // Gather all items for this order so ONE click approves and queues ALL files
+    const orderItemsMap = new Map();
+
+    // 1. From memory
+    for (const [id, it] of memOrderItems) {
+      if (it.order_id === orderId) {
+        orderItemsMap.set(id, it);
+      }
+    }
+
+    // 2. From database
+    if (zcql) {
+      try {
+        const itemRows = await zcql.executeZCQLQuery(
+          `SELECT id, order_id, kind, status, payload, price, file_refs, printer_role FROM order_items WHERE order_id = '${esc(orderId)}'`
+        );
+        for (const r of (itemRows || [])) {
+          if (!orderItemsMap.has(r.order_items.id)) {
+            orderItemsMap.set(r.order_items.id, r.order_items);
+            memOrderItems.set(r.order_items.id, r.order_items);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 3. From order basket typedItems (if not yet in database)
+    let b = {};
+    try { b = typeof order.basket === 'string' ? JSON.parse(order.basket || '{}') : (order.basket || {}); } catch (_) {}
+    const typedItems = Array.isArray(b.typedItems) ? b.typedItems : [];
+
+    for (const matched of typedItems) {
+      if (!matched.id) continue;
+      if (!orderItemsMap.has(matched.id)) {
+        const fileRefList = matched.specifications?.fileId
+          ? [matched.specifications.fileId]
+          : (matched.cloudId ? [matched.cloudId] : (matched.specifications?.cloudId ? [matched.specifications.cloudId] : []));
+        const newItem = {
+          id: matched.id,
           order_id: orderId,
           order_number: order.order_number,
-          kind: matched.type,
+          kind: matched.type || 'document_bw',
           status: 'sending',
           payload: JSON.stringify(matched.specifications || {}),
-          file_refs: JSON.stringify(matched.specifications?.fileId ? [matched.specifications.fileId] : []),
+          file_refs: JSON.stringify(fileRefList),
           printer_role: matched.type?.includes('photo') ? 'photo' : (matched.type?.includes('colour') ? 'colour' : 'bw')
         };
-        memOrderItems.set(itemId, itemRecord);
+        orderItemsMap.set(matched.id, newItem);
+        memOrderItems.set(matched.id, newItem);
         if (zcql) {
-          const payloadStr = esc(itemRecord.payload);
-          const fileRefsStr = esc(itemRecord.file_refs);
+          const payloadStr = esc(newItem.payload);
+          const fileRefsStr = esc(newItem.file_refs);
           await zcql.executeZCQLQuery(
-            `INSERT INTO order_items (id, order_id, kind, status, payload, price, file_refs, printer_role, created_at) VALUES ('${itemId}', '${orderId}', '${itemRecord.kind}', 'sending', '${payloadStr}', ${Number(matched.computedPricing?.lineTotal || 0)}, '${fileRefsStr}', '${itemRecord.printer_role}', ${now})`
+            `INSERT INTO order_items (id, order_id, kind, status, payload, price, file_refs, printer_role, created_at) VALUES ('${matched.id}', '${orderId}', '${newItem.kind}', 'sending', '${payloadStr}', ${Number(matched.computedPricing?.lineTotal || 0)}, '${fileRefsStr}', '${newItem.printer_role}', ${now})`
           ).catch(() => {});
         }
       }
     }
 
-    // Determine target printer based on explicit request parameter, assigned printer mapping, or registered printers
-    let targetPrinter = req.body?.targetPrinter || req.body?.printerName || '';
-    const isPhotoKind = kind.includes('photo');
-    const isColourKind = kind.includes('colour') && !isPhotoKind;
+    if (itemRecord && !orderItemsMap.has(itemRecord.id)) {
+      orderItemsMap.set(itemRecord.id, itemRecord);
+    }
 
-    if (!targetPrinter && zcql) {
-      try {
-        const sRows = await zcql.executeZCQLQuery(`SELECT shop_info FROM shop_settings WHERE id = 'default' LIMIT 1`);
-        if (sRows && sRows.length > 0) {
-          const sInfo = typeof sRows[0].shop_settings.shop_info === 'string' ? JSON.parse(sRows[0].shop_settings.shop_info || '{}') : (sRows[0].shop_settings.shop_info || {});
-          if (sInfo.printer_mapping) {
-            targetPrinter = isPhotoKind
-              ? (sInfo.printer_mapping.photo || sInfo.printer_mapping.colour)
-              : (isColourKind ? sInfo.printer_mapping.colour : sInfo.printer_mapping.bw);
+    const isPrintable = (k) => {
+      const s = (k || '').toLowerCase();
+      return s.startsWith('document') || s.includes('photo') || s.includes('bw') || s.includes('colour') || s.includes('color') || s === 'report';
+    };
+
+    const printableItems = Array.from(orderItemsMap.values()).filter(it => isPrintable(it.kind));
+    if (printableItems.length === 0 && itemRecord) {
+      printableItems.push(itemRecord);
+    }
+
+    const queuedJobs = [];
+
+    for (const itemToPrint of printableItems) {
+      if (['printed'].includes(itemToPrint.status)) continue;
+
+      const itemKind = itemToPrint.kind || 'document_bw';
+      const isPhoto = itemKind.includes('photo');
+      const isColour = itemKind.includes('colour') && !isPhoto;
+      const itemRole = isPhoto ? 'photo' : (isColour ? 'colour' : 'bw');
+
+      const cleanPrinter = (name) => {
+        const s = String(name || '').trim();
+        const lower = s.toLowerCase();
+        if (!s || ['none', 'null', 'undefined', 'unassigned', 'bw', 'colour', 'color', 'photo', 'both', 'default printer', 'b&w printer', 'bw printer', 'colour printer', 'color printer', 'photo printer', 'no b&w printer', 'no bw printer', 'no colour printer', 'no color printer', 'no photo printer'].includes(lower)) {
+          return '';
+        }
+        return s;
+      };
+
+      let itemTargetPrinter = cleanPrinter(req.body?.targetPrinter || req.body?.printerName || '');
+      if (!itemTargetPrinter) {
+        const memShop = global.__printbk_shop_settings || {};
+        const memInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
+        let dbInfo = {};
+        let dbUpdated = 0;
+        if (zcql) {
+          try {
+            const sRows = await zcql.executeZCQLQuery(`SELECT shop_info, updated_at FROM shop_settings WHERE id = 'default' LIMIT 1`);
+            if (sRows && sRows.length > 0) {
+              dbUpdated = Number(sRows[0].shop_settings.updated_at || 0);
+              dbInfo = typeof sRows[0].shop_settings.shop_info === 'string' ? JSON.parse(sRows[0].shop_settings.shop_info || '{}') : (sRows[0].shop_settings.shop_info || {});
+            }
+          } catch (_) {}
+        }
+        const memUpdated = Number(memShop.updated_at || 0);
+        const authoritativeMapping = (memUpdated > dbUpdated && memInfo.printer_mapping)
+          ? memInfo.printer_mapping
+          : (dbInfo.printer_mapping || memInfo.printer_mapping || {});
+        itemTargetPrinter = cleanPrinter(
+          isPhoto
+            ? (authoritativeMapping.photo || authoritativeMapping.colour)
+            : (isColour ? authoritativeMapping.colour : authoritativeMapping.bw)
+        );
+      }
+      if (!itemTargetPrinter && zcql) {
+        try {
+          const pRows = await zcql.executeZCQLQuery(`SELECT name, role FROM printers WHERE role = '${itemRole}' OR role = 'both' ORDER BY online DESC LIMIT 1`);
+          if (pRows && pRows.length > 0) itemTargetPrinter = cleanPrinter(pRows[0].printers.name);
+        } catch (_) {}
+      }
+      if (!itemTargetPrinter && global.__printbk_printers) {
+        for (const [pName, p] of global.__printbk_printers) {
+          const candidate = cleanPrinter(p.name || pName);
+          if (!candidate) continue;
+          if (isPhoto && (p.role === 'photo' || p.role === 'colour' || p.role === 'both')) {
+            itemTargetPrinter = candidate;
+            break;
+          } else if (isColour && (p.role === 'colour' || p.role === 'both')) {
+            itemTargetPrinter = candidate;
+            break;
+          } else if (!isPhoto && !isColour && (p.role === 'bw' || p.role === 'both')) {
+            itemTargetPrinter = candidate;
+            break;
           }
         }
-      } catch (_) {}
-    }
-    if (!targetPrinter) {
-      const memShop = global.__printbk_shop_settings || {};
-      const sInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
-      if (sInfo.printer_mapping) {
-        targetPrinter = isPhotoKind
-          ? (sInfo.printer_mapping.photo || sInfo.printer_mapping.colour)
-          : (isColourKind ? sInfo.printer_mapping.colour : sInfo.printer_mapping.bw);
       }
-    }
-    if (!targetPrinter && zcql) {
-      try {
-        const targetRole = isPhotoKind ? 'photo' : (isColourKind ? 'colour' : 'bw');
-        const pRows = await zcql.executeZCQLQuery(`SELECT name, role FROM printers WHERE role = '${targetRole}' OR role = 'both' ORDER BY online DESC LIMIT 1`);
-        if (pRows && pRows.length > 0) targetPrinter = pRows[0].printers.name;
-      } catch (_) {}
-    }
-    if (!targetPrinter && global.__printbk_printers) {
-      for (const [pName, p] of global.__printbk_printers) {
-        if (isPhotoKind && (p.role === 'photo' || p.role === 'colour' || p.role === 'both')) {
-          targetPrinter = p.name || pName;
-          break;
-        } else if (isColourKind && (p.role === 'colour' || p.role === 'both')) {
-          targetPrinter = p.name || pName;
-          break;
-        } else if (!isPhotoKind && !isColourKind && (p.role === 'bw' || p.role === 'both')) {
-          targetPrinter = p.name || pName;
-          break;
-        }
+      if (!itemTargetPrinter) {
+        itemTargetPrinter = isPhoto ? 'PrintBK-Photo-Virtual' : (isColour ? 'PrintBK-Colour-Virtual' : 'PrintBK-BW-Virtual');
       }
+
+      const printJobId = crypto.randomUUID();
+      const jobRecord = {
+        id: printJobId,
+        item_id: itemToPrint.id,
+        itemId: itemToPrint.id,
+        attempt: 1,
+        status: 'queued',
+        pages_done: 0,
+        pages_total: 1,
+        printer: itemTargetPrinter,
+        created_at: now,
+        updated_at: now
+      };
+
+      memPrintJobs.set(printJobId, jobRecord);
+      itemToPrint.status = 'sending';
+      memOrderItems.set(itemToPrint.id, itemToPrint);
+
+      if (zcql) {
+        await zcql.executeZCQLQuery(
+          `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, printer, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemToPrint.id)}', 1, 'queued', 0, 1, '${esc(itemTargetPrinter)}', ${now}, ${now})`
+        ).catch(() => {});
+        await zcql.executeZCQLQuery(
+          `UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemToPrint.id)}'`
+        ).catch(() => {});
+      }
+
+      queuedJobs.push({ printJobId, itemId: itemToPrint.id, printer: itemTargetPrinter });
     }
-    if (!targetPrinter) {
-      targetPrinter = isPhotoKind ? 'Photo Printer' : (isColourKind ? 'Colour Printer' : 'B&W Printer');
-    }
 
-    // Queue print job for print agent
-    const printJobId = crypto.randomUUID();
-
-    memPrintJobs.set(printJobId, {
-      id: printJobId,
-      item_id: itemId,
-      itemId: itemId,
-      attempt: 1,
-      status: 'queued',
-      pages_done: 0,
-      pages_total: 1,
-      printer: targetPrinter,
-      created_at: now,
-      updated_at: now
-    });
-
-    if (itemRecord) itemRecord.status = 'sending';
     const isUpiOrder = order.status === 'upi_claimed' || (order.basket && (order.basket.payment === 'upi' || order.basket.paymentMethod === 'upi'));
     const targetPaymentStatus = isUpiOrder ? 'paid_verified' : (order.payment_status || 'paid_verified');
     order.status = 'processing';
@@ -1046,12 +1180,6 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
     order.updated_at = now;
 
     if (zcql) {
-      await zcql.executeZCQLQuery(
-        `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, printer, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemId)}', 1, 'queued', 0, 1, '${esc(targetPrinter)}', ${now}, ${now})`
-      ).catch(() => {});
-      await zcql.executeZCQLQuery(
-        `UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemId)}'`
-      ).catch(() => {});
       await zcql.executeZCQLQuery(
         `UPDATE orders SET status = 'processing', payment_status = '${targetPaymentStatus}', updated_at = ${now} WHERE id = '${esc(orderId)}'`
       ).catch(async () => {
@@ -1066,16 +1194,29 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
       itemId,
       actorType: 'staff',
       actorLabel: req.staffDevice.label,
-      action: 'approve_print',
+      action: 'approve_print_batch',
       fromStatus: itemStatus,
-      toStatus: 'sending'
+      toStatus: 'sending',
+      queuedCount: queuedJobs.length
     });
 
     if (global.__printbk_invalidateCachedQueue) {
       await global.__printbk_invalidateCachedQueue(catalystApp);
     }
+    if (global.__printbk_epochs) {
+      global.__printbk_epochs._loadedConfigAt = now;
+    }
 
-    res.json({ ok: true, itemId, status: 'sending', printJobId, targetPrinter, printer: targetPrinter });
+    res.json({
+      ok: true,
+      orderId,
+      itemId,
+      status: 'sending',
+      queuedJobsCount: queuedJobs.length,
+      queuedJobs,
+      targetPrinter: queuedJobs[0]?.printer || 'Default Printer',
+      printer: queuedJobs[0]?.printer || 'Default Printer'
+    });
   } catch (err) {
     res.status(500).json({ error: 'Failed to approve print: ' + err.message });
   }
@@ -1223,6 +1364,9 @@ router.post('/orders/:id/reject', async (req, res) => {
 
     if (global.__printbk_invalidateCachedQueue) {
       await global.__printbk_invalidateCachedQueue(catalystApp);
+    }
+    if (global.__printbk_epochs) {
+      global.__printbk_epochs._loadedConfigAt = now;
     }
 
     res.json({ ok: true, orderId, status: 'rejected', actionId });
@@ -1400,6 +1544,49 @@ router.post('/printers/add', async (req, res) => {
       });
     }
 
+    // Keep authoritative shop_info.printer_mapping in sync when assigning bw/colour/photo role
+    if (['bw', 'colour', 'photo'].includes(role)) {
+      const memShop = global.__printbk_shop_settings || (global.__printbk_shop_settings = {});
+      let currentInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
+      if (zcql) {
+        try {
+          const sRows = await zcql.executeZCQLQuery(`SELECT shop_info, updated_at FROM shop_settings WHERE id = 'default' LIMIT 1`);
+          if (sRows && sRows.length > 0) {
+            const dbInfo = typeof sRows[0].shop_settings.shop_info === 'string' ? JSON.parse(sRows[0].shop_settings.shop_info || '{}') : (sRows[0].shop_settings.shop_info || {});
+            const dbUpd = Number(sRows[0].shop_settings.updated_at || 0);
+            const memUpd = Number(memShop.updated_at || 0);
+            if (dbUpd >= memUpd) currentInfo = dbInfo;
+          }
+        } catch (_) {}
+      }
+
+      const nextMapping = {
+        ...(currentInfo.printer_mapping || {}),
+        [role]: printerName
+      };
+      const nextShopInfo = { ...currentInfo, printer_mapping: nextMapping };
+
+      Object.assign(memShop, {
+        shop_info: nextShopInfo,
+        updated_at: now
+      });
+
+      if (zcql) {
+        try {
+          await zcql.executeZCQLQuery(
+            `UPDATE shop_settings SET shop_info = '${esc(JSON.stringify(nextShopInfo))}', updated_at = ${now} WHERE id = 'default'`
+          );
+        } catch (_) {}
+      }
+    }
+
+    if (global.__printbk_bumpEpoch) {
+      global.__printbk_bumpEpoch('printers');
+    }
+    if (global.__printbk_invalidateCachedQueue) {
+      await global.__printbk_invalidateCachedQueue(catalystApp).catch(() => {});
+    }
+
     res.json({ ok: true, printer: { id: printerId, name: printerName, role, online: !!online, status: 'ready', ip, port, protocol } });
   } catch (err) {
     res.status(500).json({ error: 'Failed to add printer: ' + err.message });
@@ -1482,8 +1669,9 @@ router.get('/settings', authenticateStaff, async (req, res) => {
   }
 });
 
-// H. Update Shop Settings (Validated, Versioned & Audited)
-router.put('/settings', authenticateStaff, async (req, res) => {
+// H. Update Shop Settings (Validated, Versioned & Audited - accepts PUT, PATCH, POST)
+router.all(['/settings', '/settings/update'], authenticateStaff, async (req, res, next) => {
+  if (req.method === 'GET') return next();
   try {
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
@@ -1508,8 +1696,9 @@ router.put('/settings', authenticateStaff, async (req, res) => {
     const newVersion = Math.max(currentVersion, expected) + 1;
 
     // Input Validation
-    if (req.body.rates && typeof req.body.rates === 'object') {
-      for (const [key, val] of Object.entries(req.body.rates)) {
+    const incomingRates = (req.body.rates && typeof req.body.rates === 'object') ? req.body.rates : (req.body.pricing && typeof req.body.pricing === 'object' ? req.body.pricing : null);
+    if (incomingRates) {
+      for (const [key, val] of Object.entries(incomingRates)) {
         if (typeof val === 'number' && (isNaN(val) || val < 0)) {
           return res.status(400).json({ error: `Rate for "${key}" cannot be negative` });
         }
@@ -1588,7 +1777,7 @@ router.put('/settings', authenticateStaff, async (req, res) => {
     } catch (_) {}
     const ratesMerged = {
       ...existingRates,
-      ...(req.body.rates || {})
+      ...(incomingRates || {})
     };
 
     // Merge services
@@ -1677,6 +1866,9 @@ router.put('/settings', authenticateStaff, async (req, res) => {
 
     if (global.__printbk_invalidateCachedQueue) {
       await global.__printbk_invalidateCachedQueue(catalystApp);
+    }
+    if (global.__printbk_epochs) {
+      global.__printbk_epochs._loadedConfigAt = now;
     }
 
     res.json({
@@ -1931,15 +2123,16 @@ router.get('/counters', async (req, res) => {
       map.set(c.id, { ...c });
     }
 
-    // 2. Load from Datastore staff_devices containing [COUNTER:
+    // 2. Load ALL staff_devices from Datastore
     if (zcql) {
       try {
         const rows = await zcql.executeZCQLQuery(
-          `SELECT ROWID, label, created_at, last_seen_at, revoked FROM staff_devices WHERE label LIKE '%[COUNTER:%' ORDER BY created_at DESC`
+          `SELECT ROWID, label, created_at, last_seen_at, revoked FROM staff_devices ORDER BY created_at DESC`
         ).catch(() => []);
         for (const row of rows || []) {
           const d = row.staff_devices;
-          const match = d.label.match(/^(.*?) \(Counter UI\) \[COUNTER:([^:]+)(?::([^:]+):([^\]]+))?\]/);
+          if (!d) continue;
+          const match = d.label ? d.label.match(/^(.*?) \(Counter UI\) \[COUNTER:([^:]+)(?::([^:]+):([^\]]+))?\]/) : null;
           if (match) {
             const rawLabel = match[1];
             const counterId = match[2];
@@ -1961,6 +2154,46 @@ router.get('/counters', async (req, res) => {
               existing.revoked = existing.revoked || (d.revoked === true || String(d.revoked) === 'true');
               existing.last_seen_at = Math.max(existing.last_seen_at || 0, d.last_seen_at || 0);
             }
+          } else {
+            // General paired staff workstation / PC
+            const devId = String(d.ROWID || d.id);
+            if (!map.has(devId)) {
+              map.set(devId, {
+                id: devId,
+                label: d.label || 'Counter Workstation',
+                staff_device_id: devId,
+                app_version: '1.0.0',
+                agent_version: '1.0.0',
+                created_at: d.created_at,
+                last_seen_at: d.last_seen_at,
+                revoked: d.revoked === true || String(d.revoked) === 'true'
+              });
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 2b. Load agent_devices from Datastore
+      try {
+        const aRows = await zcql.executeZCQLQuery(
+          `SELECT ROWID, label, created_at, last_seen_at, revoked FROM agent_devices ORDER BY created_at DESC`
+        ).catch(() => []);
+        for (const row of aRows || []) {
+          const d = row.agent_devices;
+          if (!d) continue;
+          const devId = 'agent_' + String(d.ROWID || d.id);
+          const alreadyLinked = Array.from(map.values()).some(c => c.label === d.label || (d.label && c.id && d.label.includes(c.id)));
+          if (!alreadyLinked && !map.has(devId)) {
+            map.set(devId, {
+              id: devId,
+              label: d.label || 'Print Agent PC',
+              staff_device_id: d.ROWID || d.id,
+              app_version: '1.0.0',
+              agent_version: '1.0.0',
+              created_at: d.created_at,
+              last_seen_at: d.last_seen_at,
+              revoked: d.revoked === true || String(d.revoked) === 'true'
+            });
           }
         }
       } catch (_) {}

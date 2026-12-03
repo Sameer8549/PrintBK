@@ -1,8 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Topbar, Icon } from '../../components/ui';
+import { Topbar } from '../../components/ui';
 import { Screen } from '../../lib/types';
 import { useBasket } from '../../store/basket';
-import { layoutSheets, type LayoutSheetsResult, type SheetLayout, type PlacedPage } from '@printbk/shared';
+import { layoutSheets, parsePageRange, type LayoutSheetsResult, type SheetLayout } from '@printbk/shared';
 import { DocumentPageSlot } from './DocumentPageSlot';
 
 function PrintPreview({
@@ -48,8 +48,14 @@ function PrintPreview({
       });
     }
 
-    // Use actual pageMetrics if extracted, or generate standard pages
-    const inputPages = (activeFile.pageMetrics && activeFile.pageMetrics.length > 0)
+    // Use actual pageMetrics if extracted, or generate standard pages, then filter by custom range
+    const rawTotal = activeFile.pageMetrics && activeFile.pageMetrics.length > 0
+      ? activeFile.pageMetrics.length
+      : (activeFile.pages || 1);
+    const { pages: rangePageNums } = parsePageRange(s.range || 'all', rawTotal);
+    const allowedSet = new Set(rangePageNums.length > 0 ? rangePageNums : Array.from({ length: rawTotal }, (_, i) => i + 1));
+
+    const allInputPages = (activeFile.pageMetrics && activeFile.pageMetrics.length > 0)
       ? activeFile.pageMetrics.map(m => ({
           pageNumber: m.pageNumber,
           width: m.width,
@@ -63,28 +69,27 @@ function PrintPreview({
           rotation: 0
         }));
 
+    const inputPages = allInputPages.filter(p => allowedSet.has(p.pageNumber));
+
     return layoutSheets({
-      pages: inputPages,
+      pages: inputPages.length > 0 ? inputPages : allInputPages,
       paper: s.paper as any || 'A4',
       nUp: (s.nUp || 1) as any,
       layout: (s.layout || (s.booklet ? 'booklet' : 'standard')) as any,
       sides: s.sided || 'single',
       orientation: s.orientation || 'auto',
-      pageRotations: pageRotationsMap
+      pageRotations: pageRotationsMap,
+      separatorPages: (activeFile as any).separatorPages || undefined,
     });
   }, [activeFile]);
 
   const sheets = layoutResult.sheets || [];
   const totalSheets = Math.max(1, sheets.length);
-  const safeSheetIdx = Math.min(Math.max(0, currentSheetIdx), totalSheets - 1);
-  const currentSheet: SheetLayout = sheets[safeSheetIdx] || sheets[0] || {
-    sheetNumber: 1,
-    side: 'front',
-    width: 210,
-    height: 297,
-    orientation: 'portrait',
-    pages: []
-  };
+  const mergedSegments = ((activeFile as any)?.mergedSegments as Array<{ name: string; startPage: number; endPage: number; separatorPage?: number }> | undefined) || [];
+  const separatorSet = useMemo(
+    () => new Set<number>(((activeFile as any)?.separatorPages as number[] | undefined) || []),
+    [activeFile]
+  );
 
   // Keep currentSheetIdx clamped if sheets change or file changes
   useEffect(() => {
@@ -92,10 +97,6 @@ function PrintPreview({
       setCurrentSheetIdx(Math.max(0, sheets.length - 1));
     }
   }, [sheets.length, currentSheetIdx, selectedFileIdx]);
-
-  // Handle pager navigation
-  const prevSheet = () => setCurrentSheetIdx(i => Math.max(0, i - 1));
-  const nextSheet = () => setCurrentSheetIdx(i => Math.min(totalSheets - 1, i + 1));
 
   if (!activeFile) {
     return (
@@ -107,18 +108,13 @@ function PrintPreview({
     );
   }
 
-  const isPortrait = (currentSheet?.orientation || 'portrait') === 'portrait';
-  const sWidth = currentSheet?.width || 210;
-  const sHeight = currentSheet?.height || 297;
-  const sheetAspect = isPortrait ? (sWidth / sHeight) : (sWidth / sHeight);
-
   return (
     <main className="page preview-page" style={{ background: '#f7f4ee', minHeight: '100dvh', display: 'flex', flexDirection: 'column' }}>
       <Topbar title="Print Preview" back onBack={() => go('basket')} />
 
       <div style={{ flex: 1, padding: '16px 20px calc(140px + env(safe-area-inset-bottom, 0px))', maxWidth: 480, margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
-        {/* File selector if multiple files */}
-        {files.length > 1 && (
+        {/* Switcher only for unrelated/non-merged items (Photo sheet or separate Report files), never splitting a merged doc */}
+        {files.length > 1 && files.some(f => Boolean((f as any).isPhotoSheet) || Boolean((f as any).isReport)) && (
           <div style={{ display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 10, marginBottom: 10 }}>
             {files.map((f, idx) => (
               <button
@@ -142,6 +138,14 @@ function PrintPreview({
           </div>
         )}
 
+        {/* Merged Segments Summary Pill (All merged docs shown continuously below) */}
+        {mergedSegments.length > 1 && (
+          <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 10, padding: '8px 12px', marginBottom: 10, fontSize: 11, color: '#334155', lineHeight: 1.4 }}>
+            <strong style={{ color: '#0f172a' }}>Merged Document ({mergedSegments.length} files · {totalSheets} sheet{totalSheets !== 1 ? 's' : ''}):</strong>{' '}
+            {mergedSegments.map((seg, i) => `${seg.name} (p.${seg.startPage}–${seg.endPage})${i < mergedSegments.length - 1 ? ' → [Blank] → ' : ''}`).join('')}
+          </div>
+        )}
+
         {/* Header Label: What you see is what prints */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, fontSize: 13 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -150,21 +154,26 @@ function PrintPreview({
               Ultra HD 300 DPI
             </span>
           </div>
-          <b style={{ color: '#0f172a', fontWeight: 800 }}>Sheet {currentSheetIdx + 1} of {totalSheets}</b>
+          <b style={{ color: '#0f172a', fontWeight: 800 }}>{totalSheets} Sheet{totalSheets !== 1 ? 's' : ''}</b>
         </div>
 
-        {/* Orientation & Duplex Banner */}
+        {/* Color & Duplex Banner */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 6 }}>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
             <span style={{ background: '#e2e8f0', color: '#334155', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>
-              {layoutResult.paper} ({currentSheet?.orientation})
+              {activeFile.settings.colorMode === 'bw' ? 'B&W' : activeFile.settings.colorMode === 'custom' ? `Custom (${(activeFile.settings.colorPlan?.colorPages || []).length} col)` : 'Colour'} · {activeFile.settings.copies || 1} {(activeFile.settings.copies || 1) === 1 ? 'copy' : 'copies'}
             </span>
             <span style={{ background: '#dbeafe', color: '#1d4ed8', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>
-              Flip on {layoutResult.duplexEdge}-edge
+              {activeFile.settings.sided === 'double' ? '2-2 Back-to-Back' : '1-1 Single Sided'}
             </span>
-            {activeFile.settings.sided === 'double' && (
-              <span style={{ background: '#fef3c7', color: '#b45309', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>
-                {currentSheet?.side === 'front' ? 'Side A (Front)' : 'Side B (Back)'}
+            {activeFile.settings.range && activeFile.settings.range !== 'all' && (
+              <span style={{ background: '#ede9fe', color: '#5b21b6', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>
+                Range: {activeFile.settings.range}
+              </span>
+            )}
+            {activeFile.settings.orientation && activeFile.settings.orientation !== 'auto' && (
+              <span style={{ background: '#fef3c7', color: '#92400e', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>
+                {activeFile.settings.orientation === 'landscape' ? 'Landscape' : 'Portrait'}
               </span>
             )}
           </div>
@@ -193,215 +202,201 @@ function PrintPreview({
           </div>
         )}
 
-        {/* ── Realistic Sheet Surface with Imposed Slots ── */}
-        <div style={{
-          overflowX: zoomLevel > 1 ? 'auto' : 'visible',
-          overflowY: zoomLevel > 1 ? 'auto' : 'visible',
-          maxHeight: zoomLevel > 1 ? '60vh' : undefined,
-          borderRadius: 8,
-          padding: zoomLevel > 1 ? 4 : 0
-        }}>
-          <div style={{
-            position: 'relative',
-            width: zoomLevel > 1 ? `${zoomLevel * 100}%` : '100%',
-            minWidth: zoomLevel > 1 ? `${zoomLevel * 100}%` : undefined,
-            aspectRatio: `${sheetAspect}`,
-            background: '#ffffff',
-            borderRadius: 8,
-            border: '2px solid #0f172a',
-            boxShadow: '0 8px 24px rgba(15,23,42,0.12), 4px 4px 0 #cbd5e1',
-            overflow: 'hidden',
-            boxSizing: 'border-box',
-            transition: 'width 0.15s ease'
-          }}>
-          {/* Booklet Spine / Fold line */}
-          {(activeFile.settings.layout === 'booklet' || activeFile.settings.booklet) && (
-            <div style={{
-              position: 'absolute',
-              left: '50%',
-              top: 0,
-              bottom: 0,
-              borderLeft: '2px dashed #94a3b8',
-              zIndex: 10,
-              pointerEvents: 'none'
-            }}>
-              <span style={{
-                position: 'absolute',
-                top: 8,
-                left: 4,
-                fontSize: 9,
-                fontWeight: 800,
-                color: '#64748b',
-                background: 'rgba(255,255,255,0.9)',
-                padding: '1px 5px',
-                borderRadius: 4,
-                border: '1px solid #cbd5e1'
-              }}>
-                CENTER FOLD
-              </span>
-            </div>
-          )}
-
-          {currentSheet && currentSheet.pages && currentSheet.pages.map((p, idx) => {
-            // Percent coordinates relative to sheet size
-            const sW = currentSheet.width || 210;
-            const sH = currentSheet.height || 297;
-            const leftPct = (p.x / sW) * 100;
-            const topPct = (p.y / sH) * 100;
-            const widthPct = (p.width / sW) * 100;
-            const heightPct = (p.height / sH) * 100;
-
-            if (p.isHandoutNoteLine) {
-              return (
-                <div
-                  key={`note-${idx}`}
-                  style={{
-                    position: 'absolute',
-                    left: `${leftPct}%`,
-                    top: `${topPct}%`,
-                    width: `${widthPct}%`,
-                    height: `${heightPct}%`,
-                    display: 'flex',
-                    flexDirection: 'column',
-                    justifyContent: 'space-around',
-                    padding: '8px 6px',
-                    boxSizing: 'border-box',
-                    background: '#f8fafc',
-                    border: '1px dashed #cbd5e1',
-                    borderRadius: 4
-                  }}
-                >
-                  <div style={{ fontSize: 9, fontWeight: 700, color: '#94a3b8', textAlign: 'center', marginBottom: 2 }}>NOTES</div>
-                  <div style={{ borderBottom: '1.5px dashed #94a3b8', width: '100%' }} />
-                  <div style={{ borderBottom: '1.5px dashed #94a3b8', width: '100%' }} />
-                  <div style={{ borderBottom: '1.5px dashed #94a3b8', width: '100%' }} />
-                </div>
-              );
-            }
-
-            const isCustomColour = activeFile.settings.colorMode === 'custom' || activeFile.settings.colorPlan?.mode === 'custom';
-            const customPages = activeFile.settings.colorPlan?.colorPages || [];
-            const isColourPage = activeFile.settings.colorMode === 'color' ||
-              (isCustomColour && customPages.includes(p.pageNumber)) ||
-              (activeFile.settings.colorMode === 'auto' && p.pageNumber <= (activeFile.colorPages || 0));
+        {/* ── All Merged Sheets Previewed Together Vertically ── */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {sheets.map((sheetItem: SheetLayout, sIdx: number) => {
+            const sWidth = sheetItem?.width || 210;
+            const sHeight = sheetItem?.height || 297;
+            const sheetAspect = sWidth / sHeight;
+            const sheetPagesList = sheetItem.pages || [];
+            const nonNotePages = sheetPagesList.filter(p => !p.isHandoutNoteLine);
+            const isOnlyBlankSeparatorSheet = nonNotePages.length > 0 && nonNotePages.every(p => separatorSet.has(p.pageNumber));
+            const firstContentPage = nonNotePages.find(p => !separatorSet.has(p.pageNumber));
+            const matchingSeg = firstContentPage
+              ? mergedSegments.find(seg => firstContentPage.pageNumber >= seg.startPage && firstContentPage.pageNumber <= seg.endPage)
+              : undefined;
 
             return (
-              <div
-                key={`page-${p.pageNumber}-${idx}`}
-                style={{
-                  position: 'absolute',
-                  left: `${leftPct}%`,
-                  top: `${topPct}%`,
-                  width: `${widthPct}%`,
-                  height: `${heightPct}%`,
-                  border: '1px solid #cbd5e1',
-                  borderRadius: 4,
-                  background: isColourPage ? '#eff6ff' : '#f8fafc',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  boxSizing: 'border-box',
-                  transform: p.rotation ? `rotate(${p.rotation}deg)` : 'none',
-                  transition: 'transform 0.2s ease',
-                  overflow: 'hidden'
-                }}
-              >
-                {/* Real document preview rendering via DocumentPageSlot */}
-                <DocumentPageSlot
-                  file={activeFile}
-                  pageNumber={p.pageNumber}
-                  rotation={p.rotation}
-                  isColour={isColourPage}
-                />
-
-                {/* Page Badge */}
-                <div style={{
-                  position: 'absolute',
-                  bottom: 4,
-                  right: 4,
-                  background: isColourPage ? '#3b82f6' : '#334155',
-                  color: '#ffffff',
-                  fontSize: 10,
-                  fontWeight: 800,
-                  padding: '1px 5px',
-                  borderRadius: 4,
-                  zIndex: 5
-                }}>
-                  {p.pageNumber}
+              <div key={`sheet-wrap-${sIdx}`}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, fontSize: 11, fontWeight: 700, color: '#475569' }}>
+                  <span>
+                    Sheet {sIdx + 1} of {totalSheets}
+                    {activeFile.settings.sided === 'double' ? ` · ${sheetItem.side === 'front' ? 'Front' : 'Back'}` : ''}
+                    {matchingSeg ? ` · ${matchingSeg.name}` : ''}
+                  </span>
+                  {isOnlyBlankSeparatorSheet && (
+                    <span style={{ background: '#e2e8f0', color: '#0f172a', padding: '2px 7px', borderRadius: 4, fontSize: 10, fontWeight: 800 }}>
+                      Blank Separator Page (Nothing Printed)
+                    </span>
+                  )}
                 </div>
 
-                {/* Colour Badge Indicator */}
-                {isColourPage && (
+                <div style={{
+                  overflowX: zoomLevel > 1 ? 'auto' : 'visible',
+                  overflowY: zoomLevel > 1 ? 'auto' : 'visible',
+                  maxHeight: zoomLevel > 1 ? '60vh' : undefined,
+                  borderRadius: 8,
+                  padding: zoomLevel > 1 ? 4 : 0
+                }}>
                   <div style={{
-                    position: 'absolute',
-                    top: 4,
-                    left: 4,
-                    width: 7,
-                    height: 7,
-                    borderRadius: '50%',
-                    background: '#2563eb',
-                    zIndex: 5
-                  }} title="Colour page" />
-                )}
+                    position: 'relative',
+                    width: zoomLevel > 1 ? `${zoomLevel * 100}%` : '100%',
+                    minWidth: zoomLevel > 1 ? `${zoomLevel * 100}%` : undefined,
+                    aspectRatio: `${sheetAspect}`,
+                    background: '#ffffff',
+                    borderRadius: 8,
+                    border: '2px solid #0f172a',
+                    boxShadow: '0 8px 24px rgba(15,23,42,0.12), 4px 4px 0 #cbd5e1',
+                    overflow: 'hidden',
+                    boxSizing: 'border-box',
+                    transition: 'width 0.15s ease'
+                  }}>
+                    {(activeFile.settings.layout === 'booklet' || activeFile.settings.booklet) && (
+                      <div style={{
+                        position: 'absolute',
+                        left: '50%',
+                        top: 0,
+                        bottom: 0,
+                        borderLeft: '2px dashed #94a3b8',
+                        zIndex: 10,
+                        pointerEvents: 'none'
+                      }}>
+                        <span style={{
+                          position: 'absolute',
+                          top: 8,
+                          left: 4,
+                          fontSize: 9,
+                          fontWeight: 800,
+                          color: '#64748b',
+                          background: 'rgba(255,255,255,0.9)',
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          border: '1px solid #cbd5e1'
+                        }}>
+                          CENTER FOLD
+                        </span>
+                      </div>
+                    )}
+
+                    {sheetPagesList.map((p, idx) => {
+                      const leftPct = (p.x / sWidth) * 100;
+                      const topPct = (p.y / sHeight) * 100;
+                      const widthPct = (p.width / sWidth) * 100;
+                      const heightPct = (p.height / sHeight) * 100;
+
+                      if (p.isHandoutNoteLine) {
+                        return (
+                          <div
+                            key={`note-${sIdx}-${idx}`}
+                            style={{
+                              position: 'absolute',
+                              left: `${leftPct}%`,
+                              top: `${topPct}%`,
+                              width: `${widthPct}%`,
+                              height: `${heightPct}%`,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              justifyContent: 'space-around',
+                              padding: '8px 6px',
+                              boxSizing: 'border-box',
+                              background: '#f8fafc',
+                              border: '1px dashed #cbd5e1',
+                              borderRadius: 4
+                            }}
+                          >
+                            <div style={{ fontSize: 9, fontWeight: 700, color: '#94a3b8', textAlign: 'center', marginBottom: 2 }}>NOTES</div>
+                            <div style={{ borderBottom: '1.5px dashed #94a3b8', width: '100%' }} />
+                            <div style={{ borderBottom: '1.5px dashed #94a3b8', width: '100%' }} />
+                            <div style={{ borderBottom: '1.5px dashed #94a3b8', width: '100%' }} />
+                          </div>
+                        );
+                      }
+
+                      // Pure blank separator page — render literally blank white paper with NOTHING on it
+                      if (separatorSet.has(p.pageNumber)) {
+                        return (
+                          <div
+                            key={`blank-sep-${sIdx}-${p.pageNumber}-${idx}`}
+                            style={{
+                              position: 'absolute',
+                              left: `${leftPct}%`,
+                              top: `${topPct}%`,
+                              width: `${widthPct}%`,
+                              height: `${heightPct}%`,
+                              background: '#ffffff'
+                            }}
+                          />
+                        );
+                      }
+
+                      const isCustomColour = activeFile.settings.colorMode === 'custom' || activeFile.settings.colorPlan?.mode === 'custom';
+                      const customPages = activeFile.settings.colorPlan?.colorPages || [];
+                      const isColourPage = activeFile.settings.colorMode === 'color' ||
+                        (isCustomColour && customPages.includes(p.pageNumber)) ||
+                        (activeFile.settings.colorMode === 'auto' && p.pageNumber <= (activeFile.colorPages || 0));
+
+                      return (
+                        <div
+                          key={`page-${sIdx}-${p.pageNumber}-${idx}`}
+                          style={{
+                            position: 'absolute',
+                            left: `${leftPct}%`,
+                            top: `${topPct}%`,
+                            width: `${widthPct}%`,
+                            height: `${heightPct}%`,
+                            border: '1px solid #cbd5e1',
+                            borderRadius: 4,
+                            background: isColourPage ? '#eff6ff' : '#f8fafc',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            boxSizing: 'border-box',
+                            transform: p.rotation ? `rotate(${p.rotation}deg)` : 'none',
+                            transition: 'transform 0.2s ease',
+                            overflow: 'hidden'
+                          }}
+                        >
+                          <DocumentPageSlot
+                            file={activeFile}
+                            pageNumber={p.pageNumber}
+                            rotation={p.rotation}
+                            isColour={isColourPage}
+                          />
+                          <div style={{
+                            position: 'absolute',
+                            bottom: 4,
+                            right: 4,
+                            background: isColourPage ? '#3b82f6' : '#334155',
+                            color: '#ffffff',
+                            fontSize: 10,
+                            fontWeight: 800,
+                            padding: '1px 5px',
+                            borderRadius: 4,
+                            zIndex: 5
+                          }}>
+                            {p.pageNumber}
+                          </div>
+                          {isColourPage && (
+                            <div style={{
+                              position: 'absolute',
+                              top: 4,
+                              left: 4,
+                              width: 7,
+                              height: 7,
+                              borderRadius: '50%',
+                              background: '#2563eb',
+                              zIndex: 5
+                            }} title="Colour page" />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             );
           })}
-          </div>
-        </div>
-
-        {/* ── Pager Controls ── */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 18 }}>
-          <button
-            onClick={prevSheet}
-            disabled={currentSheetIdx <= 0}
-            style={{
-              padding: '8px 16px',
-              borderRadius: 10,
-              border: '1.5px solid #cbd5e1',
-              background: currentSheetIdx <= 0 ? '#f1f5f9' : '#fff',
-              color: currentSheetIdx <= 0 ? '#94a3b8' : '#0f172a',
-              cursor: currentSheetIdx <= 0 ? 'not-allowed' : 'pointer',
-              fontWeight: 700,
-              fontSize: 13
-            }}
-          >
-            ← Previous
-          </button>
-
-          {/* Dots Indicator */}
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {sheets.slice(0, 8).map((_, i) => (
-              <span
-                key={i}
-                style={{
-                  width: i === currentSheetIdx ? 16 : 6,
-                  height: 6,
-                  borderRadius: 3,
-                  background: i === currentSheetIdx ? '#0f172a' : '#cbd5e1',
-                  transition: 'all 0.2s ease'
-                }}
-              />
-            ))}
-            {sheets.length > 8 && <span style={{ fontSize: 10, color: '#94a3b8' }}>+{sheets.length - 8}</span>}
-          </div>
-
-          <button
-            onClick={nextSheet}
-            disabled={currentSheetIdx >= totalSheets - 1}
-            style={{
-              padding: '8px 16px',
-              borderRadius: 10,
-              border: '1.5px solid #cbd5e1',
-              background: currentSheetIdx >= totalSheets - 1 ? '#f1f5f9' : '#fff',
-              color: currentSheetIdx >= totalSheets - 1 ? '#94a3b8' : '#0f172a',
-              cursor: currentSheetIdx >= totalSheets - 1 ? 'not-allowed' : 'pointer',
-              fontWeight: 700,
-              fontSize: 13
-            }}
-          >
-            Next →
-          </button>
         </div>
       </div>
 

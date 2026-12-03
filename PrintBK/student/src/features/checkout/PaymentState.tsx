@@ -203,11 +203,13 @@ export default function PaymentState({
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   }, [remainingSeconds]);
 
-  // 4. Ultra-Fast Polling (1.2s) & Instant Resume on Tab Focus
+  // 4. Adaptive Visibility-Aware Polling & 0ms Resume When Returning from UPI App
   useEffect(() => {
     if (!orderId || isExpired || redirectingRef.current) return;
 
     let active = true;
+    let pollTimer: any = null;
+    const startedAt = Date.now();
 
     async function checkStatusNow() {
       if (!active || redirectingRef.current || document.visibilityState !== 'visible') return;
@@ -246,26 +248,39 @@ export default function PaymentState({
 
         if (res.status === 'EXPIRED') {
           setIsExpired(true);
+          return;
         }
       } catch (_) {
         // Tolerant to transient connection hiccups
       }
+
+      if (active && !redirectingRef.current && document.visibilityState === 'visible') {
+        const elapsed = Date.now() - startedAt;
+        const nextDelay = elapsed < 30000 ? 3000 : (elapsed < 90000 ? 6000 : 10000);
+        pollTimer = setTimeout(checkStatusNow, nextDelay);
+      }
     }
 
-    const pollInterval = setInterval(checkStatusNow, 1200);
+    pollTimer = setTimeout(checkStatusNow, 3000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        if (pollTimer) clearTimeout(pollTimer);
         checkStatusNow();
+      } else if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleVisibilityChange);
 
     return () => {
       active = false;
-      clearInterval(pollInterval);
+      if (pollTimer) clearTimeout(pollTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleVisibilityChange);
     };
   }, [orderId, isExpired, existingOrder, updateOrder, navigate]);
 

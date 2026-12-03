@@ -20,6 +20,7 @@ export interface LiveShop {
   address?: string
   hours?: string
   services?: Record<string, { available: boolean; reason?: string }>
+  shop_info?: any
 }
 
 export interface LivePrinter {
@@ -42,7 +43,9 @@ export interface LiveCounters {
 
 export interface LiveItem {
   id: string
-  order_id: number
+  key?: string
+  order?: number
+  order_id: number | string
   order_number: number
   pickup_code: string
   kind: string
@@ -72,6 +75,7 @@ export interface LiveRecentlyPrinted {
 
 export interface UseStaffLiveReturn {
   items: LiveItem[]
+  setItems: React.Dispatch<React.SetStateAction<LiveItem[]>>
   printers: LivePrinter[]
   shop: LiveShop
   counters: LiveCounters
@@ -79,10 +83,12 @@ export interface UseStaffLiveReturn {
   online: boolean
   error: Error | null
   refresh: () => Promise<void>
+  refreshing: boolean
 }
 
 export function useStaffLive(): UseStaffLiveReturn {
   const [items, setItems] = useState<LiveItem[]>([])
+  const [refreshing, setRefreshing] = useState<boolean>(false)
   const [printers, setPrinters] = useState<LivePrinter[]>([])
   const [shop, setShop] = useState<LiveShop>({ open: true })
   const [counters, setCounters] = useState<LiveCounters>({
@@ -106,24 +112,30 @@ export function useStaffLive(): UseStaffLiveReturn {
   const lastEtagRef = useRef<string | undefined>(undefined)
   const isPollingRef = useRef<boolean>(false)
   const timeoutIdRef = useRef<number | null>(null)
+  const shopOpenRef = useRef<boolean>(true)
+  const itemsRef = useRef<LiveItem[]>([])
+  const lastActivityRef = useRef<number>(Date.now())
 
-  const poll = useCallback(async () => {
-    if (!isStaffPaired() || isPollingRef.current) return
+  const poll = useCallback(async (force = false) => {
+    if (!isStaffPaired() || (isPollingRef.current && !force)) return
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setOnlineState(false)
       return
     }
     isPollingRef.current = true
+    if (force) {
+      setRefreshing(true)
+      lastEtagRef.current = undefined
+    }
 
     try {
-      const res = await fetchLiveFeed(cursorRef.current, lastEtagRef.current)
+      const res = await fetchLiveFeed(force ? undefined : cursorRef.current, lastEtagRef.current, force)
       consecutiveErrorsRef.current = 0
       setOnlineState(true)
       setError(null)
-      setError(null)
 
       if (res.notModified) {
-        // Nothing changed on the server
+        // Nothing changed on the server (< 1ms 304)
       } else {
         lastEtagRef.current = res.etag
         const data = res.data
@@ -132,6 +144,7 @@ export function useStaffLive(): UseStaffLiveReturn {
           cursorRef.current = data.cursor
         }
         if (data.shop) {
+          shopOpenRef.current = data.shop.open !== false
           setShop(data.shop)
         }
         if (Array.isArray(data.printers)) {
@@ -144,32 +157,18 @@ export function useStaffLive(): UseStaffLiveReturn {
           setRecentlyPrinted(data.recentlyPrinted)
         }
 
-        // Apply delta items
-        setItems((currentItems) => {
-          let updated = [...currentItems]
+        if (Array.isArray(data.items)) {
+          const removedSet = new Set(Array.isArray(data.removedItemIds) ? data.removedItemIds : [])
+          const updated = data.items.filter((it: any) => !removedSet.has(it.id))
+          updated.sort((a: any, b: any) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+          itemsRef.current = updated
+          setItems(updated)
 
-          // 1. Remove items indicated by removedItemIds
-          if (Array.isArray(data.removedItemIds) && data.removedItemIds.length > 0) {
-            const removedSet = new Set(data.removedItemIds)
-            updated = updated.filter((item) => !removedSet.has(item.id))
+          // If any item is queued/sending for counter print (e.g. approved from another terminal), wake local print agent immediately
+          if (updated.some((it: any) => it.status === 'sending' || it.status === 'queued')) {
+            ;(window as any)?.printbkCounter?.wakeAgent?.().catch?.(() => {})
           }
-
-          // 2. Add or update changed items
-          if (Array.isArray(data.items) && data.items.length > 0) {
-            for (const newItem of data.items) {
-              const idx = updated.findIndex((item) => item.id === newItem.id)
-              if (idx >= 0) {
-                updated[idx] = newItem
-              } else {
-                updated.push(newItem)
-              }
-            }
-          }
-
-          // Sort by creation time (first uploaded first)
-          updated.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
-          return updated
-        })
+        }
       }
     } catch (err: any) {
       if (err.name === "StaffApiError" && err.status === 401) {
@@ -184,31 +183,44 @@ export function useStaffLive(): UseStaffLiveReturn {
       }
     } finally {
       isPollingRef.current = false
+      if (force) setRefreshing(false)
 
-      // Adaptive resilient polling delay:
-      let delay = 600
+      // Cost-free adaptive polling schedule (fast when active, zero-waste when idle/hidden/closed)
+      const activeItems = itemsRef.current
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+      const idleAgeMs = Date.now() - lastActivityRef.current
+      const hasBusyPrintOrUpi = activeItems.some(it =>
+        it.status === 'sending' || it.status === 'printing' || it.status === 'processing' || it.payment_status === 'upi_claimed'
+      )
+
+      let delay = 10000
       if (consecutiveErrorsRef.current > 0) {
-        delay = Math.min(1000 + consecutiveErrorsRef.current * 400, 3000)
-      } else if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        delay = 1500
-      } else if (items.length > 0) {
-        delay = 400
+        delay = Math.min(2500 + consecutiveErrorsRef.current * 2000, 15000)
+      } else if (isHidden || !shopOpenRef.current) {
+        delay = 60000 // Window hidden or shop closed: minimal 60s keepalive
+      } else if (hasBusyPrintOrUpi) {
+        delay = 1800 // Snappy 1.8s updates while jobs are actively printing/claimed
+      } else if (activeItems.length > 0) {
+        delay = 4000 // Active awaiting cash/collection: 4s
+      } else if (idleAgeMs < 90000) {
+        delay = 5000 // Recently active operator: 5s response
+      } else {
+        delay = 10000 // Quiet open counter cap: 10s max wait for incoming orders
       }
 
       if (timeoutIdRef.current) {
         window.clearTimeout(timeoutIdRef.current)
       }
-      // CRITICAL FIX: ALWAYS schedule next poll so the workbench self-heals and NEVER stays offline!
-      timeoutIdRef.current = window.setTimeout(poll, delay)
+      timeoutIdRef.current = window.setTimeout(() => poll(false), delay)
     }
-  }, [items.length, setOnlineState])
+  }, [setOnlineState])
 
-  // Instant refresh callback
+  // Instant refresh callback bypassing ETag cache when manually triggered
   const refresh = useCallback(async () => {
     if (timeoutIdRef.current) {
       window.clearTimeout(timeoutIdRef.current)
     }
-    await poll()
+    await poll(true)
   }, [poll])
 
   const pollRef = useRef(poll)
@@ -220,9 +232,32 @@ export function useStaffLive(): UseStaffLiveReturn {
     // Initial fetch
     pollRef.current()
 
-    // Instant refresh on window focus and online events
-    const handleFocus = () => refreshRef.current()
+    // Instant refresh on window focus, tab visibility restore, mutation, and online events
+    const handleFocus = () => {
+      lastActivityRef.current = Date.now()
+      refreshRef.current()
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        lastActivityRef.current = Date.now()
+        refreshRef.current()
+      }
+    }
+    const handleMutated = () => {
+      lastActivityRef.current = Date.now()
+      refreshRef.current()
+    }
+    const handleActivity = () => {
+      const prev = lastActivityRef.current
+      const now = Date.now()
+      lastActivityRef.current = now
+      // If returning from deep idle (> 60s quiet), immediately pull fresh state
+      if (now - prev > 60000) {
+        refreshRef.current()
+      }
+    }
     const handleOnline = () => {
+      lastActivityRef.current = Date.now()
       setOnlineState(true)
       refreshRef.current()
     }
@@ -231,6 +266,10 @@ export function useStaffLive(): UseStaffLiveReturn {
     }
 
     window.addEventListener("focus", handleFocus)
+    document.addEventListener("visibilitychange", handleVisibility)
+    window.addEventListener("printbk-staff-mutated", handleMutated)
+    window.addEventListener("pointerdown", handleActivity, { passive: true })
+    window.addEventListener("keydown", handleActivity, { passive: true })
     window.addEventListener("online", handleOnline)
     window.addEventListener("offline", handleOffline)
 
@@ -239,6 +278,10 @@ export function useStaffLive(): UseStaffLiveReturn {
         window.clearTimeout(timeoutIdRef.current)
       }
       window.removeEventListener("focus", handleFocus)
+      document.removeEventListener("visibilitychange", handleVisibility)
+      window.removeEventListener("printbk-staff-mutated", handleMutated)
+      window.removeEventListener("pointerdown", handleActivity)
+      window.removeEventListener("keydown", handleActivity)
       window.removeEventListener("online", handleOnline)
       window.removeEventListener("offline", handleOffline)
     }
@@ -246,6 +289,7 @@ export function useStaffLive(): UseStaffLiveReturn {
 
   return {
     items,
+    setItems,
     printers,
     shop,
     counters,
@@ -253,5 +297,6 @@ export function useStaffLive(): UseStaffLiveReturn {
     online,
     error,
     refresh,
+    refreshing,
   }
 }

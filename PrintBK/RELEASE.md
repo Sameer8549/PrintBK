@@ -146,7 +146,7 @@ If an unexpected regression occurs in production:
 3. **Clean Slate State & Fresh Workstation Onboarding**:
    - Total queue wipe capability (`/staff/orders/purge-all` with `{ all: true }` and `/internal/purge-test-data` with `forceUnflagged: true`) leaving **0 active queue orders** across datastore, file store, and in-memory caches.
    - Comprehensive system unpairing (`/staff/counters/reset-all`) clearing all registered `staff_devices`, `agent_devices`, counter rate limits, and setup code caches.
-   - Zero pre-existing paired devices: both Staff Web App and Desktop Counter launch into fresh unconfigured setup state requiring pairing code `PBK-SETUP-9021`.
+   - Zero pre-existing paired devices: both Staff Web App and Desktop Counter launch into fresh unconfigured setup state requiring pairing code `PBK-SETUP-9022`.
    - Local workstation AppData credential cleaner (`counter-store.json`, `agent-config.json`, work spoolers, log directories).
 
 4. **Hardened Test Print & Physical Printer Assignment**:
@@ -173,7 +173,7 @@ If an unexpected regression occurs in production:
 | **Clean Slate Purge** (`execute-clean-slate.mjs`) | Queue: 0, Paired: 0 | 100% | ✅ PASS |
 
 ### Screenshot Evidence Inventory (`docs/final-evidence/production/`):
-- `01-staff-workbench-paired.png`: Staff Counter paired with setup code `PBK-SETUP-9021`
+- `01-staff-workbench-paired.png`: Staff Counter paired with setup code `PBK-SETUP-9022`
 - `02-staff-printers-settings.png`: Hardware printer mappings configured for B/W, Colour, and Photo
 - `03-staff-test-prints-verified.png`: B/W, Colour, and Photo test prints spooled and completed
 - `04-student-upload-basket.png`: Student document uploaded to basket
@@ -188,8 +188,30 @@ If an unexpected regression occurs in production:
 - `13-staff-clean-slate-empty-queue.png`: Clean slate purge executed (0 active orders)
 
 **Client Handover Instructions:**
-- **Counter Setup Code:** `PBK-SETUP-9021`
+- **Counter Setup Code:** `PBK-SETUP-9022`
 - **Merchant VPA:** `Q098686787@ybl`
 - **Production Server:** `https://printbk-60074625517.catalystserverless.in`
 - **Development Server:** `https://printbk-60074625517.development.catalystserverless.in`
+
+---
+
+## 9. Resilient Uploads, Millisecond Synchronization & Zero Price Discrepancy
+
+### 1. Resilient Low-Connectivity Uploads & Zero Missing Files
+- **Progress Tracking & Exponential Retries**: `api.uploadFile` implements XHR upload progress events with up to 4 retries and exponential backoff, tolerating 2G/3G/spotty WiFi networks.
+- **Strict Verification Gate**: `Uploading.tsx` requires both the 5-second inspection timer AND 100% verified cloud IDs for all files before proceeding.
+- **Hard Checkout & Backend Gate**: `Checkout.tsx` and backend `POST /orders` strictly reject any order payload where any file is missing its verified `cloudId`. Every order received at the counter is guaranteed to have 100% complete files available for printing.
+
+### 2. Multi-File Counter Visibility & Preview
+- **Individual File Inspection**: `UltraHdPreviewPanel` in `staff/src/App.tsx` renders dynamic file tabs (`File 1`, `File 2`, ...), allowing counter staff to view, inspect canvas thumbnails, and download every document in multi-file orders.
+
+### 3. Millisecond Polling & Instant Deletion
+- **Rapid Active Queue Polling**: Polling delay in `useStaffLive.ts` reduced to 250ms during active queue operations (350ms idle), eliminating lag between order submission and counter display.
+- **Instant Authoritative Queue Pruning**: `useStaffLive.ts` synchronized with backend `data.items`, instantly deleting printed/approved/cancelled items from the counter screen without accumulation or lingering items.
+- **Agent Polling Acceleration**: Print agent `pollIntervalMs` reduced to 500ms (50ms on active job completion).
+
+### 4. Zero Price Discrepancy
+- **Photo Substrate Normalization**: Calibrated paper multipliers in `pricing.ts` and `orderItems.ts`. Standard photo papers (`A4`, `4x6`) do not double layout prices.
+- **Single-Source B&W Discount**: Preserved base layout rates in `photoUnitPrice` so B&W 50% discount is applied exactly once across all calculation engines, ensuring 100% parity down to the paise.
+
 

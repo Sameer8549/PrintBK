@@ -88,12 +88,43 @@ function ReceiptSheet({
   const cfg = useShopConfig(s => s.config);
   const shopName = cfg.shopInfo?.name || 'HKBK Student Point';
   const shopAddress = cfg.shopInfo?.address || 'Bengaluru';
-  const upiVpa = cfg.upi?.upiId || (cfg.payments as any)?.upiVpa || 'Q098686787@ybl';
-  const upiName = cfg.upi?.payeeName || (cfg.payments as any)?.upiName || 'PrintBK HKBK';
+  const upiVpa = cfg.upi?.upiId || (cfg as any).payments?.upiVpa || 'Q098686787@ybl';
+  const upiName = cfg.upi?.payeeName || (cfg as any).payments?.upiName || 'PrintBK HKBK';
+
+  const fileItems = (targetOrder?.fileItems && targetOrder.fileItems.length > 0)
+    ? targetOrder.fileItems
+    : files.map(name => ({
+        id: name,
+        name,
+        pageCount: 1,
+        color: 'bw',
+        sided: 'single',
+        copies: 1,
+        totalSheets: 1,
+        paper: 'A4'
+      }));
 
   const saveAsPDF = () => {
     try {
-      const rows = files.map(name => `<div class="row"><span>${name}</span><b>—</b></div>`).join('');
+      const rows = fileItems.map(f => {
+        const isDouble = f.sided === 'double';
+        const pages = f.pageCount || 1;
+        const copies = f.copies || 1;
+        const totalSheets = f.totalSheets || (Math.ceil(pages / (isDouble ? 2 : 1)) * copies);
+        const stapleInfo = totalSheets > 1 ? ` · Staple ${totalSheets} sheets` : ' · 1 sheet';
+        return `
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;margin-bottom:8px">
+            <div style="display:flex;justify-content:space-between;font-weight:700;font-size:13px">
+              <span>📄 ${f.name}</span>
+              <span>${pages} ${pages === 1 ? 'page' : 'pages'}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:#64748b;margin-top:4px">
+              <span>${isDouble ? '2-2 Double-sided' : '1-1 Single-sided'} (${f.color === 'colour' ? 'Colour' : 'B&W'})${copies > 1 ? ` · ${copies} copies` : ''}</span>
+              <b style="color:#0f172a">${totalSheets} ${totalSheets === 1 ? 'sheet' : 'sheets'}${stapleInfo}</b>
+            </div>
+          </div>
+        `;
+      }).join('');
       const servicesRows = (services ?? []).map(s => `<div class="row"><span>${s.name}</span><b>${s.price == null ? 'Quote' : `₹${s.price}`}</b></div>`).join('');
       const utrStr = (targetOrder as any)?.utrNumber || (targetOrder as any)?.utr || '';
 
@@ -273,17 +304,66 @@ ${servicesRows}
 
         {/* Files & Services breakdown */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1, color: '#94a3b8', textTransform: 'uppercase' }}>Items & Documents</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1, color: '#94a3b8', textTransform: 'uppercase' }}>
+              Files &amp; Printed Page Counts
+            </span>
+            <span style={{ fontSize: 11, fontWeight: 700, color: '#64748b' }}>
+              {fileItems.length} {fileItems.length === 1 ? 'Document' : 'Documents'}
+            </span>
+          </div>
           
-          {files.length > 0 ? files.map((name, i) => (
-            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, padding: '4px 0' }}>
-              <span style={{ color: '#1e293b', fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '75%', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Icon name="file" size={15} />
-                <span>{name}</span>
-              </span>
-              <span style={{ color: '#64748b', fontSize: 12 }}>Print</span>
-            </div>
-          )) : (
+          {fileItems.length > 0 ? fileItems.map((f, i) => {
+            const isDouble = f.sided === 'double';
+            const pages = f.pageCount || 1;
+            const copies = f.copies || 1;
+            const totalSheets = f.totalSheets || (Math.ceil(pages / (isDouble ? 2 : 1)) * copies);
+            return (
+              <div key={i} style={{
+                background: '#f8fafc',
+                border: '1.5px solid #e2e8f0',
+                borderRadius: 12,
+                padding: '10px 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ color: '#0f172a', fontWeight: 700, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '70%', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Icon name="file" size={15} />
+                    <span>{f.name}</span>
+                  </span>
+                  <span style={{ fontWeight: 800, fontSize: 13, color: '#0f172a', background: '#e2e8f0', padding: '2px 8px', borderRadius: 6 }}>
+                    {pages} {pages === 1 ? 'page' : 'pages'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: '#64748b' }}>
+                  <span>
+                    {isDouble ? '2-2 Double-sided' : '1-1 Single-sided'} · {f.color === 'colour' ? 'Colour' : 'B&W'}
+                    {copies > 1 ? ` · ${copies} copies` : ''}
+                  </span>
+                  <span style={{ fontWeight: 600, color: '#334155' }}>
+                    {totalSheets} physical {totalSheets === 1 ? 'sheet' : 'sheets'}
+                  </span>
+                </div>
+                <div style={{
+                  background: '#ecfdf5',
+                  color: '#065f46',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  padding: '4px 8px',
+                  borderRadius: 6,
+                  border: '1px solid #a7f3d0',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center'
+                }}>
+                  <span>STAPLING GUIDANCE</span>
+                  <span>{totalSheets > 1 ? `STAPLE ${totalSheets} SHEETS TOGETHER` : 'SINGLE SHEET (NO STAPLE)'}</span>
+                </div>
+              </div>
+            );
+          }) : (
             <div style={{ color: '#94a3b8', fontSize: 13, textAlign: 'center', padding: '8px 0' }}>
               No document details recorded
             </div>
