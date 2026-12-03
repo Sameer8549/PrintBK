@@ -271,8 +271,43 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
     const pm = shopSettings.printer_mapping || {};
     let printersChanged = false;
 
-    // Process and upsert printers while throttling redundant ZCQL writes (only write on change or every 15m)
+    // Process and upsert printers while pruning stale/deleted Windows printers when live spooler list reports
     if (Array.isArray(printers)) {
+      const reportedNames = new Set(
+        printers
+          .map(p => String(p?.name || '').trim())
+          .filter(Boolean)
+      );
+
+      if (reportedNames.size > 0) {
+        // Prune stale in-memory entries not present on this counter PC (unless explicitly registered LAN IP printer)
+        for (const [k, existing] of Array.from(memPrinters.entries())) {
+          if (!reportedNames.has(k) && !existing?.ip) {
+            memPrinters.delete(k);
+            printersChanged = true;
+          }
+        }
+        // Delete ghost/old DB rows NOT in active agent printers (preserve LAN IP printers)
+        if (zcql) {
+          try {
+            const dbPrinters = await zcql.executeZCQLQuery(`SELECT id, name FROM printers`);
+            const staleIds = [];
+            for (const row of (dbPrinters || [])) {
+              const pName = String(row?.printers?.name || '').trim();
+              if (pName && !reportedNames.has(pName) && !pName.startsWith('Network Printer')) {
+                staleIds.push(row.printers.id);
+              }
+            }
+            if (staleIds.length > 0) {
+              for (const sid of staleIds) {
+                await zcql.executeZCQLQuery(`DELETE FROM printers WHERE id = '${esc(sid)}'`).catch(() => {});
+              }
+              printersChanged = true;
+            }
+          } catch (_) {}
+        }
+      }
+
       for (const p of printers) {
         if (!p.name) continue;
         const pName = String(p.name).trim();
@@ -318,7 +353,9 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
             if (existing && existing.length > 0) {
               const pid = existing[0].printers.id;
               const existingDbRole = existing[0].printers.role;
-              const finalRole = (pm.bw === pName || pm.colour === pName || pm.photo === pName) ? pRole : (existingDbRole || pRole);
+              const isMapped = pm.bw === pName || pm.colour === pName || pm.photo === pName;
+              const clearedRoleConflict = existingDbRole && ((existingDbRole === 'bw' && pm.bw && pm.bw !== pName) || (existingDbRole === 'colour' && pm.colour && pm.colour !== pName) || (existingDbRole === 'photo' && pm.photo && pm.photo !== pName));
+              const finalRole = isMapped ? pRole : (clearedRoleConflict ? (p.role || 'both') : (existingDbRole || pRole));
               memPrinters.set(pName, {
                 name: pName,
                 role: finalRole,

@@ -2,6 +2,8 @@ import { app, BrowserWindow, Tray, Menu, ipcMain, shell, dialog, session, native
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import net from 'net';
+import { execFile } from 'child_process';
 import { autoUpdater } from 'electron-updater';
 import { CounterStore } from './store';
 import { AgentSupervisor, AgentStatus } from './agentSupervisor';
@@ -805,14 +807,14 @@ ipcMain.handle('counter:repair', async () => {
 
 ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; colour?: string; photo?: string }) => {
   const existing = store.get();
-  const nextBw = printers?.bw !== undefined ? printers.bw : existing.bwPrinter;
-  const nextColour = printers?.colour !== undefined ? printers.colour : existing.colourPrinter;
-  const nextPhoto = printers?.photo !== undefined ? printers.photo : existing.photoPrinter;
+  const nextBw = printers?.bw !== undefined ? printers.bw : (existing.bwPrinter || '');
+  const nextColour = printers?.colour !== undefined ? printers.colour : (existing.colourPrinter || '');
+  const nextPhoto = printers?.photo !== undefined ? printers.photo : (existing.photoPrinter || '');
 
   store.set({
-    bwPrinter: nextBw || '',
-    colourPrinter: nextColour || '',
-    photoPrinter: nextPhoto || ''
+    bwPrinter: nextBw,
+    colourPrinter: nextColour,
+    photoPrinter: nextPhoto
   });
 
   try {
@@ -827,20 +829,96 @@ ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string
       ...existingCfg,
       printerProfiles: {
         ...(existingCfg.printerProfiles || {}),
-        bw: nextBw || '',
-        colour: nextColour || '',
-        photo: nextPhoto || nextColour || ''
+        ...(printers?.bw !== undefined ? { bw: printers.bw } : {}),
+        ...(printers?.colour !== undefined ? { colour: printers.colour } : {}),
+        ...(printers?.photo !== undefined ? { photo: printers.photo } : {})
       }
     }, null, 2), 'utf8');
   } catch (_) {}
 
-  supervisor?.updatePrinters({
-    bw: nextBw || '',
-    colour: nextColour || '',
-    photo: nextPhoto || ''
-  });
+  const partial: { bw?: string; colour?: string; photo?: string } = {};
+  if (printers?.bw !== undefined) partial.bw = printers.bw;
+  if (printers?.colour !== undefined) partial.colour = printers.colour;
+  if (printers?.photo !== undefined) partial.photo = printers.photo;
+  supervisor?.updatePrinters(partial);
 
   return { ok: true };
+});
+
+ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
+  const ip = String(payload?.ip || '').trim();
+  const port = Number(payload?.port) || (payload?.protocol === 'lpr' ? 515 : 9100);
+  const protocol: 'raw' | 'lpr' = payload?.protocol === 'lpr' ? 'lpr' : 'raw';
+  const role = payload?.role || 'both';
+  const name = String(payload?.name || `Network Printer (${ip}:${port})`).trim();
+
+  if (!ip || !/^[a-zA-Z0-9._-]+$/.test(ip)) {
+    return { ok: false, error: 'Invalid IP address or hostname' };
+  }
+  if (port < 1 || port > 65535) {
+    return { ok: false, error: 'Port must be between 1 and 65535' };
+  }
+
+  // 1. Verify TCP connectivity on the LAN IP/port (fast 3.5s socket probe)
+  const reachable = await new Promise<boolean>((resolve) => {
+    const sock = net.createConnection({ host: ip, port }, () => {
+      sock.destroy();
+      resolve(true);
+    });
+    sock.setTimeout(3500);
+    sock.on('timeout', () => { sock.destroy(); resolve(false); });
+    sock.on('error', () => { sock.destroy(); resolve(false); });
+  });
+
+  if (!reachable) {
+    return { ok: false, error: `Cannot reach printer at ${ip}:${port} on local network` };
+  }
+
+  // 2. Attempt Windows Standard TCP/IP Port & Queue registration silently (best-effort; direct TCP socket still works if driver prompt/permissions unavailable)
+  const safePortName = `PBK_IP_${ip.replace(/[^a-zA-Z0-9_.-]/g, '_')}_${port}`;
+  const psScript = `
+    $ErrorActionPreference = 'SilentlyContinue';
+    if (-not (Get-PrinterPort -Name '${safePortName}')) {
+      Add-PrinterPort -Name '${safePortName}' -PrinterHostAddress '${ip}' -PortNumber ${port}
+    }
+    $drv = (Get-PrinterDriver | Where-Object { $_.Name -like '*IPP*' -or $_.Name -like '*Generic / Text Only*' -or $_.Name -like '*HP*' -or $_.Name -like '*Epson*' -or $_.Name -like '*Canon*' } | Select-Object -First 1).Name;
+    if ($drv -and -not (Get-Printer -Name '${name.replace(/'/g, "''")}')) {
+      Add-Printer -Name '${name.replace(/'/g, "''")}' -DriverName $drv -PortName '${safePortName}'
+    }
+  `.trim();
+  await new Promise<void>((resolve) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 8000 }, () => resolve());
+  });
+
+  // 3. Persist IP printer mapping + role profile into store & agent-config.json
+  const ipEntry = { [name]: { ip, port, protocol } };
+  if (role === 'bw' || role === 'colour' || role === 'photo') {
+    const storeKey = role === 'bw' ? 'bwPrinter' : (role === 'colour' ? 'colourPrinter' : 'photoPrinter');
+    store.set({ [storeKey]: name } as any);
+  }
+  try {
+    const appDataDir = process.env.APPDATA ? path.join(process.env.APPDATA, 'PrintBK') : path.join(os.homedir(), 'AppData', 'Roaming', 'PrintBK');
+    if (!fs.existsSync(appDataDir)) fs.mkdirSync(appDataDir, { recursive: true });
+    const agentConfigPath = path.join(appDataDir, 'agent-config.json');
+    let existingCfg: any = {};
+    if (fs.existsSync(agentConfigPath)) {
+      try { existingCfg = JSON.parse(fs.readFileSync(agentConfigPath, 'utf8')); } catch (_) {}
+    }
+    fs.writeFileSync(agentConfigPath, JSON.stringify({
+      ...existingCfg,
+      ipPrinters: { ...(existingCfg.ipPrinters || {}), ...ipEntry },
+      printerProfiles: {
+        ...(existingCfg.printerProfiles || {}),
+        ...(role === 'bw' || role === 'colour' || role === 'photo' ? { [role]: name } : {})
+      }
+    }, null, 2), 'utf8');
+  } catch (_) {}
+
+  const partial = (role === 'bw' || role === 'colour' || role === 'photo') ? { [role]: name } : {};
+  supervisor?.updatePrinters(partial, ipEntry);
+  lastDiscoveredPrinters = await discoverPrinters(false, undefined, true).catch(() => lastDiscoveredPrinters);
+
+  return { ok: true, name, ip, port, protocol };
 });
 
 ipcMain.handle('counter:wake-agent', async () => {

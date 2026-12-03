@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld('printbkCounter', {
   getDiscoveredPrinters: (): Promise<any[]> => ipcRenderer.invoke('counter:get-printers'),
   updatePrinters: (printers: { bw?: string; colour?: string; photo?: string }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:update-printers', printers),
+  addIpPrinter: (payload: { name: string; role?: 'bw' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }): Promise<{ ok: boolean; error?: string; name?: string; ip?: string; port?: number }> =>
+    ipcRenderer.invoke('counter:add-ip-printer', payload),
   wakeAgent: (): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:wake-agent'),
   openWindowsPrinterSettings: (): Promise<void> => ipcRenderer.invoke('counter:open-printer-settings'),

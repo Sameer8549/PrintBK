@@ -347,7 +347,8 @@ export async function processDocumentLayout(
  */
 export async function expandAndMergePdfParts(
   parts: PrintPart[],
-  maxExpandedPages = 300
+  maxExpandedPages = 300,
+  options?: { insertSeparatorBetweenParts?: boolean }
 ): Promise<PrintPart[]> {
   if (!parts || parts.length === 0) return [];
 
@@ -421,10 +422,19 @@ export async function expandAndMergePdfParts(
     const mergedPagesList: number[] = [];
     const notes: string[] = [];
 
-    for (const part of bucket) {
+    for (let idx = 0; idx < bucket.length; idx++) {
+      const part = bucket[idx];
       const doc = await PDFDocument.load(part.pdfBytes);
       const copied = await mergedDoc.copyPages(doc, doc.getPageIndices());
       copied.forEach(p => mergedDoc.addPage(p));
+
+      // For separate-setting reports merged on counter, insert a clean blank separator page between distinct report parts
+      if (options?.insertSeparatorBetweenParts && idx < bucket.length - 1 && mergedDoc.getPageCount() > 0) {
+        const lastP = mergedDoc.getPage(mergedDoc.getPageCount() - 1);
+        const { width, height } = lastP.getSize();
+        mergedDoc.addPage([width, height]);
+      }
+
       if (duplex !== 'simplex' && mergedDoc.getPageCount() % 2 !== 0) {
         const lastP = mergedDoc.getPage(mergedDoc.getPageCount() - 1);
         const { width, height } = lastP.getSize();

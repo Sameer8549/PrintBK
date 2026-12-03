@@ -22,10 +22,10 @@
 }
 
 * { box-sizing: border-box; }
-html { width: 100%; max-width: 100%; background: var(--paper); overscroll-behavior: none; overflow-x: hidden; scrollbar-width: none; }
-body, #root { width: 100%; max-width: 100%; min-width: 0; min-height: 100%; overflow-x: hidden; }
+html { width: 100%; max-width: 100%; background: var(--paper); overscroll-behavior: none; overflow-x: clip; scrollbar-width: none; }
+body, #root { width: 100%; max-width: 100%; min-width: 0; min-height: 100%; overflow-x: clip; }
 html::-webkit-scrollbar, body::-webkit-scrollbar, #root::-webkit-scrollbar { display: none; }
-body { margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--paper); -webkit-tap-highlight-color: transparent; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--paper); -webkit-tap-highlight-color: transparent; -webkit-overflow-scrolling: touch; }
 button, input { font: inherit; color: inherit; touch-action: manipulation; }
 button { border: 0; cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .45; box-shadow: none !important; transform: none !important; }
@@ -34,14 +34,14 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--info); outl
   position: relative;
   min-height: 100vh;
   min-height: 100dvh;
-  overflow-x: hidden;
+  overflow-x: clip;
   background-color: var(--paper);
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 160 160' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.035'/%3E%3C/svg%3E");
   transition: background-color .2s ease;
 }
 .screen-transition { width: 100%; min-width: 0; overflow-x: clip; }
 .page { position: relative; z-index: 2; width: min(100%, 768px); max-width: 100%; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: env(safe-area-inset-top) 16px calc(32px + env(safe-area-inset-bottom)); overflow-x: clip; }
-.has-dock { padding-bottom: 132px; }
+.has-dock { padding-bottom: calc(190px + env(safe-area-inset-bottom, 0px)); }
 html.keyboard-open .bottom-dock,
 html.keyboard-open .basket-checkout-dock {
   position: static !important;
@@ -643,8 +643,8 @@ h2 { font-size: 24px; line-height: 1.08; }
   h1 { font-size: clamp(29px, 8vw, 34px); line-height: 1.04; }
   h2 { font-size: 22px; line-height: 1.12; }
   .page { width: 100%; padding-top: 0; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
-  .has-dock { padding-bottom: calc(120px + env(safe-area-inset-bottom)); }
-  .topbar { position: sticky; z-index: 18; top: 0; width: 100%; height: calc(100px + var(--mobile-safe-top)); margin: 0; padding: var(--mobile-safe-top) 0 0; grid-template-columns: 72px minmax(0, 1fr) 72px; grid-template-rows: 56px 44px; background: var(--paper); border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .has-dock { padding-bottom: calc(195px + env(safe-area-inset-bottom)); }
+  .topbar { position: sticky; z-index: 18; top: 0; width: 100%; min-height: calc(92px + var(--mobile-safe-top)); height: auto; margin: 0 0 8px; padding: var(--mobile-safe-top) 0 8px; grid-template-columns: 72px minmax(0, 1fr) 72px; grid-template-rows: 52px auto; background: var(--paper); border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .topbar .icon-button { width: 48px; height: 48px; }
   .topbar > :first-child { grid-column: 1; grid-row: 1; align-self: center; }
   .topbar__title { grid-column: 1 / -1; grid-row: 2; align-self: center; padding-left: 4px; text-align: left; font-size: 20px; }

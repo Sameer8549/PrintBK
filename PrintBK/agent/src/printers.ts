@@ -17,18 +17,88 @@ export interface DiscoveredPrinter {
 
 let cachedPrinters: DiscoveredPrinter[] = [];
 let lastDiscoverTime = 0;
+let lastDiscoverProfileSig = '';
+
+function inferRole(name: string, fallbackProfiles?: Record<string, string>): 'bw' | 'colour' | 'photo' | 'both' {
+  const lower = name.toLowerCase();
+  if (fallbackProfiles) {
+    if (fallbackProfiles.bw && fallbackProfiles.bw.trim().toLowerCase() === lower) return 'bw';
+    if (fallbackProfiles.colour && fallbackProfiles.colour.trim().toLowerCase() === lower) return 'colour';
+    if (fallbackProfiles.photo && fallbackProfiles.photo.trim().toLowerCase() === lower) return 'photo';
+  }
+  if (lower.includes('photo') || lower.includes('l805') || lower.includes('g570') || lower.includes('pixma')) {
+    return 'photo';
+  }
+  if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('l32') || lower.includes('ecotank')) {
+    return 'colour';
+  }
+  if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-') || lower.includes('mfc-') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser') || lower.includes('pantum') || lower.includes('ricoh') || lower.includes('samsung') || lower.includes('m20') || lower.includes('m10') || lower.includes('2321') || lower.includes('2900')) {
+    return 'bw';
+  }
+  return 'both';
+}
 
 export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record<string, string>, forceRefresh = false): Promise<DiscoveredPrinter[]> {
   const isWindows = os.platform() === 'win32';
   const now = Date.now();
+  const profileSig = JSON.stringify({
+    bw: fallbackProfiles?.bw || '',
+    colour: fallbackProfiles?.colour || '',
+    photo: fallbackProfiles?.photo || ''
+  });
 
-  if (!forceRefresh && cachedPrinters.length > 0 && (now - lastDiscoverTime < 30000)) {
+  if (!forceRefresh && cachedPrinters.length > 0 && lastDiscoverProfileSig === profileSig && (now - lastDiscoverTime < 30000)) {
     return cachedPrinters;
   }
 
   if (!dryRun && isWindows) {
+    // 1. Live Windows Spooler query (authoritative active printer queues, accurate WorkOffline & PrinterStatus — avoids stale registry keys)
     try {
-      // 1. Ultra-fast direct Windows Registry query (10-30ms)
+      const { stdout } = await execFileAsync('powershell.exe', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-InputFormat',
+        'None',
+        '-Command',
+        'Get-CimInstance -ClassName Win32_Printer | Select-Object Name, Default, PrinterStatus, WorkOffline, PortName | ConvertTo-Json -Compress'
+      ], { timeout: 10000 });
+      if (stdout && stdout.trim()) {
+        const parsed = JSON.parse(stdout.trim());
+        const list = Array.isArray(parsed) ? parsed : [parsed];
+
+        const printers: DiscoveredPrinter[] = list
+          .map((item: any) => {
+            const name = String(item.Name || '').trim();
+            if (!name) return null;
+            const isOffline = item.WorkOffline === true;
+            const statusVal = Number(item.PrinterStatus || 3);
+            const statusText = isOffline ? 'offline' : (statusVal === 3 || statusVal === 4 ? 'ready' : 'busy');
+            const lower = name.toLowerCase();
+            return {
+              name,
+              role: inferRole(name, fallbackProfiles),
+              online: !isOffline,
+              status: statusText,
+              paper_info: { A4: true, Legal: true, A3: lower.includes('a3') },
+              tray_info: { 'Tray 1': true },
+              isDefault: item.Default === true
+            } as DiscoveredPrinter;
+          })
+          .filter((p): p is DiscoveredPrinter => Boolean(p));
+
+        if (printers.length > 0) {
+          cachedPrinters = printers;
+          lastDiscoverProfileSig = profileSig;
+          lastDiscoverTime = Date.now();
+          return printers;
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Printers] Win32_Printer query failed (${err.message}), trying registry fallback`);
+    }
+
+    // 2. Registry fallback only if Win32_Printer failed
+    try {
       const { stdout } = await execAsync('reg query "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Devices"', { timeout: 4000 });
       let defaultPrinter = '';
       try {
@@ -45,27 +115,10 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
         const parts = line.split('REG_SZ');
         const name = parts[0].trim();
         if (!name) continue;
-
         const lower = name.toLowerCase();
-        let role: 'bw' | 'colour' | 'photo' | 'both' = 'both';
-        if (fallbackProfiles) {
-          if (fallbackProfiles.bw && fallbackProfiles.bw.toLowerCase() === lower) role = 'bw';
-          else if (fallbackProfiles.colour && fallbackProfiles.colour.toLowerCase() === lower) role = 'colour';
-          else if (fallbackProfiles.photo && fallbackProfiles.photo.toLowerCase() === lower) role = 'photo';
-        }
-        if (role === 'both') {
-          if (lower.includes('photo') || lower.includes('l805') || lower.includes('g570') || lower.includes('pixma')) {
-            role = 'photo';
-          } else if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('ecotank')) {
-            role = 'colour';
-          } else if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-') || lower.includes('mfc-') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser') || lower.includes('pantum') || lower.includes('ricoh') || lower.includes('samsung') || lower.includes('m20') || lower.includes('m10') || lower.includes('2321') || lower.includes('2900') || lower.includes('1000') || lower.includes('1100') || lower.includes('2300') || lower.includes('2320')) {
-            role = 'bw';
-          }
-        }
-
         printers.push({
           name,
-          role,
+          role: inferRole(name, fallbackProfiles),
           online: true,
           status: 'ready',
           paper_info: { A4: true, Legal: true, A3: lower.includes('a3') },
@@ -76,67 +129,11 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
 
       if (printers.length > 0) {
         cachedPrinters = printers;
+        lastDiscoverProfileSig = profileSig;
         lastDiscoverTime = Date.now();
         return printers;
       }
     } catch (_) {}
-
-    try {
-      const { stdout } = await execFileAsync('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-InputFormat',
-        'None',
-        '-Command',
-        'Get-CimInstance -ClassName Win32_Printer | Select-Object Name, Default, PrinterStatus, WorkOffline, PortName | ConvertTo-Json -Compress'
-      ], { timeout: 15000 });
-      if (stdout && stdout.trim()) {
-        const parsed = JSON.parse(stdout.trim());
-        const list = Array.isArray(parsed) ? parsed : [parsed];
-
-        const printers: DiscoveredPrinter[] = list.map((item: any) => {
-          const name = String(item.Name || '').trim();
-          const isOffline = item.WorkOffline === true;
-          const statusVal = Number(item.PrinterStatus || 3);
-          let statusText = isOffline ? 'offline' : (statusVal === 3 || statusVal === 4 ? 'ready' : 'busy');
-          
-          const lower = name.toLowerCase();
-          let role: 'bw' | 'colour' | 'photo' | 'both' = 'both';
-          if (fallbackProfiles) {
-            if (fallbackProfiles.bw && fallbackProfiles.bw.toLowerCase() === lower) role = 'bw';
-            else if (fallbackProfiles.colour && fallbackProfiles.colour.toLowerCase() === lower) role = 'colour';
-            else if (fallbackProfiles.photo && fallbackProfiles.photo.toLowerCase() === lower) role = 'photo';
-          }
-          if (role === 'both') {
-            if (lower.includes('photo') || lower.includes('l805') || lower.includes('g570') || lower.includes('pixma')) {
-              role = 'photo';
-            } else if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('ecotank')) {
-              role = 'colour';
-            } else if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-') || lower.includes('mfc-') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser')) {
-              role = 'bw';
-            }
-          }
-
-          return {
-            name,
-            role,
-            online: !isOffline,
-            status: statusText,
-            paper_info: { A4: true, Legal: true, A3: lower.includes('a3') },
-            tray_info: { 'Tray 1': true },
-            isDefault: item.Default === true
-          };
-        });
-
-        if (printers.length > 0) {
-          cachedPrinters = printers;
-          lastDiscoverTime = Date.now();
-          return printers;
-        }
-      }
-    } catch (err: any) {
-      console.warn(`[Printers] Windows spooler query failed (${err.message}), using profile fallback`);
-    }
   }
 
   // Fallback / Dry Run Simulated Profiles

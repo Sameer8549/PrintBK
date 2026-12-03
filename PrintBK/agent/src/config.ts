@@ -18,6 +18,7 @@ export interface AgentConfig {
   sumatraPath?: string;
   libreOfficePath?: string;
   printerProfiles: Record<string, string>;
+  ipPrinters?: Record<string, { ip: string; port: number; protocol: 'raw' | 'lpr' }>;
 }
 
 // Preferred config location: %APPDATA%\PrintBK\agent-config.json

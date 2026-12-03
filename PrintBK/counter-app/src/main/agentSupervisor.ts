@@ -78,20 +78,30 @@ export class AgentSupervisor extends EventEmitter {
     }
   }
 
-  public updatePrinters(printers: { bw?: string; colour?: string; photo?: string }): void {
-    if (printers.bw !== undefined) this.options.bwPrinter = printers.bw;
-    if (printers.colour !== undefined) this.options.colourPrinter = printers.colour;
-    if (printers.photo !== undefined) this.options.photoPrinter = printers.photo;
+  public updatePrinters(
+    printers: { bw?: string; colour?: string; photo?: string },
+    ipPrinters?: Record<string, { ip: string; port: number; protocol: 'raw' | 'lpr' }>
+  ): void {
+    const partialProfiles: Record<string, string> = {};
+    if (printers.bw !== undefined) {
+      this.options.bwPrinter = printers.bw;
+      partialProfiles.bw = printers.bw;
+    }
+    if (printers.colour !== undefined) {
+      this.options.colourPrinter = printers.colour;
+      partialProfiles.colour = printers.colour;
+    }
+    if (printers.photo !== undefined) {
+      this.options.photoPrinter = printers.photo;
+      partialProfiles.photo = printers.photo;
+    }
 
     if (this.child && this.child.connected) {
       try {
         this.child.send({
           type: 'update_printers',
-          printerProfiles: {
-            bw: this.options.bwPrinter || '',
-            colour: this.options.colourPrinter || '',
-            photo: this.options.photoPrinter || '',
-          }
+          printerProfiles: partialProfiles,
+          ...(ipPrinters ? { ipPrinters } : {})
         });
       } catch (_) {}
     } else if (this.child) {

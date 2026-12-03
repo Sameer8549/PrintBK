@@ -203,7 +203,7 @@ async function run() {
   assert.ok(appSrc.includes('keyboard-open') && appSrc.includes('visualViewport'), 'Student App handles software keyboard without hiding UI');
 
   const uploadSrc = fs.readFileSync(path.resolve('student/src/features/entry/Uploading.tsx'), 'utf8');
-  assert.ok(uploadSrc.includes('TOTAL_DURATION_MS = 750') && uploadSrc.includes('isReport'), 'Fast verification skips merging isReport files');
+  assert.ok(uploadSrc.includes('maxProgressRef') && uploadSrc.includes('MIN_TRANSITION_MS') && uploadSrc.includes('isReport'), 'Monotonic real-progress verification skips merging isReport files');
 
   const photoToolSrc = fs.readFileSync(path.resolve('student/src/features/photos/PhotoTool.tsx'), 'utf8');
   assert.ok(photoToolSrc.includes('initialLayout = "1"'), 'PhotoTool defaults to 1 slot');
@@ -216,8 +216,9 @@ async function run() {
 
   const staffAppSrc = fs.readFileSync(path.resolve('staff/src/App.tsx'), 'utf8');
   assert.ok(!staffAppSrc.includes('"binding"') && !staffAppSrc.includes('"lamination"') && !staffAppSrc.includes('"scanning"'), 'Staff removes binding/lamination/scanning tables & toggles');
+  assert.ok(!staffAppSrc.includes('className="next-up-bar"') && !staffAppSrc.includes('function FeedbackToast'), 'Staff removes next-up bar and toast notifications completely');
   assert.ok(staffAppSrc.includes('id: "report"') && staffAppSrc.includes('downloadFullReportsForJob'), 'Staff adds Reports table and full Download Reports button');
-  assert.ok(staffAppSrc.includes('downloadStaffReceiptPdf(job)') && staffAppSrc.includes('REFRESH'), 'Staff includes Download Receipt, Refresh button, and Reject at end');
+  assert.ok(staffAppSrc.includes('downloadStaffReceiptPdf(job)') && staffAppSrc.includes('REFRESH') && staffAppSrc.includes('✕ Reject'), 'Staff includes Download Receipt, Refresh button, and corner Reject');
 
   const apiIndexSrc = fs.readFileSync(path.resolve('functions/api/index.js'), 'utf8');
   assert.ok(apiIndexSrc.includes("req.headers['x-device-id']") && apiIndexSrc.includes('ipCreations.length >= 30'), 'Backend rush concurrency scoped by deviceId without 429 shared NAT blocks');

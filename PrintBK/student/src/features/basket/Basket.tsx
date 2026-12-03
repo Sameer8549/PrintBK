@@ -2426,11 +2426,26 @@ function Basket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
     <main className="page has-dock" style={{ display: 'flex', flexDirection: 'column', background: '#f7f4ee', minHeight: '100dvh' }}>
       <Topbar title={`Basket · ${files.length} item${files.length !== 1 ? 's' : ''}`} back onBack={() => go('entry')} />
 
-      <div style={{ flex: 1, padding: '12px 0 24px' }}>
+      <div style={{ flex: 1, padding: '12px 0 44px' }}>
         {/* Files */}
         {files.length > 0 && (
           <div>
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.5, color: '#718096', margin: '4px 2px 8px' }}>FILES</div>
+            {files.filter(f => Boolean((f as any).isReport)).length >= 2 && (
+              <div style={{
+                marginBottom: 10,
+                padding: '9px 12px',
+                borderRadius: 10,
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                color: '#1e40af',
+                fontSize: 11.5,
+                fontWeight: 700,
+                lineHeight: 1.4
+              }}>
+                Separate per-file Report settings · Blank separator page automatically inserted between reports in the same order (B&amp;W &amp; Colour grouped separately on Counter).
+              </div>
+            )}
             {files.map((f, idx) => {
               const isThisCardOpen = files.length === 1 ? (expandedFileId !== null) : (expandedFileId === f.id);
               return (

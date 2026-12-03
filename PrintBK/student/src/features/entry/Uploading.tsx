@@ -7,28 +7,38 @@ import { mergeStudentDocuments } from '../../lib/mergeDocuments';
 import { api } from '../../services/api';
 import type { PrintFile } from '../../store/basket';
 
-const TOTAL_DURATION_MS = 750;
-const TICK_INTERVAL_MS = 50;
+const MIN_TRANSITION_MS = 350;
 
 function Uploading({ go }: { go: (screen: Screen) => void }) {
   const basket = useBasket();
   const files = basket.files || [];
-  const [elapsed, setElapsed] = useState(0);
+  const [mergeDoneFraction, setMergeDoneFraction] = useState(0);
+  const [inspectReady, setInspectReady] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [mergePhase, setMergePhase] = useState<'idle' | 'merging' | 'done' | 'error'>('idle');
   const [mergeError, setMergeError] = useState<string | null>(null);
   const navigatedRef = useRef(false);
   const mergeStartedRef = useRef(false);
+  const maxProgressRef = useRef(0);
+  const startedAtRef = useRef<number>(Date.now());
 
   // ONLY merge regular documents; keep Photo Sheets and Report Uploads separate per-file
   const docFiles = files.filter(f => !(f as any).isPhotoSheet && !(f as any).isReport);
   const needsMerge = docFiles.length >= 2;
+  const isWaitingForMerge = needsMerge || mergePhase === 'merging';
+
+  // Smooth initial inspection ramp without restarting when merged file replaces multiple files
+  useEffect(() => {
+    const t1 = setTimeout(() => setInspectReady(true), MIN_TRANSITION_MS);
+    return () => clearTimeout(t1);
+  }, []);
 
   // Merge multiple uploaded regular documents into ONE merged PDF with blank separator pages during verification
   useEffect(() => {
     if (!needsMerge || mergeStartedRef.current) return;
     mergeStartedRef.current = true;
     setMergePhase('merging');
+    setMergeDoneFraction(0.2);
 
     (async () => {
       try {
@@ -36,26 +46,31 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
           f => !(f as any).isPhotoSheet && !(f as any).isReport
         );
         if (latestDocs.length < 2) {
+          setMergeDoneFraction(1);
           setMergePhase('done');
           return;
         }
         const items: { printFile: PrintFile; rawFile: File }[] = [];
-        for (const pf of latestDocs) {
+        for (let idx = 0; idx < latestDocs.length; idx++) {
+          const pf = latestDocs[idx];
           const raw = rawFileMap.get(pf.id) || (await ensureFileInMemory(pf, rawFileMap));
           if (raw) {
             items.push({ printFile: pf, rawFile: raw });
           }
+          setMergeDoneFraction(0.2 + 0.35 * ((idx + 1) / latestDocs.length));
         }
         if (items.length < 2) {
           throw new Error('Could not load all files for merging.');
         }
 
         const preserveBase = items.find(i => (i.printFile as any).isMergedDocument)?.printFile || items[0].printFile;
+        setMergeDoneFraction(0.7);
         const result = await mergeStudentDocuments(items, preserveBase);
         const { mergedPrintFile, mergedRawFile } = result;
+        setMergeDoneFraction(1);
 
         (mergedPrintFile as any).uploadStatus = 'uploading';
-        (mergedPrintFile as any).uploadProgress = 20;
+        (mergedPrintFile as any).uploadProgress = 15;
         useBasket.getState().replaceDocumentFiles(mergedPrintFile);
         setMergePhase('done');
 
@@ -63,7 +78,7 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
           mergedRawFile,
           (percent) => {
             useBasket.getState().updateFile(mergedPrintFile.id, {
-              uploadProgress: Math.max(20, percent),
+              uploadProgress: Math.max(15, percent),
             } as any);
           },
           3
@@ -87,8 +102,42 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
   const totalPages = files.reduce((acc, f) => acc + (f.pages || 1), 0);
   const totalFiles = files.length;
   const uploadedCount = files.filter(f => Boolean(f.cloudId)).length;
-  const allUploaded = totalFiles > 0 && !needsMerge && files.every(f => Boolean(f.cloudId));
+  const allUploaded =
+    totalFiles > 0 &&
+    !needsMerge &&
+    mergePhase !== 'merging' &&
+    files.every(f => Boolean(f.cloudId));
   const hasErrors = files.some(f => (f as any).uploadStatus === 'error') || mergePhase === 'error';
+
+  // Compute monotonic real verification + upload percentage:
+  // NEVER jumps to 100% early and NEVER resets back down to 0%. Only hits 100% when all verification & uploads finish.
+  let rawPercent = 8;
+  const avgFileUpload = totalFiles > 0
+    ? files.reduce((sum, f) => {
+        if (f.cloudId) return sum + 100;
+        return sum + Math.max(0, Math.min(98, Number((f as any).uploadProgress || 0)));
+      }, 0) / totalFiles
+    : 0;
+
+  if (allUploaded && inspectReady && !hasErrors) {
+    rawPercent = 100;
+  } else if (isWaitingForMerge || mergeStartedRef.current) {
+    // 2-stage flow: 10-48% for reading/merging documents, 48-98% for real cloud upload
+    if (mergePhase === 'merging' || needsMerge) {
+      rawPercent = Math.round(12 + mergeDoneFraction * 36);
+    } else {
+      rawPercent = Math.round(48 + (avgFileUpload / 100) * 50);
+    }
+  } else {
+    // Single/Report flow: 10-25% for local inspection, 25-98% for real cloud upload
+    const inspectBonus = inspectReady ? 22 : 12;
+    rawPercent = Math.round(inspectBonus + (avgFileUpload / 100) * (98 - inspectBonus));
+  }
+  const clampedRaw = allUploaded && inspectReady && !hasErrors ? 100 : Math.min(99, Math.max(8, rawPercent));
+  if (clampedRaw > maxProgressRef.current) {
+    maxProgressRef.current = clampedRaw;
+  }
+  const progressPercent = maxProgressRef.current;
 
   // Immediate redirect if no files are queued
   useEffect(() => {
@@ -103,41 +152,20 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
     }
   }, [totalFiles, go]);
 
-  // 5-second progress ticker that waits until 100% of files have confirmed cloud IDs
+  // Auto-proceed cleanly ONLY once verification + merge + all cloud uploads are 100% complete
   useEffect(() => {
-    if (totalFiles === 0) return;
-
-    const startTime = Date.now();
-    const timer = setInterval(() => {
-      const currentElapsed = Date.now() - startTime;
-      const timerFinished = currentElapsed >= TOTAL_DURATION_MS;
-
-      if (timerFinished) {
-        setElapsed(TOTAL_DURATION_MS);
-        // Only navigate if regular doc merge (if needed) is complete AND all files have confirmed cloudId
-        const currentFiles = useBasket.getState().files || [];
-        const currentRegularDocs = currentFiles.filter(f => !(f as any).isPhotoSheet && !(f as any).isReport);
-        const isReady = currentFiles.length > 0 && currentRegularDocs.length <= 1 && currentFiles.every(f => Boolean(f.cloudId));
-        if (isReady && !navigatedRef.current) {
+    if (inspectReady && allUploaded && !hasErrors && !navigatedRef.current) {
+      const elapsedSinceStart = Date.now() - startedAtRef.current;
+      const settleDelay = elapsedSinceStart < MIN_TRANSITION_MS ? MIN_TRANSITION_MS - elapsedSinceStart : 180;
+      const doneTimer = setTimeout(() => {
+        if (!navigatedRef.current) {
           navigatedRef.current = true;
-          clearInterval(timer);
           go('basket');
         }
-      } else {
-        setElapsed(currentElapsed);
-      }
-    }, TICK_INTERVAL_MS);
-
-    return () => clearInterval(timer);
-  }, [totalFiles, go]);
-
-  // Auto-proceed when timer is already done and the last file finishes uploading
-  useEffect(() => {
-    if (elapsed >= TOTAL_DURATION_MS && allUploaded && !navigatedRef.current) {
-      navigatedRef.current = true;
-      go('basket');
+      }, settleDelay);
+      return () => clearTimeout(doneTimer);
     }
-  }, [elapsed, allUploaded, go]);
+  }, [inspectReady, allUploaded, hasErrors, go]);
 
   const handleProceedNow = () => {
     if (!allUploaded) {
@@ -186,14 +214,11 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
     }
   };
 
-  const progressPercent = Math.min(100, Math.round((elapsed / TOTAL_DURATION_MS) * 100));
-  const secondsLeft = Math.max(0, Math.ceil((TOTAL_DURATION_MS - elapsed) / 1000));
-
-  // Fast 4 Inspection milestones over 750ms
-  const step1Done = elapsed >= 180;
-  const step2Done = elapsed >= 360;
-  const step3Done = elapsed >= 550;
-  const step4Done = elapsed >= 700 && allUploaded;
+  // Milestones derived strictly from real completion state (never synthetic elapsed timers)
+  const step1Done = progressPercent >= 18;
+  const step2Done = progressPercent >= 42 && !needsMerge && mergePhase !== 'merging';
+  const step3Done = progressPercent >= 65 && allUploaded;
+  const step4Done = progressPercent === 100 && allUploaded;
 
   return (
     <main className="page upload-page" style={{ paddingBottom: 40, maxWidth: 640, margin: '0 auto' }}>
@@ -248,7 +273,7 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
                 padding: '2px 8px',
                 borderRadius: 6
               }}>
-                {progressPercent}% · {secondsLeft > 0 ? `${secondsLeft}s remaining` : 'Ready!'}
+                {progressPercent}% · {allUploaded && progressPercent === 100 ? 'Complete!' : hasErrors ? 'Action needed' : 'Verifying…'}
               </span>
             </div>
 
@@ -546,14 +571,14 @@ function Uploading({ go }: { go: (screen: Screen) => void }) {
             >
               <span>
                 {allUploaded
-                  ? `Open Print Settings ${secondsLeft > 0 ? `(${secondsLeft}s)` : 'Now'}`
+                  ? 'Open Print Settings'
                   : `Uploading documents (${uploadedCount}/${totalFiles}) · Low network safe…`}
               </span>
               <Icon name="chevron" size={16} />
             </button>
             <div style={{ textAlign: 'center', fontSize: 11, color: '#64748b', marginTop: 8 }}>
               {allUploaded
-                ? (secondsLeft > 0 ? `Automatically opening settings in ${secondsLeft}s…` : 'All documents verified in cloud · Proceed to settings.')
+                ? 'All documents verified in cloud · Opening settings…'
                 : '100% full file upload guaranteed before order placement to ensure instant counter printing.'}
             </div>
           </div>

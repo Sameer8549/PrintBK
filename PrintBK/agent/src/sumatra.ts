@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import net from 'net';
 import { exec } from 'child_process';
 import util from 'util';
 
@@ -101,14 +102,43 @@ export function findSumatraBinary(explicitPath?: string): string | null {
   return null;
 }
 
+export async function executeTcpIpRawPrint(
+  filePath: string,
+  ip: string,
+  port: number = 9100
+): Promise<{ success: boolean; stdout: string; stderr: string }> {
+  const payload = fs.readFileSync(filePath);
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.createConnection({ host: ip, port }, () => {
+      socket.end(payload);
+    });
+    socket.setTimeout(15000);
+    socket.on('timeout', () => {
+      socket.destroy();
+      reject(new Error(`TCP/IP print timed out connecting to ${ip}:${port}`));
+    });
+    socket.on('error', (err) => {
+      reject(new Error(`TCP/IP print failed (${ip}:${port}): ${err.message}`));
+    });
+    socket.on('close', (hadError) => {
+      if (!hadError) resolve();
+    });
+  });
+  return { success: true, stdout: `Sent ${payload.length} bytes over TCP ${ip}:${port}`, stderr: '' };
+}
+
 export async function executeSumatraPrint(
   filePath: string,
   printerName: string,
   settings: PrintSettings,
-  sumatraBinPath?: string
+  sumatraBinPath?: string,
+  ipTarget?: { ip: string; port: number; protocol?: 'raw' | 'lpr' } | null
 ): Promise<{ success: boolean; stdout: string; stderr: string }> {
   const bin = findSumatraBinary(sumatraBinPath);
   if (!bin) {
+    if (ipTarget?.ip) {
+      return executeTcpIpRawPrint(filePath, ipTarget.ip, ipTarget.port || 9100);
+    }
     throw new Error('SumatraPDF executable not found. Please install SumatraPDF or provide path in config.');
   }
 
@@ -131,7 +161,7 @@ export async function executeSumatraPrint(
         const safeCmd = `"${bin}" ${primaryTarget} -print-settings "${safeSettings}" -silent "${filePath}"`;
         const { stdout, stderr } = await execAsync(safeCmd, { timeout: 60000 });
         return { success: true, stdout, stderr };
-      } catch (safeErr: any) {
+      } catch (_) {
         // 2. Fallback: print with only copies if > 1, then pure minimal silent print
         if (settings.copies && settings.copies > 1) {
           try {
@@ -146,6 +176,10 @@ export async function executeSumatraPrint(
           return { success: true, stdout, stderr };
         } catch (_) {}
       }
+    }
+    // 3. If local Windows spooler queue isn't mapped and IP target exists, stream directly over LAN TCP port
+    if (ipTarget?.ip) {
+      return executeTcpIpRawPrint(filePath, ipTarget.ip, ipTarget.port || 9100);
     }
     throw new Error(`SumatraPDF print failed for "${printerName || 'default'}": ${err.message}`);
   }

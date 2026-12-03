@@ -12,7 +12,6 @@ import {
   markItemDone,
   quoteItem,
   rejectOrder,
-  undoAction,
   fetchTodayAnalytics,
   fetchHistoryOrders,
   fetchShopSettings,
@@ -463,6 +462,8 @@ function PrinterDropdownRow({
   const [ipAddress, setIpAddress] = useState("")
   const [ipPort, setIpPort] = useState("9100")
   const [ipProtocol, setIpProtocol] = useState<"raw" | "lpr">("raw")
+  const [ipBusy, setIpBusy] = useState(false)
+  const [ipStatus, setIpStatus] = useState<string | null>(null)
 
   const handleCustomSubmit = () => {
     if (customName.trim()) {
@@ -472,15 +473,39 @@ function PrinterDropdownRow({
     }
   }
 
-  const handleIpSubmit = () => {
-    if (ipAddress.trim()) {
-      const port = Number(ipPort) || (ipProtocol === "lpr" ? 515 : 9100)
-      const name = customName.trim() || `Network Printer (${ipAddress.trim()}:${port})`
+  const handleIpSubmit = async () => {
+    const cleanIp = ipAddress.trim()
+    if (!cleanIp) {
+      setIpStatus("Enter a valid IP address or hostname (e.g. 192.168.1.100)")
+      return
+    }
+    const port = Number(ipPort) || (ipProtocol === "lpr" ? 515 : 9100)
+    const name = customName.trim() || `Network Printer (${cleanIp}:${port})`
+    setIpBusy(true)
+    setIpStatus(null)
+    try {
+      if (typeof window !== "undefined" && (window as any).printbkCounter?.addIpPrinter) {
+        const res = await (window as any).printbkCounter.addIpPrinter({
+          name,
+          role,
+          ip: cleanIp,
+          port,
+          protocol: ipProtocol,
+        })
+        if (res && res.ok === false) {
+          throw new Error(res.error || "Could not connect to IP printer")
+        }
+      }
+      await addStaffPrinter(name, role, cleanIp, port, ipProtocol)
       onSelect?.(name)
-      addStaffPrinter(name, role, ipAddress.trim(), port, ipProtocol).catch(console.warn)
+      setIpStatus(`Connected ${name} (${cleanIp}:${port})`)
       setMode("idle")
       setCustomName("")
       setIpAddress("")
+    } catch (err: any) {
+      setIpStatus(`Error: ${err?.message || "Failed to connect IP printer"}`)
+    } finally {
+      setIpBusy(false)
     }
   }
 
@@ -492,14 +517,18 @@ function PrinterDropdownRow({
           onChange={(e) => {
             if (e.target.value === "__custom__") {
               setMode("custom")
+              setIpStatus(null)
             } else if (e.target.value === "__ip__") {
               setMode("ip")
-            } else {
+              setIpStatus(null)
+            } else if (e.target.value) {
               setMode("idle")
+              setIpStatus(null)
               onSelect?.(e.target.value)
             }
           }}
         >
+          <option value="">— Select printer —</option>
           {printers.map((p) => (
             <option key={p.id || p.name} value={p.name}>
               {p.name} ({p.online ? "Online" : "Ready / Spooler"})
@@ -513,6 +542,11 @@ function PrinterDropdownRow({
         </select>
         <Button onClick={onTest}>TEST PRINT</Button>
       </div>
+      {ipStatus && mode === "idle" && (
+        <div style={{ marginTop: 6, fontSize: 12, fontWeight: 700, color: ipStatus.startsWith("Error") ? "#dc2626" : "#15803d" }}>
+          {ipStatus}
+        </div>
+      )}
 
       {mode === "custom" && (
         <div className="custom-printer-input" style={{ display: "flex", gap: 8, marginTop: 10 }}>
@@ -572,9 +606,14 @@ function PrinterDropdownRow({
               if (e.key === "Escape") setMode("idle")
             }}
           />
+          {ipStatus && (
+            <div style={{ fontSize: 12, fontWeight: 700, color: ipStatus.startsWith("Error") ? "#dc2626" : "#15803d" }}>
+              {ipStatus}
+            </div>
+          )}
           <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <Button kind="ghost" onClick={() => setMode("idle")} style={{ minHeight: 36, padding: "0 12px" }}>CANCEL</Button>
-            <Button kind="primary" onClick={handleIpSubmit} style={{ minHeight: 36, padding: "0 16px" }}>CONNECT IP PRINTER</Button>
+            <Button kind="ghost" onClick={() => { setMode("idle"); setIpStatus(null); }} style={{ minHeight: 36, padding: "0 12px" }}>CANCEL</Button>
+            <Button kind="primary" disabled={ipBusy} onClick={handleIpSubmit} style={{ minHeight: 36, padding: "0 16px" }}>{ipBusy ? "CONNECTING…" : "CONNECT IP PRINTER"}</Button>
           </div>
         </div>
       )}
@@ -586,15 +625,12 @@ function KpiTile({ label, value, change, spark, lime = false }: { label: string;
   return <article className={`kpi-tile ${lime ? "lime" : ""}`}><span>{label}</span><strong>{value}</strong><Sparkline values={spark} /><b>{change} <small>vs yesterday</small></b></article>
 }
 
-function FeedbackToast({ message, action, onAction }: { message: string; action?: string; onAction?: () => void }) {
-  return <div className="toast"><span>{message}</span>{action && <Button kind="ghost" onClick={onAction}>{action}</Button>}<i /></div>
-}
-
 function Header({
   open,
   setOpen,
   closedSince,
   printers,
+  shop,
   online,
   refreshing = false,
   onRefresh,
@@ -606,6 +642,7 @@ function Header({
   setOpen: (open: boolean) => void
   closedSince?: number | null
   printers: LivePrinter[]
+  shop?: LiveShop
   online: boolean
   refreshing?: boolean
   onRefresh?: () => void
@@ -614,8 +651,16 @@ function Header({
   onOrders: () => void
 }) {
   const [sound, setSound] = useState(true)
-  const bwPrinter = printers.find((p) => p.role === "bw") || printers[0]
-  const colourPrinter = printers.find((p) => p.role === "colour") || printers[1] || bwPrinter
+  const mappedBwName = (shop as any)?.printer_mapping?.bw || (shop as any)?.shop_info?.printer_mapping?.bw || ""
+  const mappedColourName = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
+  const bwMatched = mappedBwName
+    ? printers.find((p) => p.name.toLowerCase() === mappedBwName.toLowerCase()) || { id: mappedBwName, name: mappedBwName, role: "bw", online: online }
+    : printers.find((p) => p.role === "bw") || printers[0]
+  const colourMatched = mappedColourName
+    ? printers.find((p) => p.name.toLowerCase() === mappedColourName.toLowerCase()) || { id: mappedColourName, name: mappedColourName, role: "colour", online: online }
+    : printers.find((p) => p.role === "colour") || printers.find((p) => p.name !== bwMatched?.name) || bwMatched
+  const bwPrinter = bwMatched
+  const colourPrinter = colourMatched
 
   const closedText = closedSince
     ? `CLOSED SINCE ${new Date(closedSince * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
@@ -1205,28 +1250,39 @@ function PrinterSettingsPanel({
   const allPrinters = Array.from(mergedPrintersMap.values())
 
   useEffect(() => {
-    if (configuredBw) setSelectedBw(configuredBw)
-    if (configuredColour) setSelectedColour(configuredColour)
-    if (configuredPhoto) setSelectedPhoto(configuredPhoto)
-  }, [configuredBw, configuredColour, configuredPhoto])
+    if (configuredBw !== undefined) setSelectedBw(configuredBw)
+  }, [configuredBw])
+  useEffect(() => {
+    if (configuredColour !== undefined) setSelectedColour(configuredColour)
+  }, [configuredColour])
+  useEffect(() => {
+    if (configuredPhoto !== undefined) setSelectedPhoto(configuredPhoto)
+  }, [configuredPhoto])
 
-  const bwPrinter = allPrinters.find((p) => p.name === selectedBw) || allPrinters.find((p) => p.role === "bw") || allPrinters[0]
-  const colourPrinter = allPrinters.find((p) => p.name === selectedColour) || allPrinters.find((p) => p.role === "colour") || allPrinters[1] || bwPrinter
-  const photoPrinter = allPrinters.find((p) => p.name === selectedPhoto) || allPrinters.find((p) => p.role === "photo") || colourPrinter
+  const bwPrinter = selectedBw ? (allPrinters.find((p) => p.name === selectedBw) || { id: selectedBw, name: selectedBw, role: "bw", online: true }) : allPrinters.find((p) => p.role === "bw")
+  const colourPrinter = selectedColour ? (allPrinters.find((p) => p.name === selectedColour) || { id: selectedColour, name: selectedColour, role: "colour", online: true }) : allPrinters.find((p) => p.role === "colour")
+  const photoPrinter = selectedPhoto ? (allPrinters.find((p) => p.name === selectedPhoto) || { id: selectedPhoto, name: selectedPhoto, role: "photo", online: true }) : allPrinters.find((p) => p.role === "photo")
 
   const handleAssignPrinter = async (role: "bw" | "colour" | "photo", name: string) => {
-    if (role === "bw") setSelectedBw(name)
-    if (role === "colour") setSelectedColour(name)
-    if (role === "photo") setSelectedPhoto(name)
-    const nextMapping = {
-      bw: role === "bw" ? name : (selectedBw || configuredBw || bwPrinter?.name || ""),
-      colour: role === "colour" ? name : (selectedColour || configuredColour || colourPrinter?.name || ""),
-      photo: role === "photo" ? name : (selectedPhoto || configuredPhoto || photoPrinter?.name || colourPrinter?.name || ""),
-    }
+    const cleanName = String(name || "").trim()
+    if (!cleanName) return
+    if (role === "bw") setSelectedBw(cleanName)
+    if (role === "colour") setSelectedColour(cleanName)
+    if (role === "photo") setSelectedPhoto(cleanName)
+
+    const partialUpdate: { bw?: string; colour?: string; photo?: string } = { [role]: cleanName }
+    const nextMapping: Record<string, string> = {}
+    if (role === "bw") nextMapping.bw = cleanName
+    else if (selectedBw || configuredBw) nextMapping.bw = selectedBw || configuredBw
+    if (role === "colour") nextMapping.colour = cleanName
+    else if (selectedColour || configuredColour) nextMapping.colour = selectedColour || configuredColour
+    if (role === "photo") nextMapping.photo = cleanName
+    else if (selectedPhoto || configuredPhoto) nextMapping.photo = selectedPhoto || configuredPhoto
+
     try {
       await updateShopSettings({ printer_mapping: nextMapping })
-      await addStaffPrinter(name, role)
-      await (window as any).printbkCounter?.updatePrinters?.(nextMapping)
+      await addStaffPrinter(cleanName, role)
+      await (window as any).printbkCounter?.updatePrinters?.(partialUpdate)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
       onRefreshLive()
@@ -1459,7 +1515,7 @@ function PrinterSettingsPanel({
               <section className="setting-card printer-choice">
                 <div className="setting-card-title"><div><span>Black &amp; White printer</span><strong><i className="status-dot" /> {bwPrinter ? (bwPrinter.online ? "Online" : "Ready / Spooler") : selectedBw ? "Configured" : "None"}</strong></div><Icon name="printer" size={28} /></div>
                 <PrinterDropdownRow
-                  value={selectedBw || bwPrinter?.name || "No B&W printer"}
+                  value={selectedBw || bwPrinter?.name || ""}
                   printers={allPrinters}
                   role="bw"
                   onSelect={(name) => handleAssignPrinter("bw", name)}
@@ -1473,7 +1529,7 @@ function PrinterSettingsPanel({
               <section className="setting-card printer-choice">
                 <div className="setting-card-title"><div><span>Colour printer</span><strong><i className="status-dot" /> {colourPrinter ? (colourPrinter.online ? "Online" : "Ready / Spooler") : selectedColour ? "Configured" : "None"}</strong></div><Icon name="colour" size={28} /></div>
                 <PrinterDropdownRow
-                  value={selectedColour || colourPrinter?.name || "No colour printer"}
+                  value={selectedColour || colourPrinter?.name || ""}
                   printers={allPrinters}
                   role="colour"
                   onSelect={(name) => handleAssignPrinter("colour", name)}
@@ -1487,7 +1543,7 @@ function PrinterSettingsPanel({
               <section className="setting-card printer-choice">
                 <div className="setting-card-title"><div><span>Photo printer</span><strong><i className="status-dot" /> {photoPrinter ? (photoPrinter.online ? "Online" : "Ready / Spooler") : selectedPhoto ? "Configured" : "None"}</strong></div><Icon name="photo" size={28} /></div>
                 <PrinterDropdownRow
-                  value={selectedPhoto || photoPrinter?.name || "No photo printer"}
+                  value={selectedPhoto || photoPrinter?.name || ""}
                   printers={allPrinters}
                   role="photo"
                   onSelect={(name) => handleAssignPrinter("photo", name)}
@@ -2042,7 +2098,6 @@ function PrinterSettingsPanel({
             <button type="button" onClick={handleUndo} style={{ background: "#3b82f6", color: "#fff", border: "none", padding: "4px 12px", borderRadius: "6px", cursor: "pointer", fontWeight: 600 }}>UNDO</button>
           </div>
         )}
-        {saved && <div className="settings-saved"><Icon name="check" /><span>Settings saved</span></div>}
       </aside>
     </>
   )
@@ -3115,6 +3170,8 @@ function ServiceTable({
   onAction: (job: Job, action: "cash" | "primary") => void
   onReject?: (job: Job, reason: string) => void
 }) {
+  const [rejectingKey, setRejectingKey] = useState<string | null>(null)
+  const [rowRejectReason, setRowRejectReason] = useState<string>("UPI not received")
   return (
     <section className={`service-table service-table--${config.id}`}>
       <TableTitleBar config={config} count={jobs.length} />
@@ -3124,24 +3181,26 @@ function ServiceTable({
           const isLoading = Boolean(loadingActions?.[job.key] || loadingActions?.[String(job.order)] || loadingActions?.[String(job.orderId)])
           const hasCombine = Boolean(job.payload?.combineNote || job.payload?.colorPlan?.mode === "custom" || (typeof job.payload?.printInstructions === "string" && job.payload.printInstructions.includes("COMBINE")))
           const stapleMetrics = computeStapleSheetMetrics(job)
+          const isComplete = job.state.startsWith("PRINTED") || job.state.startsWith("DONE")
 
           return (
-            <div key={job.key} className={`job-wrap ${selected === job.key ? "is-selected" : ""} ${index === jobs.length - 1 ? "is-new" : ""} ${job.state.startsWith("PRINTED") || job.state.startsWith("DONE") ? "is-complete" : ""}`}>
+            <div key={job.key} className={`job-wrap ${selected === job.key ? "is-selected" : ""} ${index === jobs.length - 1 ? "is-new" : ""} ${isComplete ? "is-complete" : ""}`}>
               <div className="job-row" role="button" tabIndex={0} onClick={() => onSelect(job.key)}>
                 <div className="position"><i /><b>{index + 1}</b></div>
                 <div className="row-order"><strong>#{job.order}</strong>{job.linked && <span>SAME ORDER</span>}</div>
                 <PaymentBlock payment={job.payment} amount={job.amount} order={job.order} />
                 <div className="row-controls">
-                  {job.payment === "cash_due" && config.action !== "quote" && !job.state.startsWith("PRINTED") && !job.state.startsWith("DONE") && (
+                  {job.payment === "cash_due" && config.action !== "quote" && !isComplete && (
                     <ActionButton action="cash" primary={job.key === nextKey} loading={isLoading} onClick={(event) => { event.stopPropagation(); onAction(job, "cash") }} />
                   )}
-                  {(job.payment !== "cash_due" || config.action === "quote") && !job.state.startsWith("Sending") && !job.state.startsWith("Printing") && !job.state.startsWith("PRINTED") && !job.state.startsWith("DONE") && (
+                  {(job.payment !== "cash_due" || config.action === "quote") && !job.state.startsWith("Sending") && !job.state.startsWith("Printing") && !isComplete && (
                     <ActionButton action={config.action === "print" ? (job.state.includes("Error") ? "retry" : "print") : config.action === "quote" ? (job.state === "Quote sent" ? "done" : "quote") : "done"} primary={job.key === nextKey} disabled={job.disabled} loading={isLoading} onClick={(event) => { event.stopPropagation(); onAction(job, "primary") }} />
                   )}
                   {(job.state.startsWith("Sending") || job.state.startsWith("Printing")) && <div className="printing-progress"><span>{job.state}</span><i><b /></i></div>}
-                  {(job.state.startsWith("PRINTED") || job.state.startsWith("DONE")) && <div className="printed-flash">{job.state}</div>}
+                  {isComplete && <div className="printed-flash">{job.state}</div>}
                   <button
                     type="button"
+                    className="button button--plain"
                     title={`Download receipt · Staple ${stapleMetrics.physicalSheets} sheet(s)`}
                     onClick={(event) => {
                       event.stopPropagation()
@@ -3149,7 +3208,7 @@ function ServiceTable({
                     }}
                     style={{
                       flexShrink: 0,
-                      height: 44,
+                      height: 42,
                       padding: "0 10px",
                       borderRadius: 8,
                       border: "1.5px solid #cbd5e1",
@@ -3169,6 +3228,7 @@ function ServiceTable({
                   {job.service === "report" && (
                     <button
                       type="button"
+                      className="button button--plain"
                       title="Download full report document(s)"
                       onClick={(event) => {
                         event.stopPropagation()
@@ -3176,7 +3236,7 @@ function ServiceTable({
                       }}
                       style={{
                         flexShrink: 0,
-                        height: 44,
+                        height: 42,
                         padding: "0 10px",
                         borderRadius: 8,
                         border: "1.5px solid #2563eb",
@@ -3194,8 +3254,82 @@ function ServiceTable({
                       ⬇ Reports
                     </button>
                   )}
+                  {onReject && !isComplete && (
+                    <button
+                      type="button"
+                      className="button button--danger"
+                      title="Reject this order"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setRejectingKey((prev) => (prev === job.key ? null : job.key))
+                      }}
+                      style={{
+                        marginLeft: "auto",
+                        flexShrink: 0,
+                        height: 42,
+                        padding: "0 11px",
+                        borderRadius: 8,
+                        border: "1.5px solid #fca5a5",
+                        background: rejectingKey === job.key ? "#dc2626" : "#fef2f2",
+                        color: rejectingKey === job.key ? "#ffffff" : "#dc2626",
+                        fontSize: 12,
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4
+                      }}
+                    >
+                      ✕ Reject
+                    </button>
+                  )}
                 </div>
                 <div className="row-amount">₹{job.amount.toFixed(2)}</div>
+                {rejectingKey === job.key && onReject && (
+                  <div
+                    className="reject-corner-bar"
+                    onClick={(e) => e.stopPropagation()}
+                    style={{
+                      gridColumn: "2 / -1",
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "8px 12px",
+                      background: "#fef2f2",
+                      borderTop: "1px solid #fecaca",
+                    }}
+                  >
+                    <strong style={{ fontSize: 12, color: "#991b1b" }}>Reject #{job.order}:</strong>
+                    <select
+                      value={rowRejectReason}
+                      onChange={(e) => setRowRejectReason(e.target.value)}
+                      style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #fca5a5", fontSize: 12, background: "#fff" }}
+                    >
+                      <option>UPI not received</option>
+                      <option>Student left without paying</option>
+                      <option>Other reason</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRejectingKey(null)
+                        onReject(job, rowRejectReason)
+                      }}
+                      style={{ padding: "6px 12px", borderRadius: 6, border: 0, background: "#dc2626", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}
+                    >
+                      Confirm Reject
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRejectingKey(null)}
+                      style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#334155", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
                 <div className="detail-chip-line">
                   <StateChip state={job.state} />
                   {config.columns.map((column, valueIndex) => <span className="detail-chip" key={`${job.key}-${column}`} title={job.values[valueIndex]}><b>{column}</b>{job.values[valueIndex] ?? "—"}</span>)}
@@ -3407,24 +3541,40 @@ export default function App() {
     return () => { unmounted = true; clearInterval(interval) }
   }, [])
 
-  // Unified printers: merge server live feed with desktop discovered spooler printers
+  // Unified printers: when local desktop Windows spooler printers exist, treat them as authoritative
+  // (plus any explicitly mapped or active network printers) so stale ghost DB names never appear
   const activePrinters: LivePrinter[] = useMemo(() => {
     const map = new Map<string, LivePrinter>()
-    for (const p of livePrinters) {
-      if (p && p.name) map.set(p.name, p)
-    }
-    for (const p of localPrinters) {
-      if (p && p.name) {
-        const existing = map.get(p.name)
-        if (!existing) {
+    const mappedNames = new Set<string>(
+      [
+        (liveShop as any)?.printer_mapping?.bw,
+        (liveShop as any)?.printer_mapping?.colour,
+        (liveShop as any)?.printer_mapping?.photo,
+        (liveShop as any)?.shop_info?.printer_mapping?.bw,
+        (liveShop as any)?.shop_info?.printer_mapping?.colour,
+        (liveShop as any)?.shop_info?.printer_mapping?.photo,
+      ]
+        .map((n) => String(n || "").trim().toLowerCase())
+        .filter(Boolean)
+    )
+    if (localPrinters.length > 0) {
+      for (const p of localPrinters) {
+        if (p && p.name) map.set(p.name, p)
+      }
+      for (const p of livePrinters) {
+        if (!p || !p.name) continue
+        const key = p.name.toLowerCase()
+        if (!map.has(p.name) && (mappedNames.has(key) || (p as any).ip || p.name.startsWith("Network Printer"))) {
           map.set(p.name, p)
-        } else if (!existing.online && p.online) {
-          map.set(p.name, { ...existing, online: true, status: "ready" })
         }
+      }
+    } else {
+      for (const p of livePrinters) {
+        if (p && p.name) map.set(p.name, p)
       }
     }
     return Array.from(map.values())
-  }, [livePrinters, localPrinters])
+  }, [livePrinters, localPrinters, liveShop])
 
   // Sync shopOpen and closedSince from live feed whenever changed on server
   useEffect(() => {
@@ -3483,7 +3633,6 @@ export default function App() {
 
   const [selected, setSelected] = useState<string>("")
   const [expanded, setExpanded] = useState("")
-  const [toast, setToast] = useState<{ message: string; action?: string; actionId?: string; onAction?: () => void } | null>(null)
   const [searching, setSearching] = useState(false)
   const [orderSearch, setOrderSearch] = useState("")
   const [serviceFilter, setServiceFilter] = useState<"all" | Service>("all")
@@ -3570,12 +3719,7 @@ export default function App() {
 
     try {
       if (type === "cash") {
-        const res = await collectCash(job.orderId || job.order)
-        setToast({
-          message: `Cash collected for #${job.order} · linked rows updated`,
-          action: "UNDO",
-          actionId: res.actionId,
-        })
+        await collectCash(job.orderId || job.order)
         await refreshLive()
         return
       }
@@ -3584,39 +3728,21 @@ export default function App() {
       if (isPrint) {
         if (job.state.includes("Error")) {
           await retryPrintItem(job.key)
-          setToast({ message: `Retrying print for #${job.order}`, action: "DISMISS" })
         } else {
           // Instant millisecond optimistic deletion from active counter queue
           setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
           await approvePrintItem(job.key, job.orderId || job.order)
-          setToast({ message: `Order #${job.order} approved & queued for printer`, action: "DISMISS" })
         }
       } else {
         // Instant optimistic deletion for completed physical service items
         setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
         await markItemDone(job.key)
-        setToast({ message: `Marked #${job.order} completed`, action: "DISMISS" })
       }
       await refreshLive()
-    } catch (err: any) {
+    } catch (_) {
       await refreshLive()
-      setToast({ message: err.message || "Failed to execute action", action: "DISMISS" })
     } finally {
       setActionLoading((prev) => ({ ...prev, [actionKey]: false, [String(job.order)]: false }))
-    }
-  }
-
-  const handleUndo = async (actionId?: string) => {
-    if (!actionId) {
-      setToast(null)
-      return
-    }
-    try {
-      await undoAction(actionId)
-      await refreshLive()
-      setToast(null)
-    } catch (err: any) {
-      setToast({ message: err.message || "Failed to undo", action: "DISMISS" })
     }
   }
 
@@ -3624,17 +3750,11 @@ export default function App() {
     // Instant optimistic deletion from active counter queue
     setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
     try {
-      const res = await rejectOrder(job.orderId || job.order, reason)
+      await rejectOrder(job.orderId || job.order, reason)
       setExpanded("")
-      setToast({
-        message: `#${job.order} cancelled · student notified`,
-        action: "UNDO",
-        actionId: res.actionId,
-      })
       await refreshLive()
-    } catch (err: any) {
+    } catch (_) {
       await refreshLive()
-      setToast({ message: err.message || "Failed to reject order", action: "DISMISS" })
     }
   }
 
@@ -3643,29 +3763,17 @@ export default function App() {
       await retryPrintItem(item.key)
       setRecentOpen(false)
       await refreshLive()
-      setToast({ message: `Reprint queued for #${item.order}`, action: "DISMISS" })
-    } catch (err: any) {
-      setToast({ message: err.message || "Failed to reprint", action: "DISMISS" })
-    }
+    } catch (_) {}
   }
 
   const handlePurgeStale = async () => {
     if (window.confirm("Purge stale test orders older than 12 hours from the queue?")) {
       try {
-        const res = await purgeStaleOrders()
-        setToast({ message: `Purged ${res.purgedCount || 0} stale test orders`, action: "DISMISS" })
+        await purgeStaleOrders()
         await refreshLive()
-      } catch (err: any) {
-        setToast({ message: err.message || "Failed to purge stale orders", action: "DISMISS" })
-      }
+      } catch (_) {}
     }
   }
-
-  useEffect(() => {
-    if (!toast) return
-    const timer = window.setTimeout(() => setToast(null), 5000)
-    return () => window.clearTimeout(timer)
-  }, [toast])
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 520px)")
@@ -3751,6 +3859,7 @@ export default function App() {
         setOpen={handleToggleShopOpen}
         closedSince={closedSince}
         printers={activePrinters}
+        shop={liveShop}
         online={isLiveOnline || activePrinters.some((p) => p.online)}
         refreshing={isRefreshingLive}
         onRefresh={() => { refreshLive() }}
@@ -3855,34 +3964,6 @@ export default function App() {
         rates={liveShop.rates}
       />
       {!shopOpen && <div className="closed-overlay"><div><span>SHOP CLOSED</span><strong>Orders are paused</strong><p>Open the shop from the top bar when you’re ready.</p></div></div>}
-      {view === "orders" && nextUp && (
-        <div className="next-up-bar">
-          <div className="next-label">NEXT UP</div>
-          <div className="next-order">#{nextUp.order}</div>
-          <div className="next-summary"><strong>{tables.find((table) => table.id === nextUp.service)?.title} · {nextUp.values[2] ?? nextUp.values[0]}</strong><span>{nextUp.payment === "upi" ? "Check your UPI app, then approve & print" : paymentLabel[nextUp.payment]}</span></div>
-          {nextUp.service === "report" && (
-            <Button kind="plain" onClick={() => downloadFullReportsForJob(nextUp, getStaffToken()).catch((e: any) => alert(e?.message || "Download failed"))} title="Download full report document(s)">
-              ⬇ Reports
-            </Button>
-          )}
-          <Button kind="plain" onClick={() => downloadStaffReceiptPdf(nextUp)} title={`Download receipt · Staple ${computeStapleSheetMetrics(nextUp).physicalSheets} sheet(s)`}>
-            ⬇ Receipt ({computeStapleSheetMetrics(nextUp).physicalSheets}sh)
-          </Button>
-          <Button kind="primary" disabled={Boolean(actionLoading[nextUp.key])} onClick={() => action(nextUp, nextUp.payment === "cash_due" ? "cash" : "primary")}>
-            {actionLoading[nextUp.key] ? "WORKING…" : nextUp.payment === "cash_due" ? <>COLLECT CASH <kbd>C</kbd></> : tables.find((table) => table.id === nextUp.service)?.action === "done" ? "DONE" : tables.find((table) => table.id === nextUp.service)?.action === "quote" ? nextUp.state === "Quote sent" ? "DONE" : "SEND QUOTE" : <>APPROVE &amp; PRINT <kbd>↵</kbd></>}
-          </Button>
-        </div>
-      )}
-      {toast && (
-        <FeedbackToast
-          message={toast.message}
-          action={toast.action}
-          onAction={() => {
-            if (toast.action === "UNDO") handleUndo(toast.actionId)
-            else setToast(null)
-          }}
-        />
-      )}
     </div>
   )
 }

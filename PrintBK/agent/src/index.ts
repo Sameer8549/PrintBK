@@ -255,7 +255,13 @@ class PrintAgentDaemon {
           if (pp.bw !== undefined) this.config.printerProfiles.bw = sanitizePrinterName(pp.bw);
           if (pp.colour !== undefined) this.config.printerProfiles.colour = sanitizePrinterName(pp.colour);
           if (pp.photo !== undefined) this.config.printerProfiles.photo = sanitizePrinterName(pp.photo);
-          saveConfig({ printerProfiles: this.config.printerProfiles });
+          if (msg.ipPrinters && typeof msg.ipPrinters === 'object') {
+            this.config.ipPrinters = { ...(this.config.ipPrinters || {}), ...msg.ipPrinters };
+          }
+          saveConfig({
+            printerProfiles: this.config.printerProfiles,
+            ...(this.config.ipPrinters ? { ipPrinters: this.config.ipPrinters } : {})
+          });
           logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
           await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
           await this.sendHeartbeat().catch(() => {});
@@ -513,36 +519,50 @@ class PrintAgentDaemon {
 
   /* ─── Handlers ─────────────────────────────────────────────────── */
 
+  private resolveIpTarget(printerName: string): { ip: string; port: number; protocol: 'raw' | 'lpr' } | null {
+    const clean = (printerName || '').trim();
+    if (!clean) return null;
+    if (this.config.ipPrinters && this.config.ipPrinters[clean]) {
+      return this.config.ipPrinters[clean];
+    }
+    const parenMatch = clean.match(/\((\d{1,3}(?:\.\d{1,3}){3}):(\d+)\)/);
+    if (parenMatch) {
+      return { ip: parenMatch[1], port: Number(parenMatch[2]) || 9100, protocol: 'raw' };
+    }
+    const bareMatch = clean.match(/^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d+))?$/);
+    if (bareMatch) {
+      return { ip: bareMatch[1], port: Number(bareMatch[2]) || 9100, protocol: 'raw' };
+    }
+    return null;
+  }
+
   private async handleTestPrintJob(payload: any): Promise<void> {
     const { job, targetPrinter } = payload;
-    const discovered = await discoverPrinters(this.config.dryRun, this.config.printerProfiles).catch(() => []);
+    const discovered = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
     const itemIdRole = (job?.item_id || '').replace(/^test-print-/, '');
     const detectedRole = (itemIdRole === 'colour' || itemIdRole === 'photo' || itemIdRole === 'bw') ? itemIdRole : '';
-    let printerName = targetPrinter;
-    if (!printerName || printerName === 'bw' || detectedRole === 'bw') {
-      printerName = this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name;
-    } else if (printerName === 'colour' || detectedRole === 'colour') {
-      printerName = this.config.printerProfiles.colour || discovered.find(p => p.role === 'colour' || p.role === 'both')?.name;
-    } else if (printerName === 'photo' || detectedRole === 'photo') {
-      printerName = this.config.printerProfiles.photo || this.config.printerProfiles.colour || discovered.find(p => p.role === 'photo' || p.role === 'colour')?.name;
-    }
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((printerName || '').trim());
-    if (isUuid || !printerName || !discovered.some(p => p.name.toLowerCase() === (printerName || '').toLowerCase())) {
-      if (detectedRole === 'colour' || targetPrinter === 'colour') {
-        printerName = discovered.find(p => p.name.toLowerCase() === (this.config.printerProfiles.colour || '').toLowerCase())?.name
-          || discovered.find(p => p.role === 'colour' || p.role === 'both')?.name
-          || this.config.printerProfiles.colour;
-      } else if (detectedRole === 'photo' || targetPrinter === 'photo') {
-        printerName = discovered.find(p => p.name.toLowerCase() === (this.config.printerProfiles.photo || '').toLowerCase())?.name
-          || discovered.find(p => p.role === 'photo' || p.role === 'colour')?.name
-          || this.config.printerProfiles.photo;
-      } else {
-        printerName = discovered.find(p => p.name.toLowerCase() === (this.config.printerProfiles.bw || '').toLowerCase())?.name
-          || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name
-          || this.config.printerProfiles.bw;
+    let printerName = sanitizePrinterName(targetPrinter);
+    const ipMatch = this.resolveIpTarget(printerName);
+    if (!ipMatch) {
+      if (!printerName || printerName === 'bw' || detectedRole === 'bw') {
+        printerName = this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
+      } else if (printerName === 'colour' || detectedRole === 'colour') {
+        printerName = this.config.printerProfiles.colour || discovered.find(p => p.role === 'colour' || p.role === 'both')?.name || '';
+      } else if (printerName === 'photo' || detectedRole === 'photo') {
+        printerName = this.config.printerProfiles.photo || this.config.printerProfiles.colour || discovered.find(p => p.role === 'photo' || p.role === 'colour')?.name || '';
       }
-      if (!printerName) {
-        printerName = discovered.find(p => p.isDefault)?.name || discovered[0]?.name || '';
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test((printerName || '').trim());
+      if (isUuid || !printerName) {
+        if (detectedRole === 'colour' || targetPrinter === 'colour') {
+          printerName = this.config.printerProfiles.colour || discovered.find(p => p.role === 'colour' || p.role === 'both')?.name || '';
+        } else if (detectedRole === 'photo' || targetPrinter === 'photo') {
+          printerName = this.config.printerProfiles.photo || discovered.find(p => p.role === 'photo' || p.role === 'colour')?.name || '';
+        } else {
+          printerName = this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
+        }
+        if (!printerName) {
+          printerName = discovered.find(p => p.isDefault)?.name || discovered[0]?.name || '';
+        }
       }
     }
     console.log(`[Agent] Generating test print for ${printerName || 'Default Printer'}...`);
@@ -566,7 +586,13 @@ class PrintAgentDaemon {
         this.activeJobTempFiles.push(tempPdf);
 
         await this.reportProgress(job.id, 1, 1);
-        await executeSumatraPrint(tempPdf, printerName, { copies: 1, paper: 'A4' }, this.config.sumatraPath);
+        await executeSumatraPrint(
+          tempPdf,
+          printerName,
+          { copies: 1, paper: 'A4' },
+          this.config.sumatraPath,
+          this.resolveIpTarget(printerName)
+        );
         cleanJobFiles([tempPdf]);
       }
 
@@ -709,8 +735,10 @@ class PrintAgentDaemon {
       }
 
       // Expand multi-copy parts directly in PDF bytes (guaranteed physical copies even when Windows drivers ignore Nx)
-      // and merge matching B&W duplex/simplex parts safely without bleeding onto the previous file's sheet.
-      const finalParts = await expandAndMergePdfParts(allParts);
+      // and merge matching B&W/Colour parts safely with blank separator pages for reports and duplex sheet alignment.
+      const finalParts = await expandAndMergePdfParts(allParts, 300, {
+        insertSeparatorBetweenParts: item.kind === 'report'
+      });
       const totalPages = finalParts.reduce((acc, p) => acc + p.pageCount, 0);
 
       if (this.config.dryRun) {
@@ -725,52 +753,52 @@ class PrintAgentDaemon {
           }
         );
       } else {
-        // Physical Print via SumatraPDF
+        // Physical Print via SumatraPDF (or direct TCP/IP RAW fallback for LAN IP printers)
         let pagesDoneAcc = 0;
         let partIdx = 0;
         const discoveredPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
+        const mapping = this.shopSettings?.printer_mapping || {};
         for (const part of finalParts) {
           partIdx++;
           const jobPrinterClean = sanitizePrinterName(job.printer);
-          const profileBw = sanitizePrinterName(this.config.printerProfiles.bw);
-          const profileColour = sanitizePrinterName(this.config.printerProfiles.colour);
-          const profilePhoto = sanitizePrinterName(this.config.printerProfiles.photo);
+          const profileBw = sanitizePrinterName(mapping.bw || this.config.printerProfiles.bw);
+          const profileColour = sanitizePrinterName(mapping.colour || this.config.printerProfiles.colour);
+          const profilePhoto = sanitizePrinterName(mapping.photo || this.config.printerProfiles.photo);
 
-          // For single-part jobs, prefer an explicit non-placeholder server-assigned job.printer or the updated role profile;
-          // for split mixed jobs (both colour & bw parts), strictly match each part's role profile first.
+          // For single-part jobs, ALWAYS honor the explicit server-assigned job.printer first (e.g. Printer 3),
+          // falling back to role profile only when job.printer is unset/placeholder.
+          // For split mixed jobs (both B&W & Colour parts in same order), strictly route each part to its section's printer.
           let targetPrinter = '';
-          if (part.role === 'photo') {
-            targetPrinter = profilePhoto || profileColour || (finalParts.length === 1 ? jobPrinterClean : '');
+          if (finalParts.length === 1 && jobPrinterClean) {
+            targetPrinter = jobPrinterClean;
+          } else if (part.role === 'photo') {
+            targetPrinter = profilePhoto || profileColour || jobPrinterClean;
           } else if (part.role === 'colour') {
-            targetPrinter = (finalParts.length === 1 && jobPrinterClean) ? jobPrinterClean : (profileColour || jobPrinterClean);
-            if (profileColour && profileColour !== jobPrinterClean && finalParts.length === 1) {
-              // Trust whichever is explicitly configured for colour role
-              targetPrinter = profileColour || jobPrinterClean;
-            }
+            targetPrinter = profileColour || jobPrinterClean;
           } else {
-            targetPrinter = (finalParts.length === 1 && jobPrinterClean && !profileBw) ? jobPrinterClean : (profileBw || jobPrinterClean);
+            targetPrinter = profileBw || jobPrinterClean;
           }
 
           const cleanTarget = sanitizePrinterName(targetPrinter);
           const isTargetUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanTarget);
+          const ipTarget = this.resolveIpTarget(cleanTarget);
 
           let resolvedPrinter = '';
           if (!isTargetUuid && cleanTarget) {
-            // 1. Exact match in freshly discovered printers
+            // 1. Exact match in freshly discovered Windows printers
             const exact = discoveredPrinters.find(p => p.name.toLowerCase() === cleanTarget.toLowerCase());
             if (exact) resolvedPrinter = exact.name;
-            // 2. Fuzzy substring match (driver names often have "(Copy 1)" or model prefixes)
+            // 2. Fuzzy substring match only when unambiguous
             if (!resolvedPrinter) {
               const fuzzy = discoveredPrinters.find(p => p.name.toLowerCase().includes(cleanTarget.toLowerCase()) || cleanTarget.toLowerCase().includes(p.name.toLowerCase()));
               if (fuzzy) resolvedPrinter = fuzzy.name;
             }
-            // 3. Trust explicit non-UUID real printer name even if WMI discovery omitted it
+            // 3. Trust explicit non-UUID real printer name or IP printer even if Win32_Printer omitted it
             if (!resolvedPrinter) resolvedPrinter = cleanTarget;
           }
 
           if (!resolvedPrinter) {
-            // 4. Match against configured role profile
-            const profileName = part.role === 'colour' ? profileColour : (part.role === 'photo' ? (profilePhoto || profileColour) : profileBw);
+            const profileName = part.role === 'colour' ? profileColour : (part.role === 'photo' ? profilePhoto : profileBw);
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
                 || discoveredPrinters.find(p => p.name.toLowerCase().includes(profileName.toLowerCase()) || profileName.toLowerCase().includes(p.name.toLowerCase()));
@@ -779,7 +807,6 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
-            // 5. Role-based fallback: match printer with corresponding capability
             const roleMatch = discoveredPrinters.find(p => p.role === part.role)
               || discoveredPrinters.find(p => p.role === 'both');
             if (roleMatch) resolvedPrinter = roleMatch.name;
@@ -804,7 +831,8 @@ class PrintAgentDaemon {
           }
 
           const remainingCopies = Math.max(1, Number(part.copies || 1));
-          logger.info(`[Agent] Spooling part #${partIdx} role=${part.role} printer="${targetPrinter}" pages=${part.pageCount} copies=${remainingCopies} duplex=${duplexMode}`);
+          const resolvedIpTarget = ipTarget || this.resolveIpTarget(targetPrinter);
+          logger.info(`[Agent] Spooling part #${partIdx} role=${part.role} printer="${targetPrinter}" pages=${part.pageCount} copies=${remainingCopies} duplex=${duplexMode}${resolvedIpTarget ? ` ip=${resolvedIpTarget.ip}:${resolvedIpTarget.port}` : ''}`);
 
           for (let c = 0; c < remainingCopies; c++) {
             await executeSumatraPrint(
@@ -817,7 +845,8 @@ class PrintAgentDaemon {
                 paper: effectivePaper,
                 scale: 'fit'
               },
-              this.config.sumatraPath
+              this.config.sumatraPath,
+              resolvedIpTarget
             );
           }
 
