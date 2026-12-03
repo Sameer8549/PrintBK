@@ -136,13 +136,18 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
     } catch (_) {}
   }
 
-  // Fallback / Dry Run Simulated Profiles
-  const profiles = fallbackProfiles || {};
+  // Only use synthetic/profile fallbacks during explicit --dry-run testing; never return placeholder names on real systems
+  if (!dryRun) {
+    return [];
+  }
 
+  const profiles = fallbackProfiles || {};
   const results: DiscoveredPrinter[] = [];
   for (const [role, name] of Object.entries(profiles)) {
+    const clean = String(name || '').trim();
+    if (!clean) continue;
     results.push({
-      name,
+      name: clean,
       role: (role === 'colour' || role === 'bw' || role === 'photo') ? role : 'both',
       online: true,
       status: 'ready',
@@ -153,7 +158,7 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
   }
 
   // If dry-run and no specific profiles were configured, provide simulated virtual print queues
-  if (results.length === 0 && dryRun) {
+  if (results.length === 0) {
     return [
       {
         name: 'Simulated B&W Counter Printer',

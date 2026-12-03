@@ -419,17 +419,17 @@ router.get('/live', async (req, res) => {
       }
     }
 
-    // If still no printers registered in DB, resolve from configured shop printer mapping
+    // If no live printers registered yet, reflect configured mapping as unverified offline until agent heartbeats real printers
     if (printers.length === 0 && effective && effective.shop_info && effective.shop_info.printer_mapping) {
       const pm = effective.shop_info.printer_mapping;
       if (pm.bw && pm.bw !== 'No B&W printer') {
-        printers.push({ id: pm.bw, name: pm.bw, role: 'bw', online: true, status: 'ready', lastSeen: now });
+        printers.push({ id: pm.bw, name: pm.bw, role: 'bw', online: false, status: 'awaiting_agent', lastSeen: 0 });
       }
       if (pm.colour && pm.colour !== 'No colour printer' && pm.colour !== pm.bw) {
-        printers.push({ id: pm.colour, name: pm.colour, role: 'colour', online: true, status: 'ready', lastSeen: now });
+        printers.push({ id: pm.colour, name: pm.colour, role: 'colour', online: false, status: 'awaiting_agent', lastSeen: 0 });
       }
       if (pm.photo && pm.photo !== 'No photo printer' && pm.photo !== pm.colour && pm.photo !== pm.bw) {
-        printers.push({ id: pm.photo, name: pm.photo, role: 'photo', online: true, status: 'ready', lastSeen: now });
+        printers.push({ id: pm.photo, name: pm.photo, role: 'photo', online: false, status: 'awaiting_agent', lastSeen: 0 });
       }
     }
 
@@ -1139,8 +1139,9 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           }
         }
       }
+      // Leave empty if no printer is mapped or reported so local PC agent resolves directly from real Windows spooler queues
       if (!itemTargetPrinter) {
-        itemTargetPrinter = isPhoto ? 'PrintBK-Photo-Virtual' : (isColour ? 'PrintBK-Colour-Virtual' : 'PrintBK-BW-Virtual');
+        itemTargetPrinter = '';
       }
 
       const printJobId = crypto.randomUUID();

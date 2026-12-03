@@ -218,7 +218,7 @@ async function run() {
   assert.ok(!staffAppSrc.includes('"binding"') && !staffAppSrc.includes('"lamination"') && !staffAppSrc.includes('"scanning"'), 'Staff removes binding/lamination/scanning tables & toggles');
   assert.ok(!staffAppSrc.includes('className="next-up-bar"') && !staffAppSrc.includes('function FeedbackToast'), 'Staff removes next-up bar and toast notifications completely');
   assert.ok(staffAppSrc.includes('id: "report"') && staffAppSrc.includes('downloadFullReportsForJob'), 'Staff adds Reports table and full Download Reports button');
-  assert.ok(staffAppSrc.includes('downloadStaffReceiptPdf(job)') && staffAppSrc.includes('REFRESH') && staffAppSrc.includes('✕ Reject'), 'Staff includes Download Receipt, Refresh button, and corner Reject');
+  assert.ok(staffAppSrc.includes('downloadStaffReceiptPdf(job)') && staffAppSrc.includes('REFRESH') && staffAppSrc.includes('kind="reject"') && staffAppSrc.includes('<span>REPORT</span>'), 'Staff includes native Receipt, Report, Refresh button, and corner Reject');
 
   const apiIndexSrc = fs.readFileSync(path.resolve('functions/api/index.js'), 'utf8');
   assert.ok(apiIndexSrc.includes("req.headers['x-device-id']") && apiIndexSrc.includes('ipCreations.length >= 30'), 'Backend rush concurrency scoped by deviceId without 429 shared NAT blocks');

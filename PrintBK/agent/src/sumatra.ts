@@ -1,10 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import net from 'net';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import util from 'util';
 
-const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
 
 export interface PrintSettings {
   copies?: number;
@@ -147,32 +147,28 @@ export async function executeSumatraPrint(
   const isGeneric = ['bw', 'colour', 'color', 'photo', 'both', 'default printer', 'b&w printer', 'colour printer', 'color printer', 'photo printer'].includes(cleanName.toLowerCase());
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanName);
   const isDefaultTarget = !cleanName || cleanName === 'Default Printer' || isUuid || isGeneric;
-  const primaryTarget = isDefaultTarget ? '-print-to-default' : `-print-to "${cleanName}"`;
-  const command = `"${bin}" ${primaryTarget} -print-settings "${printSettings}" -silent "${filePath}"`;
+  const targetArgs = isDefaultTarget ? ['-print-to-default'] : ['-print-to', cleanName];
 
   try {
-    const { stdout, stderr } = await execAsync(command, { timeout: 60000 });
+    const { stdout, stderr } = await execFileAsync(bin, [...targetArgs, '-print-settings', printSettings, '-silent', filePath], { timeout: 60000 });
     return { success: true, stdout, stderr };
   } catch (err: any) {
     // 1. If targeted print failed due to driver rejecting advanced -print-settings, retry same printer with safe minimal options
-    if (primaryTarget !== '-print-to-default') {
+    if (!isDefaultTarget) {
       try {
         const safeSettings = settings.copies && settings.copies > 1 ? `${settings.copies}x,fit` : 'fit';
-        const safeCmd = `"${bin}" ${primaryTarget} -print-settings "${safeSettings}" -silent "${filePath}"`;
-        const { stdout, stderr } = await execAsync(safeCmd, { timeout: 60000 });
+        const { stdout, stderr } = await execFileAsync(bin, [...targetArgs, '-print-settings', safeSettings, '-silent', filePath], { timeout: 60000 });
         return { success: true, stdout, stderr };
       } catch (_) {
         // 2. Fallback: print with only copies if > 1, then pure minimal silent print
         if (settings.copies && settings.copies > 1) {
           try {
-            const copyOnlyCmd = `"${bin}" ${primaryTarget} -print-settings "${settings.copies}x" -silent "${filePath}"`;
-            const { stdout, stderr } = await execAsync(copyOnlyCmd, { timeout: 60000 });
+            const { stdout, stderr } = await execFileAsync(bin, [...targetArgs, '-print-settings', `${settings.copies}x`, '-silent', filePath], { timeout: 60000 });
             return { success: true, stdout, stderr };
           } catch (_) {}
         }
         try {
-          const minimalCmd = `"${bin}" ${primaryTarget} -silent "${filePath}"`;
-          const { stdout, stderr } = await execAsync(minimalCmd, { timeout: 60000 });
+          const { stdout, stderr } = await execFileAsync(bin, [...targetArgs, '-silent', filePath], { timeout: 60000 });
           return { success: true, stdout, stderr };
         } catch (_) {}
       }

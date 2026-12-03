@@ -538,7 +538,7 @@ class PrintAgentDaemon {
 
   private async handleTestPrintJob(payload: any): Promise<void> {
     const { job, targetPrinter } = payload;
-    const discovered = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
+    const discovered = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, false).catch(() => []);
     const itemIdRole = (job?.item_id || '').replace(/^test-print-/, '');
     const detectedRole = (itemIdRole === 'colour' || itemIdRole === 'photo' || itemIdRole === 'bw') ? itemIdRole : '';
     let printerName = sanitizePrinterName(targetPrinter);
@@ -753,11 +753,23 @@ class PrintAgentDaemon {
           }
         );
       } else {
-        // Physical Print via SumatraPDF (or direct TCP/IP RAW fallback for LAN IP printers)
+        // Physical Print via SumatraPDF (parallel across distinct printers, strictly sequential within same printer queue)
         let pagesDoneAcc = 0;
         let partIdx = 0;
-        const discoveredPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
+        const discoveredPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, false).catch(() => []);
         const mapping = this.shopSettings?.printer_mapping || {};
+        type PreparedSpool = {
+          partIdx: number;
+          part: PrintPart;
+          targetPrinter: string;
+          partFile: string;
+          duplexMode: 'simplex' | 'duplexlong' | 'duplexshort';
+          effectivePaper: string;
+          remainingCopies: number;
+          resolvedIpTarget: { ip: string; port: number; protocol: 'raw' | 'lpr' } | null;
+        };
+        const queueGroups = new Map<string, PreparedSpool[]>();
+
         for (const part of finalParts) {
           partIdx++;
           const jobPrinterClean = sanitizePrinterName(job.printer);
@@ -765,9 +777,6 @@ class PrintAgentDaemon {
           const profileColour = sanitizePrinterName(mapping.colour || this.config.printerProfiles.colour);
           const profilePhoto = sanitizePrinterName(mapping.photo || this.config.printerProfiles.photo);
 
-          // For single-part jobs, ALWAYS honor the explicit server-assigned job.printer first (e.g. Printer 3),
-          // falling back to role profile only when job.printer is unset/placeholder.
-          // For split mixed jobs (both B&W & Colour parts in same order), strictly route each part to its section's printer.
           let targetPrinter = '';
           if (finalParts.length === 1 && jobPrinterClean) {
             targetPrinter = jobPrinterClean;
@@ -785,15 +794,12 @@ class PrintAgentDaemon {
 
           let resolvedPrinter = '';
           if (!isTargetUuid && cleanTarget) {
-            // 1. Exact match in freshly discovered Windows printers
             const exact = discoveredPrinters.find(p => p.name.toLowerCase() === cleanTarget.toLowerCase());
             if (exact) resolvedPrinter = exact.name;
-            // 2. Fuzzy substring match only when unambiguous
             if (!resolvedPrinter) {
               const fuzzy = discoveredPrinters.find(p => p.name.toLowerCase().includes(cleanTarget.toLowerCase()) || cleanTarget.toLowerCase().includes(p.name.toLowerCase()));
               if (fuzzy) resolvedPrinter = fuzzy.name;
             }
-            // 3. Trust explicit non-UUID real printer name or IP printer even if Win32_Printer omitted it
             if (!resolvedPrinter) resolvedPrinter = cleanTarget;
           }
 
@@ -832,27 +838,36 @@ class PrintAgentDaemon {
 
           const remainingCopies = Math.max(1, Number(part.copies || 1));
           const resolvedIpTarget = ipTarget || this.resolveIpTarget(targetPrinter);
-          logger.info(`[Agent] Spooling part #${partIdx} role=${part.role} printer="${targetPrinter}" pages=${part.pageCount} copies=${remainingCopies} duplex=${duplexMode}${resolvedIpTarget ? ` ip=${resolvedIpTarget.ip}:${resolvedIpTarget.port}` : ''}`);
-
-          for (let c = 0; c < remainingCopies; c++) {
-            await executeSumatraPrint(
-              partFile,
-              targetPrinter,
-              {
-                copies: 1,
-                duplex: duplexMode,
-                color: (part.role === 'colour' || part.role === 'photo') ? 'color' : 'monochrome',
-                paper: effectivePaper,
-                scale: 'fit'
-              },
-              this.config.sumatraPath,
-              resolvedIpTarget
-            );
-          }
-
-          pagesDoneAcc += part.pageCount;
-          await this.reportProgress(job.id, pagesDoneAcc, totalPages);
+          const groupKey = targetPrinter.toLowerCase();
+          const bucket = queueGroups.get(groupKey) || [];
+          bucket.push({ partIdx, part, targetPrinter, partFile, duplexMode, effectivePaper, remainingCopies, resolvedIpTarget });
+          queueGroups.set(groupKey, bucket);
         }
+
+        await Promise.all(
+          Array.from(queueGroups.values()).map(async (group) => {
+            for (const sp of group) {
+              logger.info(`[Agent] Spooling part #${sp.partIdx} role=${sp.part.role} printer="${sp.targetPrinter}" pages=${sp.part.pageCount} copies=${sp.remainingCopies} duplex=${sp.duplexMode}${sp.resolvedIpTarget ? ` ip=${sp.resolvedIpTarget.ip}:${sp.resolvedIpTarget.port}` : ''}`);
+              for (let c = 0; c < sp.remainingCopies; c++) {
+                await executeSumatraPrint(
+                  sp.partFile,
+                  sp.targetPrinter,
+                  {
+                    copies: 1,
+                    duplex: sp.duplexMode,
+                    color: (sp.part.role === 'colour' || sp.part.role === 'photo') ? 'color' : 'monochrome',
+                    paper: sp.effectivePaper,
+                    scale: 'fit'
+                  },
+                  this.config.sumatraPath,
+                  sp.resolvedIpTarget
+                );
+              }
+              pagesDoneAcc += sp.part.pageCount;
+              await this.reportProgress(job.id, Math.min(totalPages, pagesDoneAcc), totalPages);
+            }
+          })
+        );
       }
 
       // Report Completion

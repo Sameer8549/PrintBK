@@ -362,11 +362,14 @@ function Icon({ name, size = 20 }: { name: string; size?: number }) {
     analytics: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>,
     settings: <><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9 7 7M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1" /></>,
     search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
+    receipt: <><path d="M5 3v18l2.5-1.5L10 21l2-1.5L14 21l2.5-1.5L19 21V3H5Z" /><path d="M8 8h8M8 12h8M8 16h5" /></>,
+    download: <><path d="M12 3v12m0 0-4-4m4 4 4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></>,
+    close: <><path d="M18 6 6 18M6 6l12 12" /></>,
   }
   return <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
-function Button({ children, onClick, kind = "plain", disabled = false, className = "", style, title }: { children: React.ReactNode; onClick?: (event: React.MouseEvent) => void; kind?: "primary" | "plain" | "ghost" | "danger"; disabled?: boolean; className?: string; style?: React.CSSProperties; title?: string }) {
+function Button({ children, onClick, kind = "plain", disabled = false, className = "", style, title }: { children: React.ReactNode; onClick?: (event: React.MouseEvent) => void; kind?: "primary" | "plain" | "ghost" | "danger" | "receipt" | "report" | "reject"; disabled?: boolean; className?: string; style?: React.CSSProperties; title?: string }) {
   return <button className={`button button--${kind} ${className}`} type="button" onClick={onClick} disabled={disabled} style={style} title={title}>{children}</button>
 }
 
@@ -3198,91 +3201,43 @@ function ServiceTable({
                   )}
                   {(job.state.startsWith("Sending") || job.state.startsWith("Printing")) && <div className="printing-progress"><span>{job.state}</span><i><b /></i></div>}
                   {isComplete && <div className="printed-flash">{job.state}</div>}
-                  <button
-                    type="button"
-                    className="button button--plain"
+                  <Button
+                    kind="receipt"
                     title={`Download receipt · Staple ${stapleMetrics.physicalSheets} sheet(s)`}
                     onClick={(event) => {
                       event.stopPropagation()
                       downloadStaffReceiptPdf(job)
                     }}
-                    style={{
-                      flexShrink: 0,
-                      height: 42,
-                      padding: "0 10px",
-                      borderRadius: 8,
-                      border: "1.5px solid #cbd5e1",
-                      background: "#ffffff",
-                      color: "#0f172a",
-                      fontSize: 12,
-                      fontWeight: 800,
-                      cursor: "pointer",
-                      whiteSpace: "nowrap",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4
-                    }}
                   >
-                    ⬇ Receipt ({stapleMetrics.physicalSheets}sh)
-                  </button>
+                    <Icon name="receipt" size={15} />
+                    <span>RECEIPT ({stapleMetrics.physicalSheets})</span>
+                  </Button>
                   {job.service === "report" && (
-                    <button
-                      type="button"
-                      className="button button--plain"
+                    <Button
+                      kind="report"
                       title="Download full report document(s)"
                       onClick={(event) => {
                         event.stopPropagation()
                         downloadFullReportsForJob(job, getStaffToken()).catch((e: any) => alert(e?.message || "Download failed"))
                       }}
-                      style={{
-                        flexShrink: 0,
-                        height: 42,
-                        padding: "0 10px",
-                        borderRadius: 8,
-                        border: "1.5px solid #2563eb",
-                        background: "#eff6ff",
-                        color: "#1d4ed8",
-                        fontSize: 12,
-                        fontWeight: 800,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 4
-                      }}
                     >
-                      ⬇ Reports
-                    </button>
+                      <Icon name="download" size={15} />
+                      <span>REPORT</span>
+                    </Button>
                   )}
                   {onReject && !isComplete && (
-                    <button
-                      type="button"
-                      className="button button--danger"
+                    <Button
+                      kind="reject"
+                      className={rejectingKey === job.key ? "is-active" : ""}
                       title="Reject this order"
                       onClick={(event) => {
                         event.stopPropagation()
                         setRejectingKey((prev) => (prev === job.key ? null : job.key))
                       }}
-                      style={{
-                        marginLeft: "auto",
-                        flexShrink: 0,
-                        height: 42,
-                        padding: "0 11px",
-                        borderRadius: 8,
-                        border: "1.5px solid #fca5a5",
-                        background: rejectingKey === job.key ? "#dc2626" : "#fef2f2",
-                        color: rejectingKey === job.key ? "#ffffff" : "#dc2626",
-                        fontSize: 12,
-                        fontWeight: 800,
-                        cursor: "pointer",
-                        whiteSpace: "nowrap",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 4
-                      }}
                     >
-                      ✕ Reject
-                    </button>
+                      <Icon name="close" size={14} />
+                      <span>REJECT</span>
+                    </Button>
                   )}
                 </div>
                 <div className="row-amount">₹{job.amount.toFixed(2)}</div>
