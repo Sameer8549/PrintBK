@@ -33,6 +33,12 @@ function Entry({
       notify(cfg.announcement || 'Shop is currently closed. Ordering is paused.');
       return;
     }
+    const isBwAvail = (cfg.services?.document_bw?.available !== false) && (cfg.services?.bw?.available !== false);
+    const isColourAvail = (cfg.services?.document_colour?.available !== false) && (cfg.services?.colour?.available !== false);
+    if (!isBwAvail && !isColourAvail) {
+      notify(cfg.services?.bw?.reason || cfg.services?.colour?.reason || 'Document printing is temporarily unavailable today.');
+      return;
+    }
     browseAndAddFiles(go, addFile);
   };
 
@@ -74,16 +80,27 @@ function Entry({
       )}
 
       <Segmented values={["Documents", "Photos", "Report"]} selected={tab} onSelect={v => {
-        setTab(v);
         if (v === "Photos") {
           const isPhotoAvail = cfg.services?.photos?.available !== false;
           if (!isPhotoAvail) {
             notify(cfg.services?.photos?.reason || "Photo printing is temporarily unavailable today.");
             return;
           }
+          setTab(v);
           openPhoto("");
+          return;
         }
-        if (v === "Report") go("report");
+        if (v === "Report") {
+          const isReportAvail = cfg.services?.report?.available !== false;
+          if (!isReportAvail) {
+            notify(cfg.services?.report?.reason || "Report printing is temporarily unavailable today.");
+            return;
+          }
+          setTab(v);
+          go("report");
+          return;
+        }
+        setTab(v);
       }} />
       <button
         className="drop-zone"

@@ -1054,9 +1054,12 @@ function PrinterSettingsPanel({
   })
 
   const [services, setServices] = useState<Record<string, { available: boolean; reason?: string }>>(() => ({
+    bw: { available: true },
+    colour: { available: true },
     document_bw: { available: true },
     document_colour: { available: true },
     photos: { available: true },
+    report: { available: true },
     binding_spiral: { available: true },
     binding_comb: { available: true },
     binding_staple: { available: true },
@@ -1092,6 +1095,12 @@ function PrinterSettingsPanel({
   const [priceUpdateSuccess, setPriceUpdateSuccess] = useState(false)
   const hasPriceChangesRef = useRef(false)
   hasPriceChangesRef.current = hasPriceChanges
+
+  // Guards against background live polls reverting optimistic toggle clicks while saving
+  const pendingSaveCountRef = useRef(0)
+  const lastLocalMutationAtRef = useRef(0)
+  const latestVersionRef = useRef(version)
+  latestVersionRef.current = version
 
   const handleRateChange = (field: string, val: string) => {
     setRates((prev) => ({ ...prev, [field]: val }))
@@ -1181,13 +1190,15 @@ function PrinterSettingsPanel({
 
   // Sync services, payments, and version in real-time from live feed across workstations
   useEffect(() => {
-    if (shop.services) {
+    const recentlyMutated = pendingSaveCountRef.current > 0 || (Date.now() - lastLocalMutationAtRef.current < 3500)
+    if (shop.services && !recentlyMutated) {
       setServices((prev) => ({ ...prev, ...shop.services }))
     }
   }, [shop.services])
 
   useEffect(() => {
-    if ((shop as any).payments) {
+    const recentlyMutated = pendingSaveCountRef.current > 0 || (Date.now() - lastLocalMutationAtRef.current < 3500)
+    if ((shop as any).payments && !recentlyMutated) {
       const sp = (shop as any).payments
       setPayments({
         cash: sp.cash !== false,
@@ -1197,7 +1208,8 @@ function PrinterSettingsPanel({
   }, [(shop as any).payments?.cash, (shop as any).payments?.upi])
 
   useEffect(() => {
-    if (shop.version && shop.version > version) {
+    if (shop.version && shop.version > latestVersionRef.current) {
+      latestVersionRef.current = shop.version
       setVersion(shop.version)
     }
   }, [shop.version])
@@ -1328,6 +1340,14 @@ function PrinterSettingsPanel({
     await saveSettings(prev.rates, prev.services, prev.payments, prev.shopDetails, false)
   }
 
+  const NUMERIC_RATE_KEYS = new Set([
+    'bw', 'colour', 'duplex', 'bulk', 'a3', 'legal', 'glossy',
+    'photo4x6', 'photo8x10', 'photoPassport',
+    'bindingSpiral', 'bindingComb', 'bindingStaple', 'bindingSoft', 'bindingHard',
+    'laminationA4', 'laminationA3', 'laminationID', 'laminationThickExtra',
+    'scanPerPage', 'copyBw', 'copyColour', 'typingBase', 'typingPerPage'
+  ])
+
   const saveSettings = async (
     customRates?: typeof rates,
     customServices?: typeof services,
@@ -1340,24 +1360,13 @@ function PrinterSettingsPanel({
     const pm = customPayments || payments
     const sd = customShopDetails || shopDetails
 
-    // Validate inputs
+    // Validate only numeric rate inputs (skip metadata strings inherited from server rates)
     for (const [k, v] of Object.entries(r)) {
-      if (k !== 'upiVpa' && k !== 'upiName') {
-        if (typeof v === 'object' && v !== null) {
-          for (const [subK, subV] of Object.entries(v)) {
-            const subNum = Number(subV)
-            if (isNaN(subNum) || subNum < 0) {
-              setErrorMsg(`Rate "${k}.${subK}" cannot be negative`)
-              return
-            }
-          }
-        } else {
-          const num = Number(v)
-          if (isNaN(num) || num < 0) {
-            setErrorMsg(`Rate "${k}" cannot be negative`)
-            return
-          }
-        }
+      if (!NUMERIC_RATE_KEYS.has(k)) continue
+      const num = Number(v)
+      if (isNaN(num) || num < 0) {
+        setErrorMsg(`Rate "${k}" cannot be negative`)
+        return
       }
     }
     const delMinutes = Number(sd.delete)
@@ -1376,9 +1385,11 @@ function PrinterSettingsPanel({
       })
     }
 
+    pendingSaveCountRef.current += 1
+    lastLocalMutationAtRef.current = Date.now()
     try {
       const payload: any = {
-        expected_version: version,
+        expected_version: latestVersionRef.current,
         rates: {
           bw: Number(r.bw),
           colour: Number(r.colour),
@@ -1448,7 +1459,20 @@ function PrinterSettingsPanel({
       }
 
       const res = await updateShopSettings(payload)
-      if (res.version) setVersion(res.version)
+      if (res.version) {
+        latestVersionRef.current = res.version
+        setVersion(res.version)
+      }
+      if (res.settings?.services) {
+        setServices((prev) => ({ ...prev, ...res.settings.services }))
+      }
+      if (res.settings?.payments) {
+        setPayments({
+          cash: res.settings.payments.cash !== false,
+          upi: res.settings.payments.upi !== false,
+        })
+      }
+      lastLocalMutationAtRef.current = Date.now()
       setSaved(true)
       setTimeout(() => setSaved(false), 4000)
       onRefreshLive()
@@ -1459,6 +1483,8 @@ function PrinterSettingsPanel({
       } else {
         setErrorMsg(err.message || "Failed to save settings");
       }
+    } finally {
+      pendingSaveCountRef.current = Math.max(0, pendingSaveCountRef.current - 1)
     }
   }
 
@@ -1485,7 +1511,13 @@ function PrinterSettingsPanel({
           <div><span>SETTINGS</span><strong>Counter settings</strong><small>Live shop PC configuration</small></div>
           <button type="button" onClick={onClose} aria-label="Close printer settings">×</button>
         </header>
-        <nav className="settings-tabs">{tabs.map((label, index) => <button type="button" className={tab === index ? "active" : ""} onClick={() => setTab(index)} key={label}>{label}</button>)}</nav>
+                <nav className="settings-tabs">{tabs.map((label, index) => <button type="button" className={tab === index ? "active" : ""} onClick={() => setTab(index)} key={label}>{label}</button>)}</nav>
+        {errorMsg && (
+          <div className="settings-error" style={{ background: "rgba(239, 68, 68, 0.12)", color: "#b91c1c", padding: "10px 14px", borderRadius: "8px", margin: "10px 18px 0", border: "1px solid rgba(239, 68, 68, 0.35)", display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 13, fontWeight: 700 }}>
+            <span>{errorMsg}</span>
+            <button type="button" onClick={() => setErrorMsg(null)} style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontWeight: "bold" }}>✕</button>
+          </div>
+        )}
 
         <div className="settings-content">
           {tab === 0 && (
@@ -1718,8 +1750,15 @@ function PrinterSettingsPanel({
                   { key: "report", label: "Report Upload Printing", desc: "Per-file separate settings with B&W & Colour split" },
                   { key: "rush", label: "Express / Rush Priority", desc: "Priority queue processing for urgent deadlines" },
                 ].map((s) => {
-                  const sInfo = (services as any)[s.key] || (services as any)[s.altKey || ''] || { available: true }
-                  const isAvailable = sInfo.available !== false
+                  const primaryInfo = (services as any)[s.key]
+                  const altInfo = s.altKey ? (services as any)[s.altKey] : undefined
+                  const isAvailable = (primaryInfo?.available !== false) && (altInfo?.available !== false)
+                  const sInfo = {
+                    available: isAvailable,
+                    reason: (!primaryInfo || primaryInfo.available === false)
+                      ? (primaryInfo?.reason || altInfo?.reason || "")
+                      : (altInfo?.reason || ""),
+                  }
                   return (
                     <div key={s.key} style={{ borderBottom: "1px dotted var(--line)", paddingBottom: "12px", marginBottom: "12px" }}>
                       <ToggleRow
@@ -1731,31 +1770,26 @@ function PrinterSettingsPanel({
                             available: checked,
                             reason: checked ? "" : (sInfo.reason || "Temporarily unavailable today")
                           }
-                          const updatedRec: Record<string, any> = {
-                            ...services,
-                            [s.key]: stateObj,
-                          };
-                          if (s.altKey) {
-                            updatedRec[s.altKey] = stateObj;
-                          }
-                          if (s.key === "bw" || s.key === "document_bw") {
-                            updatedRec.bw = stateObj;
-                            updatedRec.document_bw = stateObj;
-                          }
-                          if (s.key === "colour" || s.key === "document_colour") {
-                            updatedRec.colour = stateObj;
-                            updatedRec.document_colour = stateObj;
-                          }
-                          if (s.key === "binding_staple" || s.key === "staple") {
-                            updatedRec.binding_staple = stateObj;
-                            updatedRec.staple = stateObj;
-                          }
-                          if (s.key === "custom" || s.key === "something_else") {
-                            updatedRec.custom = stateObj;
-                            updatedRec.something_else = stateObj;
-                          }
-                          setServices(updatedRec);
-                          saveSettings(rates, updatedRec);
+                          lastLocalMutationAtRef.current = Date.now()
+                          setServices((prev) => {
+                            const updatedRec: Record<string, any> = {
+                              ...prev,
+                              [s.key]: stateObj,
+                            };
+                            if (s.altKey) {
+                              updatedRec[s.altKey] = stateObj;
+                            }
+                            if (s.key === "bw" || s.key === "document_bw") {
+                              updatedRec.bw = stateObj;
+                              updatedRec.document_bw = stateObj;
+                            }
+                            if (s.key === "colour" || s.key === "document_colour") {
+                              updatedRec.colour = stateObj;
+                              updatedRec.document_colour = stateObj;
+                            }
+                            saveSettings(rates, updatedRec);
+                            return updatedRec;
+                          });
                         }}
                       />
                       {!isAvailable && (
@@ -1807,9 +1841,12 @@ function PrinterSettingsPanel({
                   subtitle="Student places order and pays counter staff before collection"
                   checked={payments.cash}
                   onChange={(checked) => {
-                    const updated = { ...payments, cash: checked }
-                    setPayments(updated)
-                    saveSettings(rates, services, updated)
+                    lastLocalMutationAtRef.current = Date.now()
+                    setPayments((prev) => {
+                      const updated = { ...prev, cash: checked }
+                      saveSettings(rates, services, updated)
+                      return updated
+                    })
                   }}
                 />
                 <ToggleRow
@@ -1817,9 +1854,12 @@ function PrinterSettingsPanel({
                   subtitle="Generates UPI QR with student reference ID, merchant UPI ID, and exact amount"
                   checked={payments.upi}
                   onChange={(checked) => {
-                    const updated = { ...payments, upi: checked }
-                    setPayments(updated)
-                    saveSettings(rates, services, updated)
+                    lastLocalMutationAtRef.current = Date.now()
+                    setPayments((prev) => {
+                      const updated = { ...prev, upi: checked }
+                      saveSettings(rates, services, updated)
+                      return updated
+                    })
                   }}
                 />
                 <div style={{ marginTop: "16px", padding: "16px", border: "1.5px solid #bfdbfe", borderRadius: "10px", background: "#eff6ff" }}>
@@ -3531,8 +3571,11 @@ export default function App() {
     return Array.from(map.values())
   }, [livePrinters, localPrinters, liveShop])
 
+  const shopToggleLockUntilRef = useRef<number>(0)
+
   // Sync shopOpen and closedSince from live feed whenever changed on server
   useEffect(() => {
+    if (Date.now() < shopToggleLockUntilRef.current) return
     if (liveShop && typeof liveShop.open !== "undefined") {
       setShopOpen(liveShop.open !== false)
       setClosedSince(liveShop.closedSince || liveShop.closed_since || null)
@@ -3543,6 +3586,7 @@ export default function App() {
   const handleToggleShopOpen = async (targetOpen: boolean) => {
     const prevOpen = shopOpen
     const prevClosedSince = closedSince
+    shopToggleLockUntilRef.current = Date.now() + 3500
     setShopOpen(targetOpen)
     setClosedSince(targetOpen ? null : Math.floor(Date.now() / 1000))
     try {
@@ -3553,6 +3597,7 @@ export default function App() {
       }
       await refreshLive()
     } catch (err: any) {
+      shopToggleLockUntilRef.current = 0
       setShopOpen(prevOpen)
       setClosedSince(prevClosedSince)
       alert(`Failed to update shop status: ${err.message || 'Network error'}`)

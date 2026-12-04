@@ -347,23 +347,27 @@ router.get('/live', async (req, res) => {
         const settingsRows = await zcql.executeZCQLQuery(`SELECT * FROM shop_settings WHERE id = 'default' LIMIT 1`);
         if (settingsRows && settingsRows.length > 0) {
           const s = settingsRows[0].shop_settings;
-          const sInfo = typeof s.shop_info === 'string' ? JSON.parse(s.shop_info || '{}') : (s.shop_info || {});
-          rawShop = {
-            version: Number(s.version || mem.version || 1),
-            open: s.open !== false && String(s.open) !== 'false',
-            paused: sInfo.paused !== undefined ? Boolean(sInfo.paused) : (s.paused === true || String(s.paused) === 'true'),
-            hours_enabled: sInfo.hours_enabled !== undefined ? Boolean(sInfo.hours_enabled) : (s.hours_enabled === true || String(s.hours_enabled) === 'true' || s.open_by_hours === true),
-            closed_since: sInfo.closed_since !== undefined ? (sInfo.closed_since ? Number(sInfo.closed_since) : null) : (s.closed_since ? Number(s.closed_since) : null),
-            override_until: sInfo.override_until ? Number(sInfo.override_until) : (s.override_until ? Number(s.override_until) : null),
-            announcement: s.announcement || '',
-            delete_delay_minutes: Number(s.delete_delay_minutes || 5),
-            mixed_colour_mode: s.mixed_colour_mode || 'split',
-            rates: typeof s.rates === 'string' ? JSON.parse(s.rates || '{}') : s.rates || rawShop.rates,
-            services: typeof s.services === 'string' ? JSON.parse(s.services || '{}') : s.services || {},
-            payments: typeof s.payments === 'string' ? JSON.parse(s.payments || '{}') : s.payments || rawShop.payments,
-            shop_info: sInfo,
-            printer_mapping: sInfo.printer_mapping || {}
-          };
+          const dbVersion = Number(s.version || 0);
+          const memVersion = Number(mem.version || 0);
+          if (!memVersion || dbVersion >= memVersion) {
+            const sInfo = typeof s.shop_info === 'string' ? JSON.parse(s.shop_info || '{}') : (s.shop_info || {});
+            rawShop = {
+              version: Number(s.version || mem.version || 1),
+              open: s.open !== false && String(s.open) !== 'false',
+              paused: sInfo.paused !== undefined ? Boolean(sInfo.paused) : (s.paused === true || String(s.paused) === 'true'),
+              hours_enabled: sInfo.hours_enabled !== undefined ? Boolean(sInfo.hours_enabled) : (s.hours_enabled === true || String(s.hours_enabled) === 'true' || s.open_by_hours === true),
+              closed_since: sInfo.closed_since !== undefined ? (sInfo.closed_since ? Number(sInfo.closed_since) : null) : (s.closed_since ? Number(s.closed_since) : null),
+              override_until: sInfo.override_until ? Number(sInfo.override_until) : (s.override_until ? Number(s.override_until) : null),
+              announcement: s.announcement || '',
+              delete_delay_minutes: Number(s.delete_delay_minutes || 5),
+              mixed_colour_mode: s.mixed_colour_mode || 'split',
+              rates: typeof s.rates === 'string' ? JSON.parse(s.rates || '{}') : s.rates || rawShop.rates,
+              services: typeof s.services === 'string' ? JSON.parse(s.services || '{}') : s.services || {},
+              payments: typeof s.payments === 'string' ? JSON.parse(s.payments || '{}') : s.payments || rawShop.payments,
+              shop_info: sInfo,
+              printer_mapping: sInfo.printer_mapping || {}
+            };
+          }
         }
       } catch (_) {}
     }
@@ -862,7 +866,7 @@ router.post('/orders/:id/collect-cash', async (req, res) => {
     });
 
     if (global.__printbk_invalidateCachedQueue) {
-      await global.__printbk_invalidateCachedQueue(catalystApp);
+      await global.__printbk_invalidateCachedQueue(catalystApp, 'all');
     }
     if (global.__printbk_epochs) {
       global.__printbk_epochs._loadedConfigAt = now;
@@ -1202,7 +1206,7 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
     });
 
     if (global.__printbk_invalidateCachedQueue) {
-      await global.__printbk_invalidateCachedQueue(catalystApp);
+      await global.__printbk_invalidateCachedQueue(catalystApp, 'all');
     }
     if (global.__printbk_epochs) {
       global.__printbk_epochs._loadedConfigAt = now;
@@ -1364,7 +1368,7 @@ router.post('/orders/:id/reject', async (req, res) => {
     }
 
     if (global.__printbk_invalidateCachedQueue) {
-      await global.__printbk_invalidateCachedQueue(catalystApp);
+      await global.__printbk_invalidateCachedQueue(catalystApp, 'all');
     }
     if (global.__printbk_epochs) {
       global.__printbk_epochs._loadedConfigAt = now;
@@ -1866,7 +1870,7 @@ router.all(['/settings', '/settings/update'], authenticateStaff, async (req, res
     const effective = computeEffectiveShopStatus(mem, now);
 
     if (global.__printbk_invalidateCachedQueue) {
-      await global.__printbk_invalidateCachedQueue(catalystApp);
+      await global.__printbk_invalidateCachedQueue(catalystApp, 'all');
     }
     if (global.__printbk_epochs) {
       global.__printbk_epochs._loadedConfigAt = now;

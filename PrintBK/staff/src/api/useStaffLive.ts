@@ -199,13 +199,13 @@ export function useStaffLive(): UseStaffLiveReturn {
       } else if (isHidden || !shopOpenRef.current) {
         delay = 60000 // Window hidden or shop closed: minimal 60s keepalive
       } else if (hasBusyPrintOrUpi) {
-        delay = 1800 // Snappy 1.8s updates while jobs are actively printing/claimed
+        delay = 1200 // Snappy 1.2s updates while jobs are actively printing/claimed
       } else if (activeItems.length > 0) {
-        delay = 4000 // Active awaiting cash/collection: 4s
-      } else if (idleAgeMs < 90000) {
-        delay = 5000 // Recently active operator: 5s response
+        delay = 2200 // Active awaiting cash/collection: 2.2s
+      } else if (idleAgeMs < 120000) {
+        delay = 3000 // Recently active operator: 3s response
       } else {
-        delay = 10000 // Quiet open counter cap: 10s max wait for incoming orders
+        delay = 10000 // Quiet open counter cap: 10s max wait (0-DB ETag 304)
       }
 
       if (timeoutIdRef.current) {

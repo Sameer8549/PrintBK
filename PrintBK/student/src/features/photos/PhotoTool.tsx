@@ -28,14 +28,15 @@ function PhotoTool({
   const [isUploading, setIsUploading] = useState(false);
   const uploadPromiseRef = useRef<Promise<{ cloudId: string }> | null>(null);
 
-  const [ratio, setRatio] = useState("3:4");
-  const [fit, setFit] = useState("Fill");
+  const [ratio, setRatio] = useState("Original");
+  const [fit, setFit] = useState("Fit");
   const [rotation, setRotation] = useState(0);
-  const [zoom, setZoom] = useState(42);
+  const [zoom, setZoom] = useState(0);
   const [selectedSlot, setSelectedSlot] = useState(0);
   const [filledAll, setFilledAll] = useState(true);
   const [photoSrc, setPhotoSrc] = useState("");
   const [slotPhotos, setSlotPhotos] = useState<string[]>([]);
+  const [slotDims, setSlotDims] = useState<Record<number, { width: number; height: number }>>({});
   const [slotTransforms, setSlotTransforms] = useState<Record<number, {
     fit?: string;
     rotation?: number;
@@ -171,7 +172,21 @@ function PhotoTool({
       y: 0
     });
     if (layouts[value]?.ratio === "3:4") setRatio("3:4");
+    else setRatio("Original");
     notify(`${layouts[value]?.label || value} selected`);
+  };
+
+  const measureImageDims = (url: string, slotIdx: number) => {
+    const img = new Image();
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        setSlotDims(prev => ({
+          ...prev,
+          [slotIdx]: { width: img.naturalWidth, height: img.naturalHeight }
+        }));
+      }
+    };
+    img.src = url;
   };
 
   const openPhotoPickerForSlot = (slotIdx: number) => {
@@ -190,6 +205,7 @@ function PhotoTool({
     if (isCardLayout) {
       const file = incoming[0];
       const url = URL.createObjectURL(file);
+      measureImageDims(url, startSlot);
       if (startSlot === 1) {
         secondaryFileRef.current = file;
       } else {
@@ -213,6 +229,7 @@ function PhotoTool({
         ? (startSlot + idx) % maxCap
         : startSlot;
       const url = URL.createObjectURL(f);
+      measureImageDims(url, targetIdx);
       slotFilesRef.current[targetIdx] = f;
       nextSlotPhotos[targetIdx] = url;
       if (targetIdx === 0 || !rawFileRef.current) {
@@ -281,6 +298,8 @@ function PhotoTool({
     const sZoom = tr.zoom ?? zoom;
     const sRot = tr.rotation ?? rotation;
     return {
+      width: '100%',
+      height: '100%',
       objectFit: sFit === "Fit" ? "contain" : sFit === "Fill" ? "cover" : "fill",
       transform: `translate(${sOffset.x}px, ${sOffset.y}px) scale(${1 + sZoom / 180}) rotate(${sRot}deg)`,
       filter: colorMode === 'bw' ? 'grayscale(100%) contrast(1.15)' : 'none',
@@ -290,6 +309,44 @@ function PhotoTool({
       transition: 'filter 0.2s ease, transform 0.12s ease',
     };
   };
+
+  // Compute adaptive sheet aspect ratio so photo sheets fit natural portrait/landscape photos cleanly
+  const adaptiveSheetStyle = useMemo((): React.CSSProperties | undefined => {
+    const primaryDim = slotDims[0] || slotDims[selectedSlot] || null;
+    const primaryTr = slotTransforms[0] || {};
+    const pRot = primaryTr.rotation ?? rotation;
+    const isRotatedQuarter = pRot === 90 || pRot === 270;
+    const effRatio = primaryDim
+      ? (isRotatedQuarter ? primaryDim.height / primaryDim.width : primaryDim.width / primaryDim.height)
+      : null;
+    const sRatio = primaryTr.ratio ?? ratio;
+    const sFit = primaryTr.fit ?? fit;
+
+    const style: React.CSSProperties = {};
+    if (layout === "Custom") {
+      style.gridTemplateColumns = `repeat(${customColumns}, 1fr)`;
+      style.gridTemplateRows = `repeat(${customRows}, 1fr)`;
+    }
+
+    if (layout === "1" || layout === "Resume") {
+      if (sRatio === "3:4") style.aspectRatio = "3 / 4";
+      else if (sRatio === "1:1") style.aspectRatio = "1 / 1";
+      else if (sRatio === "4:5") style.aspectRatio = "4 / 5";
+      else if (sFit === "Fit" && effRatio) {
+        style.aspectRatio = String(Math.max(0.42, Math.min(2.35, effRatio)));
+      } else if (effRatio && effRatio > 1.05) {
+        style.aspectRatio = "1.414";
+      } else {
+        style.aspectRatio = "0.707";
+      }
+    } else if (layout === "4×6" || layout === "4x6") {
+      style.aspectRatio = effRatio && effRatio > 1.05 ? "1.5" : "0.667";
+    } else if ((layout === "2" || layout === "4" || layout === "Custom") && effRatio && effRatio > 1.08) {
+      style.aspectRatio = "1.414";
+    }
+
+    return Object.keys(style).length > 0 ? style : undefined;
+  }, [slotDims, selectedSlot, slotTransforms, rotation, ratio, fit, layout, customColumns, customRows]);
 
   return (
     <main className="page has-dock photo-page">
@@ -345,10 +402,7 @@ function PhotoTool({
             e.preventDefault();
             if (e.dataTransfer?.files?.length) importPhotos(e.dataTransfer.files);
           }}
-          style={layout === "Custom" ? {
-            gridTemplateColumns: `repeat(${customColumns}, 1fr)`,
-            gridTemplateRows: `repeat(${customRows}, 1fr)`
-          } : undefined}
+          style={adaptiveSheetStyle}
         >
           {Array.from({ length: config.slots }, (_, i) => {
             const explicitPhoto = isCardLayout ? cardPhotos[i] : slotPhotos[i];
@@ -356,6 +410,15 @@ function PhotoTool({
             const hasPhoto = Boolean(slotPhoto);
             const cellScale = slotTransforms[i]?.slotScale ?? (i === selectedSlot ? activeSlotScale : 100);
             const cellOffset = slotTransforms[i]?.offset ?? photoOffset;
+            const cellRatio = slotTransforms[i]?.ratio ?? ratio;
+            const slotRatioStyle: React.CSSProperties = {
+              transform: `scale(${cellScale / 100})`,
+              ...(config.slots > 1 && !isCardLayout && cellRatio && cellRatio !== "Original" ? {
+                aspectRatio: cellRatio === "3:4" ? "3 / 4" : cellRatio === "1:1" ? "1 / 1" : cellRatio === "4:5" ? "4 / 5" : undefined,
+                alignSelf: "center",
+                justifySelf: "center",
+              } : {}),
+            };
 
             return (
               <div
@@ -363,7 +426,7 @@ function PhotoTool({
                 role="button"
                 tabIndex={0}
                 className={`photo-slot ${i === selectedSlot ? "selected" : ""} ${hasPhoto ? "filled" : "empty"}`}
-                style={{ transform: `scale(${cellScale / 100})` }}
+                style={slotRatioStyle}
                 onClick={() => {
                   setSelectedSlot(i);
                   if (!hasPhoto) {
@@ -558,7 +621,13 @@ function PhotoTool({
             selected={activeFit}
             onSelect={v => {
               setFit(v);
-              updateSelectedSlotTransform({ fit: v });
+              if (v === "Fit") {
+                setZoom(0);
+                setPhotoOffset({ x: 0, y: 0 });
+                updateSelectedSlotTransform({ fit: v, zoom: 0, offset: { x: 0, y: 0 } });
+              } else {
+                updateSelectedSlotTransform({ fit: v });
+              }
             }}
           />
         </div>
@@ -699,6 +768,7 @@ function PhotoTool({
                     rotation,
                     photoOffset,
                     fit,
+                    ratio,
                     customRows,
                     customColumns,
                     slotScale,

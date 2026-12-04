@@ -18,11 +18,22 @@ function ReportUpload({
   const basket = useBasket();
   const addFile = useBasket(s => s.addFile);
   const isOpen = cfg.open !== false;
+  const isReportAvail = cfg.services?.report?.available !== false;
+  const isBwAvail = (cfg.services?.document_bw?.available !== false) && (cfg.services?.bw?.available !== false);
+  const isColourAvail = (cfg.services?.document_colour?.available !== false) && (cfg.services?.colour?.available !== false);
   const reportFiles = (basket.files || []).filter(f => Boolean((f as any).isReport));
 
   const handleUploadClick = () => {
     if (!isOpen) {
       notify(cfg.announcement || 'Shop is currently closed. Ordering is paused.');
+      return;
+    }
+    if (!isReportAvail) {
+      notify(cfg.services?.report?.reason || 'Report printing is temporarily unavailable today.');
+      return;
+    }
+    if (!isBwAvail && !isColourAvail) {
+      notify(cfg.services?.bw?.reason || cfg.services?.colour?.reason || 'Printing is temporarily unavailable today.');
       return;
     }
     browseAndAddFiles(go, addFile, { isReport: true });

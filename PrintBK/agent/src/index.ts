@@ -444,8 +444,8 @@ class PrintAgentDaemon {
           if (this.shopSettings?.open === false) {
             waitMs = 120000; // Shop closed: check at most every 2m
           } else {
-            // Active shop idle: 10s right after activity, easing to 30s steady-state (Counter IPC wakes in <5ms)
-            waitMs = emptyCycles <= 2 ? 10000 : 30000;
+            // Active shop idle: 3s right after activity, easing to 8s steady-state (Counter IPC wakes in <5ms)
+            waitMs = emptyCycles <= 2 ? 3000 : 8000;
           }
         }
       } catch (err: any) {

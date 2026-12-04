@@ -624,8 +624,11 @@ async function getEffectiveShopSettings(catalystApp, forceDb = false) {
       const rows = await zcql.executeZCQLQuery("SELECT * FROM shop_settings WHERE id = 'default' LIMIT 1");
       if (rows && rows.length > 0) {
         const s = rows[0].shop_settings;
-        activeMem.version = Number(s.version || activeMem.version || 1);
-        activeMem.open = s.open !== false && String(s.open) !== 'false';
+        const dbVersion = Number(s.version || 0);
+        const memVersion = Number(activeMem.version || 0);
+        if (!memVersion || dbVersion >= memVersion) {
+          activeMem.version = Number(s.version || activeMem.version || 1);
+          activeMem.open = s.open !== false && String(s.open) !== 'false';
         activeMem.paused = s.paused === true || String(s.paused) === 'true';
         activeMem.open_by_hours = s.open_by_hours === true || String(s.open_by_hours) === 'true' || s.hours_enabled === true || String(s.hours_enabled) === 'true';
         activeMem.hours_enabled = activeMem.open_by_hours;
@@ -669,6 +672,7 @@ async function getEffectiveShopSettings(catalystApp, forceDb = false) {
           }
         }
         activeMem.updated_at = Number(s.updated_at || activeMem.updated_at || now);
+        }
       }
       memEpochs._loadedConfigAt = now;
     } catch (_) {}
@@ -928,7 +932,10 @@ app.get(['/config', '/shop/config'], async (req, res) => {
   const updatedAt = Number(settings.updated_at || now);
   const upiFlag = settings.payments?.upi !== false ? 'u1' : 'u0';
   const cashFlag = settings.payments?.cash !== false ? 'c1' : 'c0';
-  const etag = `W/"v${version}-${updatedAt}-${effective.open ? 'open' : 'closed'}-${upiFlag}-${cashFlag}"`;
+  const svcSig = ['bw', 'document_bw', 'colour', 'document_colour', 'photos', 'report', 'rush']
+    .map(k => (settings.services?.[k]?.available === false ? '0' : '1'))
+    .join('');
+  const etag = `W/"v${version}-${updatedAt}-${effective.open ? 'open' : 'closed'}-${upiFlag}-${cashFlag}-${svcSig}"`;
 
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -962,7 +969,10 @@ app.get(['/config', '/shop/config'], async (req, res) => {
     services: settings.services || {
       document_bw: { available: true },
       document_colour: { available: true },
+      bw: { available: true },
+      colour: { available: true },
       photos: { available: true },
+      report: { available: true },
       binding_spiral: { available: true },
       binding_comb: { available: true },
       binding_staple: { available: true },

@@ -1410,6 +1410,7 @@ function FileCard({
   file,
   onUpdate,
   onRemove,
+  onAddMore,
   go,
   isOpen,
   onToggleOpen
@@ -1417,6 +1418,7 @@ function FileCard({
   file: PrintFile;
   onUpdate: (f: PrintFile) => void;
   onRemove: () => void;
+  onAddMore?: () => void;
   go?: (screen: Screen) => void;
   isOpen?: boolean;
   onToggleOpen?: () => void;
@@ -1774,14 +1776,12 @@ function FileCard({
       {/* ── Edit panel ── */}
       {open && (
         <div style={{ borderTop: '1.5px solid #e2e8f0', padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Live Document Preview (PDF / Images / PPTX / DOCX) */}
-          <DocumentPreview file={file} go={go} />
-
           {/* ══════════════════════════════════════════════════════════
               CASE 1: PHOTO SHEET SETTINGS
               ══════════════════════════════════════════════════════════ */}
           {isPhotoSheet && (
             <>
+              <DocumentPreview file={file} go={go} />
               {/* Copies (First) */}
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1, marginBottom: 8 }}>COPIES</div>
@@ -1849,130 +1849,14 @@ function FileCard({
           )}
 
           {/* ══════════════════════════════════════════════════════════
-              CASE 2: SINGLE-PAGE DOCUMENT / IMAGE SETTINGS
+              CASE 2 & 3: DOCUMENT & REPORT SETTINGS
+              Strict sequence: Copies -> 1-1/2-2 -> Colour/B&W -> Files Group -> Page Range -> Live Preview -> Actions
               ══════════════════════════════════════════════════════════ */}
-          {isSinglePageDoc && (
+          {(isSinglePageDoc || isMultiPageDoc) && (
             <>
-              {/* Copies (First) */}
+              {/* 1. Number of Copies */}
               <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1, marginBottom: 8 }}>COPIES</div>
-                <div style={{ display: 'inline-flex', alignItems: 'center', background: '#f1f5f9', borderRadius: 10, border: '1px solid #cbd5e1' }}>
-                  <button type="button" onClick={() => upd({ copies: Math.max(1, s.copies - 1) })} style={{ width: 44, height: 44, background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', fontWeight: 800 }}>−</button>
-                  <span style={{ minWidth: 40, textAlign: 'center', fontWeight: 800, fontSize: 16 }}>{s.copies}</span>
-                  <button type="button" onClick={() => upd({ copies: s.copies + 1 })} style={{ width: 44, height: 44, background: 'none', border: 'none', fontSize: 20, cursor: 'pointer', fontWeight: 800 }}>+</button>
-                </div>
-              </div>
-
-              {/* Colour (Default B&W) */}
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1, marginBottom: 8 }}>COLOUR MODE</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <button
-                    type="button"
-                    disabled={!isBwAvail}
-                    onClick={() => isBwAvail && upd({ colorMode: 'bw' })}
-                    style={{
-                      ...btn,
-                      padding: '10px 8px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      gap: 3,
-                      opacity: isBwAvail ? 1 : 0.45,
-                      cursor: isBwAvail ? 'pointer' : 'not-allowed',
-                      ...sel((s.colorMode ?? 'bw') === 'bw')
-                    }}
-                  >
-                    <span style={{ fontSize: 13, fontWeight: 800 }}>⬛ Black &amp; White</span>
-                    <span style={{ fontSize: 10, opacity: 0.8, fontWeight: 500 }}>
-                      {!isBwAvail ? 'Unavailable' : `₹${bwRate.toFixed(2)} per page · Default`}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isColourAvail}
-                    onClick={() => isColourAvail && upd({ colorMode: 'color' })}
-                    style={{
-                      ...btn,
-                      padding: '10px 8px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      gap: 3,
-                      opacity: isColourAvail ? 1 : 0.45,
-                      cursor: isColourAvail ? 'pointer' : 'not-allowed',
-                      ...sel(s.colorMode === 'color' || s.colorMode === 'colour')
-                    }}
-                  >
-                    <span style={{ fontSize: 13, fontWeight: 800 }}>🎨 Colour</span>
-                    <span style={{ fontSize: 10, opacity: 0.8, fontWeight: 500 }}>
-                      {!isColourAvail ? 'Unavailable' : `₹${colourRate.toFixed(2)} per page · Full Colour`}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Sides (1-1 / 2-2, Default 1-1) */}
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1, marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>PRINT SIDES</span>
-                  <span style={{ fontSize: 11, fontWeight: 800, color: s.sided === 'double' ? '#16a34a' : '#0f172a' }}>
-                    {s.sided === 'double' ? '2-2 · Back-to-Back (Duplex)' : '1-1 · Single Sided'}
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  {getSidedOptions(bwRate, duplexRate).map(opt => {
-                    const isSelected = (s.sided ?? 'single') === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => upd({ sided: opt.value })}
-                        style={{
-                          ...btn,
-                          padding: '10px 8px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                          gap: 3,
-                          ...sel(isSelected),
-                          boxShadow: isSelected ? '0 2px 8px rgba(11,16,32,0.18)' : 'none',
-                          transition: 'all 0.15s ease'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{
-                            fontSize: 11,
-                            fontWeight: 900,
-                            padding: '2px 6px',
-                            borderRadius: 4,
-                            background: isSelected ? '#3b82f6' : '#e2e8f0',
-                            color: isSelected ? '#fff' : '#0f172a',
-                            letterSpacing: 0.5
-                          }}>
-                            {opt.badge}
-                          </span>
-                          <span style={{ fontSize: 13, fontWeight: 800 }}>{opt.label}</span>
-                        </div>
-                        <span style={{ fontSize: 10, opacity: isSelected ? 0.9 : 0.75, fontWeight: 500 }}>
-                          {opt.sub}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </>
-          )}
-
-          {/* ══════════════════════════════════════════════════════════
-              CASE 3: MULTI-PAGE DOCUMENT SETTINGS
-              ══════════════════════════════════════════════════════════ */}
-          {isMultiPageDoc && (
-            <>
-              {/* Copies (First) */}
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8 }}>COPIES</div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8 }}>1 · COPIES</div>
                 <div style={{ display: 'inline-flex', alignItems: 'center', background: '#f3f4f6', borderRadius: 10, overflow: 'hidden', border: '1px solid #cbd5e1' }}>
                   <button type="button" onClick={() => upd({ copies: Math.max(1, s.copies - 1) })} style={{ width: 44, height: 44, background: 'none', border: 'none', fontSize: 22, cursor: 'pointer', lineHeight: 1 }}>−</button>
                   <span style={{ minWidth: 36, textAlign: 'center', fontWeight: 700, fontSize: 17 }}>{s.copies}</span>
@@ -1980,149 +1864,10 @@ function FileCard({
                 </div>
               </div>
 
-              {/* Colour (Default B&W) */}
-              <div>
-                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8 }}>COLOUR MODE</div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  {getColorOptions(bwRate, colourRate, isBwAvail, isColourAvail).map(opt => (
-                    <button
-                      key={opt.value}
-                      disabled={opt.disabled}
-                      onClick={() => !opt.disabled && upd({ colorMode: opt.value })}
-                      style={{
-                        ...btn,
-                        flex: 1,
-                        padding: '9px 4px',
-                        lineHeight: 1.3,
-                        opacity: opt.disabled ? 0.45 : 1,
-                        cursor: opt.disabled ? 'not-allowed' : 'pointer',
-                        ...sel((s.colorMode ?? 'bw') === opt.value || (opt.value === 'color' && s.colorMode === 'colour'))
-                      }}
-                    >
-                      {opt.label}<br /><span style={{ fontSize: 10, fontWeight: 400, opacity: 0.75 }}>{opt.sub}</span>
-                    </button>
-                  ))}
-                </div>
-
-                {/* Group File Colour / B&W Switcher for Merged Documents */}
-                {mergedSegments.length > 0 && isColourAvail && isBwAvail && (
-                  <div style={{ background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: 10, padding: 10, marginTop: 10 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                      <span style={{ fontSize: 10.5, fontWeight: 800, color: '#475569', letterSpacing: 0.6 }}>
-                        UPLOADED FILE GROUP COLOUR / B&amp;W
-                      </span>
-                      <span style={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>
-                        Tap any file to toggle
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {mergedSegments.map((seg) => {
-                        const segColorPages = new Set(s.colorPlan?.colorPages || []);
-                        const isAllDocColour = s.colorMode === 'color' || s.colorMode === 'colour';
-                        const isSegColour = isAllDocColour || (
-                          s.colorMode === 'custom' &&
-                          seg.endPage >= seg.startPage &&
-                          Array.from({ length: seg.endPage - seg.startPage + 1 }, (_, i) => seg.startPage + i)
-                            .every(p => segColorPages.has(p))
-                        );
-                        return (
-                          <div
-                            key={seg.id}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: 8,
-                              padding: '6px 8px',
-                              background: '#fff',
-                              borderRadius: 8,
-                              border: `1px solid ${isSegColour ? '#93c5fd' : '#e2e8f0'}`
-                            }}
-                          >
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {seg.name}
-                              </div>
-                              <div style={{ fontSize: 10, color: '#64748b' }}>
-                                p.{seg.startPage}–{seg.endPage} ({seg.contentPages} pg{seg.contentPages !== 1 ? 's' : ''})
-                                {seg.separatorPage ? ` · Blank sep p.${seg.separatorPage}` : ''}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => toggleSegmentColour(seg.startPage, seg.endPage)}
-                              style={{
-                                padding: '5px 10px',
-                                borderRadius: 7,
-                                border: 'none',
-                                fontSize: 11,
-                                fontWeight: 800,
-                                cursor: 'pointer',
-                                background: isSegColour ? '#2563eb' : '#0f172a',
-                                color: '#fff',
-                                flexShrink: 0
-                              }}
-                            >
-                              {isSegColour ? '🎨 Colour' : '⬛ B&W'}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Custom Colour Configuration */}
-                {s.colorMode === 'custom' && (
-                  <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>CUSTOM COLOUR PAGES</span>
-                      <span style={{ fontSize: 11, fontWeight: 800, color: '#2563eb', background: '#dbeafe', padding: '2px 8px', borderRadius: 6 }}>
-                        {(s.colorPlan?.colorPages || []).length} of {billableTotalPages} pages colour
-                      </span>
-                    </div>
-
-                    <div>
-                      <label style={{ fontSize: 11, color: '#64748b', display: 'block', marginBottom: 4 }}>
-                        Colour pages (e.g. 1, 5-7):
-                      </label>
-                      <input
-                        type="text"
-                        value={customRangeText}
-                        placeholder="e.g. 1, 5-7"
-                        onChange={e => handleCustomRangeInput(e.target.value)}
-                        onBlur={handleCustomRangeBlur}
-                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1.5px solid #cbd5e1', fontSize: 13, boxSizing: 'border-box' }}
-                      />
-                      {customRangeError && (
-                        <div style={{ fontSize: 11, color: '#dc2626', marginTop: 4 }}>
-                          {customRangeError}
-                        </div>
-                      )}
-                    </div>
-
-                    <div>
-                      <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', marginBottom: 6, letterSpacing: 0.5 }}>QUICK PRESETS</div>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        <button type="button" onClick={() => applyColorPreset([1])} style={presetBtn}>
-                          First page colour only
-                        </button>
-                        <button type="button" onClick={() => applyColorPreset([1, file.pages || 1])} style={presetBtn}>
-                          First &amp; last page colour
-                        </button>
-                        <button type="button" onClick={() => applyColorPreset([])} style={presetBtn}>
-                          Clear (All B&amp;W)
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Sides (1-1 / 2-2, Default 1-1) */}
+              {/* 2. Print Sides (1-1 / 2-2) */}
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>PRINT SIDES</span>
+                  <span>2 · PRINT SIDES (1-1 / 2-2)</span>
                   <span style={{ fontSize: 11, fontWeight: 800, color: s.sided === 'double' ? '#16a34a' : '#0f172a' }}>
                     {s.sided === 'double' ? '2-2 · Back-to-Back (Duplex)' : '1-1 · Single Sided'}
                   </span>
@@ -2223,13 +1968,249 @@ function FileCard({
                 </div>
               )}
 
-              {/* Page range */}
+              {/* 3. Colour / B&W */}
+              <div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8 }}>3 · COLOUR MODE (COLOUR / B&amp;W)</div>
+                {isMultiPageDoc ? (
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {getColorOptions(bwRate, colourRate, isBwAvail, isColourAvail).map(opt => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={opt.disabled}
+                        onClick={() => !opt.disabled && upd({ colorMode: opt.value })}
+                        style={{
+                          ...btn,
+                          flex: 1,
+                          padding: '9px 4px',
+                          lineHeight: 1.3,
+                          opacity: opt.disabled ? 0.45 : 1,
+                          cursor: opt.disabled ? 'not-allowed' : 'pointer',
+                          ...sel((s.colorMode ?? 'bw') === opt.value || (opt.value === 'color' && s.colorMode === 'colour'))
+                        }}
+                      >
+                        {opt.label}<br /><span style={{ fontSize: 10, fontWeight: 400, opacity: 0.75 }}>{opt.sub}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <button
+                      type="button"
+                      disabled={!isBwAvail}
+                      onClick={() => isBwAvail && upd({ colorMode: 'bw' })}
+                      style={{
+                        ...btn,
+                        padding: '10px 8px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 3,
+                        opacity: isBwAvail ? 1 : 0.45,
+                        cursor: isBwAvail ? 'pointer' : 'not-allowed',
+                        ...sel((s.colorMode ?? 'bw') === 'bw')
+                      }}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: 800 }}>⬛ Black &amp; White</span>
+                      <span style={{ fontSize: 10, opacity: 0.8, fontWeight: 500 }}>
+                        {!isBwAvail ? 'Unavailable' : `₹${bwRate.toFixed(2)} per page · Default`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isColourAvail}
+                      onClick={() => isColourAvail && upd({ colorMode: 'color' })}
+                      style={{
+                        ...btn,
+                        padding: '10px 8px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 3,
+                        opacity: isColourAvail ? 1 : 0.45,
+                        cursor: isColourAvail ? 'pointer' : 'not-allowed',
+                        ...sel(s.colorMode === 'color' || s.colorMode === 'colour')
+                      }}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: 800 }}>🎨 Colour</span>
+                      <span style={{ fontSize: 10, opacity: 0.8, fontWeight: 500 }}>
+                        {!isColourAvail ? 'Unavailable' : `₹${colourRate.toFixed(2)} per page · Full Colour`}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Custom Colour Configuration (when Custom is active) */}
+                {isMultiPageDoc && s.colorMode === 'custom' && (
+                  <div style={{ background: '#f8fafc', border: '1.5px solid #cbd5e1', borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#475569' }}>CUSTOM COLOUR PAGES</span>
+                      <span style={{ fontSize: 11, fontWeight: 800, color: '#2563eb', background: '#dbeafe', padding: '2px 8px', borderRadius: 6 }}>
+                        {(s.colorPlan?.colorPages || []).length} of {billableTotalPages} pages colour
+                      </span>
+                    </div>
+
+                    <div>
+                      <label style={{ fontSize: 11, color: '#64748b', display: 'block', marginBottom: 4 }}>
+                        Colour pages (e.g. 1, 5-7):
+                      </label>
+                      <input
+                        type="text"
+                        value={customRangeText}
+                        placeholder="e.g. 1, 5-7"
+                        onChange={e => handleCustomRangeInput(e.target.value)}
+                        onBlur={handleCustomRangeBlur}
+                        style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1.5px solid #cbd5e1', fontSize: 13, boxSizing: 'border-box' }}
+                      />
+                      {customRangeError && (
+                        <div style={{ fontSize: 11, color: '#dc2626', marginTop: 4 }}>
+                          {customRangeError}
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <div style={{ fontSize: 10, fontWeight: 700, color: '#94a3b8', marginBottom: 6, letterSpacing: 0.5 }}>QUICK PRESETS</div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button type="button" onClick={() => applyColorPreset([1])} style={presetBtn}>
+                          First page colour only
+                        </button>
+                        <button type="button" onClick={() => applyColorPreset([1, file.pages || 1])} style={presetBtn}>
+                          First &amp; last page colour
+                        </button>
+                        <button type="button" onClick={() => applyColorPreset([])} style={presetBtn}>
+                          Clear (All B&amp;W)
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. Upload Files Group (Merged segments or per-file Report group) */}
+              {(mergedSegments.length > 0 || Boolean((file as any).isReport)) && (
+                <div style={{ background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: 10, padding: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, color: '#475569', letterSpacing: 0.6 }}>
+                      {Boolean((file as any).isReport) ? '4 · REPORT FILE GROUP' : '4 · UPLOADED FILES GROUP'}
+                    </span>
+                    <span style={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>
+                      {mergedSegments.length > 0 && isColourAvail && isBwAvail
+                        ? 'Tap any file to toggle Colour / B&W'
+                        : Boolean((file as any).isReport)
+                          ? 'Separate per-file Report'
+                          : `${mergedSegments.length} file${mergedSegments.length !== 1 ? 's' : ''}`}
+                    </span>
+                  </div>
+                  {mergedSegments.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {mergedSegments.map((seg) => {
+                        const segColorPages = new Set(s.colorPlan?.colorPages || []);
+                        const isAllDocColour = s.colorMode === 'color' || s.colorMode === 'colour';
+                        const isSegColour = isAllDocColour || (
+                          s.colorMode === 'custom' &&
+                          seg.endPage >= seg.startPage &&
+                          Array.from({ length: seg.endPage - seg.startPage + 1 }, (_, i) => seg.startPage + i)
+                            .every(p => segColorPages.has(p))
+                        );
+                        return (
+                          <div
+                            key={seg.id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              padding: '6px 8px',
+                              background: '#fff',
+                              borderRadius: 8,
+                              border: `1px solid ${isSegColour ? '#93c5fd' : '#e2e8f0'}`
+                            }}
+                          >
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {seg.name}
+                              </div>
+                              <div style={{ fontSize: 10, color: '#64748b' }}>
+                                p.{seg.startPage}–{seg.endPage} ({seg.contentPages} pg{seg.contentPages !== 1 ? 's' : ''})
+                                {seg.separatorPage ? ` · Blank sep p.${seg.separatorPage}` : ''}
+                              </div>
+                            </div>
+                            {isColourAvail && isBwAvail && (
+                              <button
+                                type="button"
+                                onClick={() => toggleSegmentColour(seg.startPage, seg.endPage)}
+                                style={{
+                                  padding: '5px 10px',
+                                  borderRadius: 7,
+                                  border: 'none',
+                                  fontSize: 11,
+                                  fontWeight: 800,
+                                  cursor: 'pointer',
+                                  background: isSegColour ? '#2563eb' : '#0f172a',
+                                  color: '#fff',
+                                  flexShrink: 0
+                                }}
+                              >
+                                {isSegColour ? '🎨 Colour' : '⬛ B&W'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '6px 8px',
+                        background: '#fff',
+                        borderRadius: 8,
+                        border: `1px solid ${s.colorMode === 'color' || s.colorMode === 'colour' ? '#93c5fd' : '#e2e8f0'}`
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {file.name}
+                        </div>
+                        <div style={{ fontSize: 10, color: '#64748b' }}>
+                          {billableTotalPages} pg{billableTotalPages !== 1 ? 's' : ''} · {s.sided === 'double' ? '2-2 Back-to-Back' : '1-1 Single'} · ×{s.copies}
+                        </div>
+                      </div>
+                      {isColourAvail && isBwAvail && (
+                        <button
+                          type="button"
+                          onClick={() => upd({ colorMode: s.colorMode === 'color' || s.colorMode === 'colour' ? 'bw' : 'color' })}
+                          style={{
+                            padding: '5px 10px',
+                            borderRadius: 7,
+                            border: 'none',
+                            fontSize: 11,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            background: (s.colorMode === 'color' || s.colorMode === 'colour') ? '#2563eb' : '#0f172a',
+                            color: '#fff',
+                            flexShrink: 0
+                          }}
+                        >
+                          {(s.colorMode === 'color' || s.colorMode === 'colour') ? '🎨 Colour' : '⬛ B&W'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* 5. Page Range */}
               <div>
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                  <span>PAGE RANGE</span>
+                  <span>5 · PAGE RANGE</span>
                   <span style={{ color: '#0f172a', fontWeight: 800 }}>
                     {(s.range ?? 'all') === 'all'
-                      ? `All ${billableTotalPages} pages`
+                      ? `All ${billableTotalPages} page${billableTotalPages !== 1 ? 's' : ''}`
                       : `${selectedBillableCount} of ${billableTotalPages} pages`}
                   </span>
                 </div>
@@ -2294,38 +2275,69 @@ function FileCard({
                   </div>
                 )}
               </div>
+
+              {/* 6. Live Document Preview (placed AFTER settings & page range) */}
+              <div>
+                <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8 }}>6 · DOCUMENT PREVIEW</div>
+                <DocumentPreview file={file} go={go} />
+              </div>
             </>
           )}
 
-          {/* Bottom Action Row: Dedicated Delete on left, Single prominent Close on right */}
-          <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
-            <button
-              type="button"
-              onClick={onRemove}
-              style={{
-                flex: 1,
-                padding: '14px 12px',
-                background: '#fee2e2',
-                color: '#dc2626',
-                border: '1.5px solid #fecaca',
-                borderRadius: 12,
-                fontWeight: 800,
-                fontSize: 14,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6
-              }}
-            >
-              Delete
-            </button>
+          {/* 7. Bottom Action Row: + Add more files, Delete, Done · Collapse */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {onAddMore && (
+                <button
+                  type="button"
+                  onClick={onAddMore}
+                  style={{
+                    flex: 1,
+                    padding: '12px 10px',
+                    background: Boolean((file as any).isReport) ? '#eff6ff' : '#f1f5f9',
+                    color: Boolean((file as any).isReport) ? '#1d4ed8' : '#0f172a',
+                    border: `1.5px solid ${Boolean((file as any).isReport) ? '#2563eb' : '#cbd5e1'}`,
+                    borderRadius: 12,
+                    fontWeight: 800,
+                    fontSize: 13,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6
+                  }}
+                >
+                  + Add {Boolean((file as any).isReport) ? 'Report' : 'More Files'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onRemove}
+                style={{
+                  flex: 1,
+                  padding: '12px 10px',
+                  background: '#fee2e2',
+                  color: '#dc2626',
+                  border: '1.5px solid #fecaca',
+                  borderRadius: 12,
+                  fontWeight: 800,
+                  fontSize: 13,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6
+                }}
+              >
+                Delete
+              </button>
+            </div>
             <button
               type="button"
               onClick={handleToggle}
               style={{
-                flex: 2,
-                padding: '14px 16px',
+                width: '100%',
+                padding: '13px 16px',
                 background: '#0f172a',
                 color: '#ffffff',
                 border: 'none',
@@ -2457,6 +2469,7 @@ function Basket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
                       removeFile(f.id);
                       notify('File removed from basket');
                     }}
+                    onAddMore={() => Boolean((f as any).isReport) ? handleAddMoreReports() : handleAddMore()}
                     go={go}
                     isOpen={isThisCardOpen}
                     onToggleOpen={() => {

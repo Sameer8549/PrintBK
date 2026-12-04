@@ -68,6 +68,7 @@ const DEFAULT_EXTENDED_CONFIG: ExtendedShopConfig = {
     bw: { available: true },
     colour: { available: true },
     photos: { available: true },
+    report: { available: true },
     binding_spiral: { available: true },
     binding_comb: { available: true },
     binding_staple: { available: true },
@@ -217,7 +218,7 @@ export function initShopConfigPolling() {
   // Immediate initial fetch
   useShopConfig.getState().fetchConfig();
 
-  // 30-second visible keepalive (down from 1s — 30x fewer cloud invocations, uses 0-DB ETag 304)
+  // 30-second visible keepalive (0-DB ETag 304; also refreshes immediately on focus/visibility/route/checkout)
   setInterval(() => {
     if (document.visibilityState === 'visible') {
       useShopConfig.getState().fetchConfig();
