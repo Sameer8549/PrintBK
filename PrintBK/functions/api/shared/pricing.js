@@ -34,16 +34,18 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
             const paper = s.paper ?? 'A4';
             const layout = file.photoLayout || 'Passport 8-up';
             // Base layout rate resolution:
-            // 1. file.photoUnitPrice (explicit user edit / preset)
-            // 2. config.rates for layout (photoPassport, photo4x6, photoRates)
-            // 3. DEFAULT_PHOTO_LAYOUT_RATES[layout]
+            // 1. file.photoUnitPrice (explicit A4 photo unit price)
+            // 2. Unified A4 photo rate (config.rates.photoA4) when explicitly configured
+            // 3. Layout-specific legacy fallback (photoPassport, photo4x6, photoRates)
             let baseRate = (typeof file.photoUnitPrice === 'number' && file.photoUnitPrice > 0)
                 ? file.photoUnitPrice
-                : (layout === 'Passport 8-up' && config.rates.photoPassport)
-                    ? config.rates.photoPassport
-                    : (layout === '4×6' && config.rates.photo4x6)
-                        ? config.rates.photo4x6
-                        : (config.rates.photoRates?.[layout] ?? exports.DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);
+                : (typeof config.rates.photoA4 === 'number' && config.rates.photoA4 > 0)
+                    ? config.rates.photoA4
+                    : (layout === 'Passport 8-up' && config.rates.photoPassport)
+                        ? config.rates.photoPassport
+                        : (layout === '4×6' && config.rates.photo4x6)
+                            ? config.rates.photo4x6
+                            : (config.rates.photoRates?.[layout] ?? exports.DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);
             // Black & white discount: 50% of color rate (minimum ₹5)
             const unitPrice = (colorMode === 'bw')
                 ? Math.max(5, Math.round(baseRate * 0.5))

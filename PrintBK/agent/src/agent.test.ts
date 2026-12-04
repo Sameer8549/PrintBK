@@ -60,10 +60,10 @@ async function runUnitTests() {
   assert.strictEqual(colourPart.pageCount, 1);
   assert.deepStrictEqual(colourPart.pagesList, [2]);
 
-  // B&W part has 2 content pages + 1 combine slip inserted = 3 pages in PDF
+  // B&W part has 2 clean content pages (zero combine slip inserted)
   const bwDocLoaded = await PDFDocument.load(bwPart.pdfBytes);
-  assert.strictEqual(bwDocLoaded.getPageCount(), 3);
-  console.log('  ✓ Colour plan splitting produced separate colour & B&W parts with combine slip');
+  assert.strictEqual(bwDocLoaded.getPageCount(), 2);
+  console.log('  ✓ Colour plan splitting produced clean separate colour & B&W parts without combine slip');
 
   // B. Unified colour mode (all pages sent to colour printer)
   const unifiedResult = await processDocumentLayout(

@@ -5,10 +5,15 @@ export function cleanJobFiles(filePaths: string[]): void {
   for (const fp of filePaths) {
     try {
       if (fp && fs.existsSync(fp)) {
-        fs.unlinkSync(fp);
+        const st = fs.statSync(fp);
+        if (st.isDirectory()) {
+          fs.rmSync(fp, { recursive: true, force: true });
+        } else {
+          fs.unlinkSync(fp);
+        }
       }
     } catch (err: any) {
-      console.warn(`[Sweeper] Failed to immediately delete temp file ${fp}: ${err.message}`);
+      console.warn(`[Sweeper] Failed to immediately delete temp path ${fp}: ${err.message}`);
     }
   }
 }

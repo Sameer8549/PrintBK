@@ -57,16 +57,18 @@ export function priceOrder(basket: Basket, config: ShopConfig = defaultShopConfi
       const layout = (file as any).photoLayout || 'Passport 8-up';
 
       // Base layout rate resolution:
-      // 1. file.photoUnitPrice (explicit user edit / preset)
-      // 2. config.rates for layout (photoPassport, photo4x6, photoRates)
-      // 3. DEFAULT_PHOTO_LAYOUT_RATES[layout]
+      // 1. file.photoUnitPrice (explicit A4 photo unit price)
+      // 2. Unified A4 photo rate (config.rates.photoA4) when explicitly configured
+      // 3. Layout-specific legacy fallback (photoPassport, photo4x6, photoRates)
       let baseRate = (typeof (file as any).photoUnitPrice === 'number' && (file as any).photoUnitPrice > 0)
         ? (file as any).photoUnitPrice
-        : (layout === 'Passport 8-up' && (config.rates as any).photoPassport)
-          ? (config.rates as any).photoPassport
-          : (layout === '4×6' && (config.rates as any).photo4x6)
-            ? (config.rates as any).photo4x6
-            : ((config.rates as any).photoRates?.[layout] ?? DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);
+        : (typeof (config.rates as any).photoA4 === 'number' && (config.rates as any).photoA4 > 0)
+          ? (config.rates as any).photoA4
+          : (layout === 'Passport 8-up' && (config.rates as any).photoPassport)
+            ? (config.rates as any).photoPassport
+            : (layout === '4×6' && (config.rates as any).photo4x6)
+              ? (config.rates as any).photo4x6
+              : ((config.rates as any).photoRates?.[layout] ?? DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);
 
       // Black & white discount: 50% of color rate (minimum ₹5)
       const unitPrice = (colorMode === 'bw')

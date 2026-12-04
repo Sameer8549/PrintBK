@@ -14,6 +14,7 @@ export interface PrintSettings {
   range?: string;
   tray?: string;
   scale?: 'fit' | 'shrink' | 'noscale';
+  docTitle?: string;
 }
 
 export function buildSumatraSettings(settings: PrintSettings): string {
@@ -127,6 +128,89 @@ export async function executeTcpIpRawPrint(
   return { success: true, stdout: `Sent ${payload.length} bytes over TCP ${ip}:${port}`, stderr: '' };
 }
 
+async function tryRenameWindowsSpoolJob(
+  printerName: string,
+  matchFragment: string,
+  docTitle: string
+): Promise<void> {
+  if (process.platform !== 'win32' || !printerName || !docTitle) return;
+  const escapedPrinter = printerName.replace(/'/g, "''");
+  const escapedMatch = matchFragment.replace(/'/g, "''");
+  const escapedTitle = docTitle.replace(/'/g, "''");
+
+  const psScript = `
+$printer = '${escapedPrinter}'
+$matchFrag = '${escapedMatch}'
+$newTitle = '${escapedTitle}'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class PrintBKSpoolRenamer {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct JOB_INFO_1 {
+    public uint JobId;
+    public string pPrinterName;
+    public string pMachineName;
+    public string pUserName;
+    public string pDocument;
+    public string pDatatype;
+    public string pStatus;
+    public uint Status;
+    public uint Priority;
+    public uint Position;
+    public uint TotalPages;
+    public uint PagesPrinted;
+    public short wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+  }
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool OpenPrinter(string pPrinterName, out IntPtr phPrinter, IntPtr pDefault);
+  [DllImport("winspool.drv", SetLastError = true)]
+  public static extern bool ClosePrinter(IntPtr hPrinter);
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool EnumJobs(IntPtr hPrinter, uint FirstJob, uint NoJobs, uint Level, IntPtr pJob, uint cbBuf, out uint pcbNeeded, out uint pcReturned);
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+  public static extern bool SetJob(IntPtr hPrinter, uint JobId, uint Level, IntPtr pJob, uint Command);
+  public static bool RenameMatching(string printerName, string fragment, string title) {
+    IntPtr h;
+    if (!OpenPrinter(printerName, out h, IntPtr.Zero)) return false;
+    try {
+      uint needed = 0, returned = 0;
+      EnumJobs(h, 0, 64, 1, IntPtr.Zero, 0, out needed, out returned);
+      if (needed == 0) return false;
+      IntPtr buf = Marshal.AllocHGlobal((int)needed);
+      try {
+        if (!EnumJobs(h, 0, 64, 1, buf, needed, out needed, out returned)) return false;
+        int structSize = Marshal.SizeOf<JOB_INFO_1>();
+        bool anyRenamed = false;
+        for (int i = 0; i < (int)returned; i++) {
+          IntPtr ptr = IntPtr.Add(buf, i * structSize);
+          var info = Marshal.PtrToStructure<JOB_INFO_1>(ptr);
+          if (!string.IsNullOrEmpty(info.pDocument) && info.pDocument.IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0) {
+            info.pDocument = title;
+            info.Position = 0;
+            IntPtr outBuf = Marshal.AllocHGlobal(structSize);
+            try {
+              Marshal.StructureToPtr(info, outBuf, false);
+              if (SetJob(h, info.JobId, 1, outBuf, 0)) anyRenamed = true;
+            } finally { Marshal.FreeHGlobal(outBuf); }
+          }
+        }
+        return anyRenamed;
+      } finally { Marshal.FreeHGlobal(buf); }
+    } finally { ClosePrinter(h); }
+  }
+}
+"@ -ErrorAction SilentlyContinue
+for ($i = 0; $i -lt 16; $i++) {
+  if ([PrintBKSpoolRenamer]::RenameMatching($printer, $matchFrag, $newTitle)) { break }
+  Start-Sleep -Milliseconds 60
+}
+`;
+  try {
+    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 4000 });
+  } catch (_) {}
+}
+
 export async function executeSumatraPrint(
   filePath: string,
   printerName: string,
@@ -148,9 +232,13 @@ export async function executeSumatraPrint(
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanName);
   const isDefaultTarget = !cleanName || cleanName === 'Default Printer' || isUuid || isGeneric;
   const targetArgs = isDefaultTarget ? ['-print-to-default'] : ['-print-to', cleanName];
+  const renamePromise = (settings.docTitle && !isDefaultTarget && !ipTarget?.ip)
+    ? tryRenameWindowsSpoolJob(cleanName, path.basename(filePath), settings.docTitle)
+    : Promise.resolve();
 
   try {
     const { stdout, stderr } = await execFileAsync(bin, [...targetArgs, '-print-settings', printSettings, '-silent', filePath], { timeout: 60000 });
+    await renamePromise.catch(() => {});
     return { success: true, stdout, stderr };
   } catch (err: any) {
     // 1. If targeted print failed due to driver rejecting advanced -print-settings, retry same printer with safe minimal options

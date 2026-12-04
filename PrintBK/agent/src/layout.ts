@@ -215,6 +215,7 @@ export async function processDocumentLayout(
 
       if (colourIndices.length > 0) {
         const colourDoc = await PDFDocument.create();
+        if (orderContext?.orderNumber) colourDoc.setTitle(`Order #${orderContext.orderNumber}`);
         const colourPages = await colourDoc.copyPages(processedDoc, colourIndices);
         colourPages.forEach(p => colourDoc.addPage(p));
 
@@ -233,34 +234,15 @@ export async function processDocumentLayout(
           pdfBytes: bytes,
           pageCount: colourIndices.length,
           pagesList: colourPageNums,
-          combineNote: `Colour portion: ${colourPageNums.length} page(s) [${colourPageNums.join(', ')}]`
+          combineNote: `Colour: ${colourPageNums.length} page(s)`
         });
       }
 
       if (bwIndices.length > 0) {
         const bwDoc = await PDFDocument.create();
+        if (orderContext?.orderNumber) bwDoc.setTitle(`Order #${orderContext.orderNumber}`);
         const bwPages = await bwDoc.copyPages(processedDoc, bwIndices);
         bwPages.forEach(p => bwDoc.addPage(p));
-
-        // Insert combine instructions slip at the beginning if both parts exist
-        if (colourIndices.length > 0) {
-          const slipPage = bwDoc.insertPage(0, [595.28, 841.89]); // A4
-          const font = await bwDoc.embedFont(StandardFonts.HelveticaBold);
-          const regularFont = await bwDoc.embedFont(StandardFonts.Helvetica);
-
-          slipPage.drawText('PRINTBK COMBINE SLIP', { x: 50, y: 780, size: 24, font, color: rgb(0, 0, 0) });
-          slipPage.drawText(`Order: #${orderContext?.orderNumber || '----'} (Pickup: ${orderContext?.pickupCode || '----'})`, { x: 50, y: 740, size: 16, font: regularFont });
-          slipPage.drawText(`This document was split for economical counter printing:`, { x: 50, y: 710, size: 14, font: regularFont });
-          slipPage.drawText(`- B&W Pages: ${bwPageNums.length} page(s) on B&W Printer`, { x: 70, y: 685, size: 14, font: regularFont });
-          slipPage.drawText(`- Colour Pages: ${colourPageNums.length} page(s) on Colour Printer [pages: ${colourPageNums.join(', ')}]`, { x: 70, y: 660, size: 14, font: regularFont });
-          slipPage.drawText(`- Total Pages: ${finalPageCount} page(s) | Staple Reference: ${Math.ceil(finalPageCount / (effectiveSides === 'double' ? 2 : 1))} sheet(s)`, { x: 70, y: 635, size: 14, font });
-          slipPage.drawText(`Please combine these two batches before stapling/binding.`, { x: 50, y: 600, size: 14, font: regularFont });
-
-          // If printing duplex, pad the combine slip so student's real content starts on Sheet 2 Front
-          if (effectiveSides === 'double') {
-            bwDoc.insertPage(1, [595.28, 841.89]);
-          }
-        }
 
         // Duplex sheet boundary padding: ensure B&W portion finishes on a complete physical sheet
         if (effectiveSides === 'double' && bwDoc.getPageCount() % 2 !== 0) {
@@ -277,7 +259,7 @@ export async function processDocumentLayout(
           pdfBytes: bytes,
           pageCount: bwIndices.length,
           pagesList: bwPageNums,
-          combineNote: `B&W portion: ${bwPageNums.length} page(s) [combine with colour pages: ${colourPageNums.join(', ')}]`
+          combineNote: `B&W: ${bwPageNums.length} page(s)`
         });
       }
 

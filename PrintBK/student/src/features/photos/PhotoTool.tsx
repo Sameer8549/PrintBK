@@ -71,14 +71,7 @@ function PhotoTool({
   const shopRates = (shopConfig?.rates as any) || {};
   const isPhotoAvail = shopConfig.services?.photos?.available !== false;
 
-  const getLayoutBasePrice = (key: string, defaultVal: number) => {
-    if (key === "Passport 8-up" && typeof shopRates.photoPassport === 'number') return shopRates.photoPassport;
-    if (key === "4×6" && typeof shopRates.photo4x6 === 'number') return shopRates.photo4x6;
-    if (key === "8×8 Square" && typeof shopRates.photo8x10 === 'number') return shopRates.photo8x10;
-    if (key === "8×8 Square" && typeof shopRates.photo8x8 === 'number') return shopRates.photo8x8;
-    if (shopRates.photoRates && typeof shopRates.photoRates[key] === 'number') return shopRates.photoRates[key];
-    return defaultVal;
-  };
+  const a4PhotoPrice = Number(shopRates.photoA4 ?? shopRates.photo4x6 ?? 30);
 
   const layouts: Record<string, {
     slots: number;
@@ -90,71 +83,57 @@ function PhotoTool({
     "1": {
       slots: 1,
       className: "layout-one",
-      label: "Full-page photo",
-      price: getLayoutBasePrice("1", 10),
+      label: "One photo per A4 sheet",
+      price: a4PhotoPrice,
       ratio: "Auto"
     },
     "2": {
       slots: 2,
       className: "layout-two",
-      label: "Two large photos",
-      price: getLayoutBasePrice("2", 15),
+      label: "Two photos on A4",
+      price: a4PhotoPrice,
       ratio: "Auto"
     },
     "4": {
       slots: 4,
       className: "layout-four",
-      label: "Four equal photos",
-      price: getLayoutBasePrice("4", 20),
+      label: "Four photos on A4",
+      price: a4PhotoPrice,
       ratio: "Auto"
     },
     "Custom": {
       slots: customSlots,
       className: "layout-custom",
-      label: `${customColumns} × ${customRows} custom grid`,
-      price: getLayoutBasePrice("Custom", 20) + customSlots * 3,
+      label: `${customColumns} × ${customRows} custom A4 grid`,
+      price: a4PhotoPrice,
       ratio: ratio
     },
     "Passport 8-up": {
       slots: 8,
       className: "layout-passport",
-      label: "35 × 45 mm passport",
-      price: getLayoutBasePrice("Passport 8-up", 40),
+      label: "8 passport photos on A4",
+      price: a4PhotoPrice,
       ratio: "3:4"
-    },
-    "4×6": {
-      slots: 2,
-      className: "layout-4x6",
-      label: "Two 4 × 6 inch prints",
-      price: getLayoutBasePrice("4×6", 30),
-      ratio: "2:3"
-    },
-    "8×8 Square": {
-      slots: 1,
-      className: "layout-square",
-      label: "8 × 8 inch Square (20 × 20 cm)",
-      price: getLayoutBasePrice("8×8 Square", 30),
-      ratio: "1:1"
     },
     "ID card": {
       slots: 2,
       className: "layout-id",
-      label: "Front and back · 85.6 × 54 mm",
-      price: getLayoutBasePrice("ID card", 20),
+      label: "Front & back on A4 · 85.6 × 54 mm",
+      price: a4PhotoPrice,
       ratio: "Card"
     },
     "Aadhaar": {
       slots: 2,
       className: "layout-aadhaar",
-      label: "Front and back · exact size",
-      price: getLayoutBasePrice("Aadhaar", 20),
+      label: "Front & back on A4 · exact size",
+      price: a4PhotoPrice,
       ratio: "Card"
     },
     "Resume": {
       slots: 1,
       className: "layout-resume",
-      label: "One full A4 page",
-      price: getLayoutBasePrice("Resume", 10),
+      label: "Full A4 photo sheet",
+      price: a4PhotoPrice,
       ratio: "Auto"
     }
   };
@@ -166,14 +145,18 @@ function PhotoTool({
     setLayout(value);
     setSelectedSlot(0);
     setFilledAll(true);
+    setFit("Fit");
+    setZoom(0);
+    setRotation(0);
     setSlotScale(100);
     setPhotoOffset({
       x: 0,
       y: 0
     });
+    setSlotTransforms({});
     if (layouts[value]?.ratio === "3:4") setRatio("3:4");
     else setRatio("Original");
-    notify(`${layouts[value]?.label || value} selected`);
+    notify(`${layouts[value]?.label || value} selected · Default Fit mode`);
   };
 
   const measureImageDims = (url: string, slotIdx: number) => {
@@ -310,43 +293,32 @@ function PhotoTool({
     };
   };
 
-  // Compute adaptive sheet aspect ratio so photo sheets fit natural portrait/landscape photos cleanly
-  const adaptiveSheetStyle = useMemo((): React.CSSProperties | undefined => {
-    const primaryDim = slotDims[0] || slotDims[selectedSlot] || null;
-    const primaryTr = slotTransforms[0] || {};
-    const pRot = primaryTr.rotation ?? rotation;
-    const isRotatedQuarter = pRot === 90 || pRot === 270;
-    const effRatio = primaryDim
-      ? (isRotatedQuarter ? primaryDim.height / primaryDim.width : primaryDim.width / primaryDim.height)
-      : null;
-    const sRatio = primaryTr.ratio ?? ratio;
-    const sFit = primaryTr.fit ?? fit;
+  // Always preview physical A4 substrate aspect (landscape A4 or portrait A4) based on uploaded photo orientation
+  const primaryDim = slotDims[0] || slotDims[selectedSlot] || null;
+  const primaryTr = slotTransforms[0] || {};
+  const pRot = primaryTr.rotation ?? rotation;
+  const isPrimaryRotatedQuarter = pRot === 90 || pRot === 270;
+  const primaryEffRatio = primaryDim
+    ? (isPrimaryRotatedQuarter ? primaryDim.height / primaryDim.width : primaryDim.width / primaryDim.height)
+    : null;
+  const isLandscapeA4Sheet = Boolean(
+    primaryEffRatio && primaryEffRatio > 1.05 &&
+    (layout === "1" || layout === "Resume" || layout === "2" || layout === "4" || layout === "Custom")
+  );
 
-    const style: React.CSSProperties = {};
+  const adaptiveSheetStyle = useMemo((): React.CSSProperties => {
+    const style: React.CSSProperties = {
+      aspectRatio: isLandscapeA4Sheet ? "1.414" : "0.707",
+    };
     if (layout === "Custom") {
       style.gridTemplateColumns = `repeat(${customColumns}, 1fr)`;
       style.gridTemplateRows = `repeat(${customRows}, 1fr)`;
+    } else if (layout === "2" && isLandscapeA4Sheet) {
+      style.gridTemplateColumns = "repeat(2, 1fr)";
+      style.gridTemplateRows = "1fr";
     }
-
-    if (layout === "1" || layout === "Resume") {
-      if (sRatio === "3:4") style.aspectRatio = "3 / 4";
-      else if (sRatio === "1:1") style.aspectRatio = "1 / 1";
-      else if (sRatio === "4:5") style.aspectRatio = "4 / 5";
-      else if (sFit === "Fit" && effRatio) {
-        style.aspectRatio = String(Math.max(0.42, Math.min(2.35, effRatio)));
-      } else if (effRatio && effRatio > 1.05) {
-        style.aspectRatio = "1.414";
-      } else {
-        style.aspectRatio = "0.707";
-      }
-    } else if (layout === "4×6" || layout === "4x6") {
-      style.aspectRatio = effRatio && effRatio > 1.05 ? "1.5" : "0.667";
-    } else if ((layout === "2" || layout === "4" || layout === "Custom") && effRatio && effRatio > 1.08) {
-      style.aspectRatio = "1.414";
-    }
-
-    return Object.keys(style).length > 0 ? style : undefined;
-  }, [slotDims, selectedSlot, slotTransforms, rotation, ratio, fit, layout, customColumns, customRows]);
+    return style;
+  }, [isLandscapeA4Sheet, layout, customColumns, customRows]);
 
   return (
     <main className="page has-dock photo-page">
@@ -411,10 +383,37 @@ function PhotoTool({
             const cellScale = slotTransforms[i]?.slotScale ?? (i === selectedSlot ? activeSlotScale : 100);
             const cellOffset = slotTransforms[i]?.offset ?? photoOffset;
             const cellRatio = slotTransforms[i]?.ratio ?? ratio;
+            const cellFit = slotTransforms[i]?.fit ?? fit;
+            const cellRot = slotTransforms[i]?.rotation ?? rotation;
+            const cellDim = slotDims[i] || slotDims[0] || null;
+            const cellEffRatio = cellDim
+              ? ((cellRot === 90 || cellRot === 270) ? cellDim.height / cellDim.width : cellDim.width / cellDim.height)
+              : null;
+            const ratioValueMap: Record<string, number> = { "3:4": 0.75, "1:1": 1, "4:5": 0.8 };
+            const explicitAspect = ratioValueMap[cellRatio];
+
+            let singleFrameSizing: React.CSSProperties = {};
+            if ((layout === "1" || layout === "Resume") && !isCardLayout) {
+              const targetAspect = explicitAspect || (cellFit === "Fit" && cellEffRatio ? Math.max(0.42, Math.min(2.35, cellEffRatio)) : 0);
+              if (targetAspect > 0) {
+                const a4SheetAspect = isLandscapeA4Sheet ? 1.414 : 0.707;
+                singleFrameSizing = targetAspect >= a4SheetAspect
+                  ? { width: "100%", height: "auto", aspectRatio: String(targetAspect), alignSelf: "center", justifySelf: "center" }
+                  : { height: "100%", width: "auto", aspectRatio: String(targetAspect), alignSelf: "center", justifySelf: "center" };
+              } else {
+                singleFrameSizing = { width: "100%", height: "100%" };
+              }
+            }
+
             const slotRatioStyle: React.CSSProperties = {
               transform: `scale(${cellScale / 100})`,
-              ...(config.slots > 1 && !isCardLayout && cellRatio && cellRatio !== "Original" ? {
-                aspectRatio: cellRatio === "3:4" ? "3 / 4" : cellRatio === "1:1" ? "1 / 1" : cellRatio === "4:5" ? "4 / 5" : undefined,
+              ...singleFrameSizing,
+              ...(config.slots > 1 && !isCardLayout && explicitAspect ? {
+                aspectRatio: String(explicitAspect),
+                maxWidth: "100%",
+                maxHeight: "100%",
+                width: "auto",
+                height: "auto",
                 alignSelf: "center",
                 justifySelf: "center",
               } : {}),
@@ -596,6 +595,23 @@ function PhotoTool({
       )}
 
       <div className="tool-panel">
+        {config.slots > 1 && (
+          <div>
+            <label>Select cell <span>Editing Cell {selectedSlot + 1} of {config.slots}</span></label>
+            <div className="chip-row" style={{ flexWrap: 'wrap' }}>
+              {Array.from({ length: config.slots }, (_, cellIdx) => (
+                <button
+                  key={`cell-pick-${cellIdx}`}
+                  type="button"
+                  className={selectedSlot === cellIdx ? "active" : ""}
+                  onClick={() => setSelectedSlot(cellIdx)}
+                >
+                  {isCardLayout ? (cellIdx === 0 ? "Front" : "Back") : `Cell ${cellIdx + 1}`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div>
           <label>Crop ratio <span>Cell {selectedSlot + 1}</span></label>
           <div className="chip-row">
@@ -605,7 +621,7 @@ function PhotoTool({
                 type="button"
                 className={activeRatio === value ? "active" : ""}
                 onClick={() => {
-                  setRatio(value);
+                  if (config.slots <= 1) setRatio(value);
                   updateSelectedSlotTransform({ ratio: value });
                 }}
               >
@@ -620,10 +636,12 @@ function PhotoTool({
             values={["Fit", "Fill", "Stretch"]}
             selected={activeFit}
             onSelect={v => {
-              setFit(v);
+              if (config.slots <= 1) setFit(v);
               if (v === "Fit") {
-                setZoom(0);
-                setPhotoOffset({ x: 0, y: 0 });
+                if (config.slots <= 1) {
+                  setZoom(0);
+                  setPhotoOffset({ x: 0, y: 0 });
+                }
                 updateSelectedSlotTransform({ fit: v, zoom: 0, offset: { x: 0, y: 0 } });
               } else {
                 updateSelectedSlotTransform({ fit: v });
@@ -640,7 +658,7 @@ function PhotoTool({
             value={activeZoom}
             onChange={event => {
               const z = Number(event.target.value);
-              setZoom(z);
+              if (config.slots <= 1) setZoom(z);
               updateSelectedSlotTransform({ zoom: z });
             }}
           />
@@ -650,7 +668,7 @@ function PhotoTool({
             type="button"
             onClick={() => {
               const nextRot = (activeRotation + 90) % 360;
-              setRotation(nextRot);
+              if (config.slots <= 1) setRotation(nextRot);
               updateSelectedSlotTransform({ rotation: nextRot });
             }}
           >
@@ -732,9 +750,9 @@ function PhotoTool({
 
       <div className="bottom-dock">
         <div className="total-block">
-          <span>{layout ? `1 A4 sheet · ${config.slots} slot${config.slots !== 1 ? 's' : ''} · ${colorMode === 'bw' ? 'B&W' : 'Colour'}` : "Choose a layout"}</span>
+          <span>{layout ? `A4 Photo Sheet · ${config.slots} slot${config.slots !== 1 ? 's' : ''} · ${colorMode === 'bw' ? 'B&W' : 'Colour'}` : "Choose a layout"}</span>
           <b>₹{finalPrice}.00</b>
-          <small>{colorMode === 'bw' ? "50% B&W discount applied" : "Standard photo rate"}</small>
+          <small>{colorMode === 'bw' ? "A4 50% B&W photo rate" : "Unified A4 photo print rate"}</small>
         </div>
         <button
           type="button"
@@ -755,7 +773,7 @@ function PhotoTool({
               let finalPreviewUrl: string = photoSrc || slotPhotos.find(Boolean) || "";
 
               if (firstAvailableFile) {
-                notify("Generating Ultra HD 300 DPI photo sheet…");
+                notify("Generating Ultra HD 300 DPI A4 photo sheet…");
                 try {
                   const hdResult = await generateUltraHdPhotoSheet({
                     primaryFile: firstAvailableFile,
@@ -783,7 +801,7 @@ function PhotoTool({
 
               const pFile: PrintFile = {
                 id: fileId,
-                name: `Photo Sheet — ${config.label} (${colorMode === 'bw' ? 'B&W' : 'Colour'})`,
+                name: `A4 Photo Sheet — ${config.label} (${colorMode === 'bw' ? 'B&W' : 'Colour'})`,
                 size: targetFile?.size || 2048,
                 type: 'jpg',
                 pages: 1,
@@ -792,7 +810,7 @@ function PhotoTool({
                 settings: {
                   copies: 1,
                   colorMode: colorMode === 'bw' ? 'bw' : 'colour',
-                  paper: (layout === '4×6' || layout === '4x6') ? '4x6' : 'A4',
+                  paper: 'A4',
                   sided: 'single',
                   orientation: 'auto',
                   nUp: 1,

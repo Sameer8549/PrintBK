@@ -2,6 +2,27 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 
+function getCleanSpoolDir(fallbackWorkDir: string): string {
+  if (process.platform === 'win32') {
+    const baseProgData = process.env.ProgramData || 'C:\\ProgramData';
+    const candidate = path.join(baseProgData, 'PrintBK', 'Spool');
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      fs.accessSync(candidate, fs.constants.W_OK);
+      return candidate;
+    } catch (_) {}
+  }
+  return fallbackWorkDir;
+}
+
+function makeCleanOrderFilename(orderNumber: number | string | undefined, role: string, partIdx: number, totalParts: number): string {
+  const numStr = orderNumber ? String(orderNumber).replace(/[^a-zA-Z0-9_-]/g, '') : '';
+  const roleTag = role === 'colour' ? 'Colour' : role === 'photo' ? 'Photo' : 'BW';
+  const base = numStr ? `Order #${numStr}` : 'PrintBK Order';
+  const suffix = totalParts > 1 ? ` (${roleTag}-${partIdx})` : ` (${roleTag})`;
+  return `${base}${suffix}.pdf`;
+}
+
 interface PendingIpcFetch {
   resolve: (res: any) => void;
   reject: (err: Error) => void;
@@ -820,9 +841,14 @@ class PrintAgentDaemon {
 
           targetPrinter = resolvedPrinter || discoveredPrinters.find(p => p.isDefault)?.name || discoveredPrinters[0]?.name || 'Default Printer';
 
-          const partFile = path.join(this.config.workDir, `print_${job.id}_part_${partIdx}_${part.role}.pdf`);
+          const cleanSpoolBase = getCleanSpoolDir(this.config.workDir);
+          const spoolSubdir = path.join(cleanSpoolBase, `j_${String(job.id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}`);
+          fs.mkdirSync(spoolSubdir, { recursive: true });
+          const cleanDocName = makeCleanOrderFilename(item.order_number, part.role, partIdx, finalParts.length);
+          const partFile = path.join(spoolSubdir, cleanDocName);
           fs.writeFileSync(partFile, part.pdfBytes);
           tempJobFiles.push(partFile);
+          tempJobFiles.push(spoolSubdir);
 
           const duplexMode = part.duplex || (
             (baseSettings.sides === 'double' || baseSettings.sided === 'double')
@@ -830,24 +856,24 @@ class PrintAgentDaemon {
               : 'simplex'
           );
 
-          const isPhotoJob = part.role === 'photo' || (item.kind && item.kind.includes('photo')) || Boolean(baseSettings.isPhotoSheet);
-          let effectivePaper = 'A4';
-          if (isPhotoJob && (baseSettings.paper === 'Glossy' || baseSettings.paper === 'glossy' || baseSettings.paper === '4×6' || baseSettings.paper === '4x6' || baseSettings.photoSize === '4x6' || baseSettings.photoLayout?.includes('4x6') || baseSettings.photoLayout?.includes('4×6'))) {
-            effectivePaper = (baseSettings.photoSize === '4x6' || baseSettings.photoLayout?.includes('4x6') || baseSettings.photoLayout?.includes('4×6') || baseSettings.paper === '4x6' || baseSettings.paper === '4×6') ? '4x6' : 'A4';
-          }
+          // Shop stocks unified A4 paper across printers (including glossy A4 photo sheets)
+          const effectivePaper = 'A4';
+          const docTitle = item.order_number
+            ? `Order #${item.order_number}${finalParts.length > 1 ? ` (${part.role.toUpperCase()})` : ''}`
+            : cleanDocName.replace(/\.pdf$/i, '');
 
           const remainingCopies = Math.max(1, Number(part.copies || 1));
           const resolvedIpTarget = ipTarget || this.resolveIpTarget(targetPrinter);
           const groupKey = targetPrinter.toLowerCase();
           const bucket = queueGroups.get(groupKey) || [];
-          bucket.push({ partIdx, part, targetPrinter, partFile, duplexMode, effectivePaper, remainingCopies, resolvedIpTarget });
+          bucket.push({ partIdx, part, targetPrinter, partFile, duplexMode, effectivePaper, remainingCopies, resolvedIpTarget, docTitle } as any);
           queueGroups.set(groupKey, bucket);
         }
 
         await Promise.all(
           Array.from(queueGroups.values()).map(async (group) => {
-            for (const sp of group) {
-              logger.info(`[Agent] Spooling part #${sp.partIdx} role=${sp.part.role} printer="${sp.targetPrinter}" pages=${sp.part.pageCount} copies=${sp.remainingCopies} duplex=${sp.duplexMode}${sp.resolvedIpTarget ? ` ip=${sp.resolvedIpTarget.ip}:${sp.resolvedIpTarget.port}` : ''}`);
+            for (const sp of group as any[]) {
+              logger.info(`[Agent] Spooling part #${sp.partIdx} role=${sp.part.role} printer="${sp.targetPrinter}" pages=${sp.part.pageCount} copies=${sp.remainingCopies} duplex=${sp.duplexMode} docTitle="${sp.docTitle}"${sp.resolvedIpTarget ? ` ip=${sp.resolvedIpTarget.ip}:${sp.resolvedIpTarget.port}` : ''}`);
               for (let c = 0; c < sp.remainingCopies; c++) {
                 await executeSumatraPrint(
                   sp.partFile,
@@ -857,7 +883,8 @@ class PrintAgentDaemon {
                     duplex: sp.duplexMode,
                     color: (sp.part.role === 'colour' || sp.part.role === 'photo') ? 'color' : 'monochrome',
                     paper: sp.effectivePaper,
-                    scale: 'fit'
+                    scale: 'fit',
+                    docTitle: sp.docTitle
                   },
                   this.config.sumatraPath,
                   sp.resolvedIpTarget

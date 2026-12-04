@@ -431,22 +431,18 @@ h2 { font-size: 24px; line-height: 1.08; }
 .sheet-caption { padding-top: 10px; letter-spacing: 0; text-align: left; }
 .sheet-caption b { color: var(--ink-2); }
 .edit-hint { width: min(100%, 282px); margin: 9px auto 0; color: var(--muted); font-size: 9px; line-height: 1.4; text-align: center; }
-.photo-sheet { width: min(100%, 282px); aspect-ratio: .707; display: grid; gap: 8px; margin: 0 auto; padding: 17px; border: 1.5px solid var(--ink); background: white; box-shadow: 4px 4px 0 var(--ink); transition: aspect-ratio .2s ease; }
-.photo-sheet.layout-one { grid-template: 1fr / 1fr; }
+.photo-sheet { width: min(100%, 282px); aspect-ratio: .707; display: grid; gap: 8px; margin: 0 auto; padding: 14px; border: 1.5px solid var(--ink); background: white; box-shadow: 4px 4px 0 var(--ink); transition: aspect-ratio .2s ease; }
+.photo-sheet.layout-one { grid-template: 1fr / 1fr; place-items: center; }
 .photo-sheet.layout-two { grid-template: 1fr / repeat(2, 1fr); }
 .photo-sheet.layout-four { grid-template: repeat(2, 1fr) / repeat(2, 1fr); }
 .photo-sheet.layout-passport { grid-template: repeat(4, 1fr) / repeat(2, 1fr); }
-.photo-sheet.layout-4x6 { grid-template: 1fr / 1fr; align-items: center; }
-.photo-sheet.layout-4x6 > .photo-slot { width: 100%; height: 100%; }
 .photo-sheet.layout-id, .photo-sheet.layout-aadhaar { grid-template: repeat(2, 1fr) / 1fr; align-items: center; }
 .photo-sheet.layout-id > .photo-slot, .photo-sheet.layout-aadhaar > .photo-slot { width: 72%; aspect-ratio: 1.586; justify-self: center; }
-.photo-sheet.layout-resume { grid-template: 1fr / 1fr; }
-.photo-sheet.layout-resume > .photo-slot { width: 100%; height: 100%; justify-self: stretch; }
-.photo-sheet.layout-square { grid-template: 1fr / 1fr; align-items: center; justify-items: center; }
-.photo-sheet.layout-square > .photo-slot { width: 88%; aspect-ratio: 1 / 1; justify-self: center; align-self: center; }
+.photo-sheet.layout-resume { grid-template: 1fr / 1fr; place-items: center; }
 .photo-sheet.layout-custom { grid-template: repeat(3, 1fr) / repeat(3, 1fr); }
-.photo-slot { position: relative; min-width: 0; min-height: 0; display: grid; place-items: center; overflow: hidden; padding: 0; border: 1px solid #ccd3d0; background: #e5ebe8; touch-action: none; cursor: grab; transition: transform .18s ease, outline-color .18s ease; }
-.photo-slot.filled { background: #ffffff; }
+.photo-slot { position: relative; min-width: 0; min-height: 0; width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; padding: 0; border: 1.5px solid #0f172a; background: #ffffff; touch-action: none; cursor: grab; transition: transform .18s ease, outline-color .18s ease; }
+.photo-slot.empty { border: 1.5px dashed #94a3b8; background: #f8fafc; }
+.photo-slot.filled { border: 1.5px solid #0f172a; background: #ffffff; }
 .photo-slot:active { cursor: grabbing; }
 .photo-slot.empty { background: #f3f3f0; border-style: dashed; }
 .photo-slot img { width: 100%; height: 100%; display: block; pointer-events: none; transform-origin: center; transition: transform .12s ease, object-position .2s ease; will-change: transform; }

@@ -91,7 +91,7 @@ const tables: TableConfig[] = [
     title: "Black & White Documents",
     icon: "printer",
     meta: "B&W PRINTER",
-    columns: ["Uploaded", "Documents", "Pages", "Copies", "Sides", "Sheets"],
+    columns: ["Pages", "B&W", "Colour"],
     action: "print",
   },
   {
@@ -99,15 +99,15 @@ const tables: TableConfig[] = [
     title: "Colour Documents",
     icon: "colour",
     meta: "COLOUR PRINTER",
-    columns: ["Uploaded", "Documents", "Pages", "Colour pages", "Copies", "Sides", "Sheets"],
+    columns: ["Pages", "B&W", "Colour"],
     action: "print",
   },
   {
     id: "photos",
     title: "Photos",
     icon: "photo",
-    meta: "COLOUR PRINTER",
-    columns: ["Uploaded", "Preset", "Photos", "Sheet & layout", "Copies", "Paper to load", "Colour mode"],
+    meta: "A4 PHOTO PRINTER",
+    columns: ["Pages", "B&W", "Colour"],
     action: "print",
   },
   {
@@ -115,7 +115,7 @@ const tables: TableConfig[] = [
     title: "Reports",
     icon: "copy",
     meta: "B&W + COLOUR PRINTERS",
-    columns: ["Uploaded", "Report files", "Pages", "Sides", "B&W / Colour", "Sheets"],
+    columns: ["Pages", "B&W", "Colour"],
     action: "print",
   },
 ]
@@ -251,64 +251,41 @@ function mapLiveItemToJob(item: LiveItem): Job {
   if (Array.isArray(pld.values) && pld.values.length > 0) {
     values = pld.values
   } else {
-    const uploadedStr = formatUploadedWait(item.created_at)
-    const docName = pld.fileName || pld.originalFilename || (item as any).title || (pld.files && pld.files[0]?.name) || "Document"
-    const docCount = pld.fileCount || (pld.files && pld.files.length) || 1
-    const fileLabel = docCount > 1 ? `${docCount} files (${docName}...)` : docName
-    const docPages = pld.pagesTotal || pld.pages || (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || 0), 0) : 0) || 0
-    const isDuplex = Boolean(pld.duplex || pld.sides === "double" || pld.sided === "double")
-    const sidesStr = isDuplex ? "2-2 Double" : "1-1 Single"
-    const copiesStr = docCount > 1 ? "Per file" : String(pld.copies || 1)
-    const sheetsStr = String(pld.totalSheets || (Math.ceil((docPages || 1) / (isDuplex ? 2 : 1)) * Number(pld.copies || 1)))
+    const docPages = Number(pld.pagesTotal || pld.pages || (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || 0), 0) : 0) || 0)
+    const copiesMult = Math.max(1, Number(pld.copies || 1))
 
     switch (service) {
-      case "bw":
+      case "bw": {
+        const bwCnt = Number(pld.bwPagesCount ?? docPages) || 0
+        const tot = docPages || bwCnt || 1
+        values = [`${tot} page${tot === 1 ? "" : "s"}`, `${bwCnt} page${bwCnt === 1 ? "" : "s"}`, "0"]
+        break
+      }
+      case "colour": {
+        const colCnt = Number(pld.colourPagesCount ?? docPages) || 0
+        const bwCnt = Number(pld.bwPagesCount ?? Math.max(0, (docPages || colCnt) - colCnt)) || 0
+        const tot = docPages || (bwCnt + colCnt) || 1
+        values = [`${tot} page${tot === 1 ? "" : "s"}`, `${bwCnt} page${bwCnt === 1 ? "" : "s"}`, `${colCnt} page${colCnt === 1 ? "" : "s"}`]
+        break
+      }
+      case "photos": {
+        const sheetsCnt = Math.max(1, Number(pld.totalSheets || copiesMult || 1))
+        const isBwPhoto = String(pld.colourMode || pld.colorMode || "").toLowerCase().includes("bw") || String(pld.colourMode || "").toLowerCase().includes("b&w")
         values = [
-          uploadedStr,
-          fileLabel,
-          pld.pageRange || (docPages ? `${docPages} page${docPages > 1 ? "s" : ""}` : "—"),
-          copiesStr,
-          sidesStr,
-          sheetsStr,
+          `${sheetsCnt} A4 sheet${sheetsCnt === 1 ? "" : "s"}`,
+          isBwPhoto ? String(sheetsCnt) : "0",
+          isBwPhoto ? "0" : String(sheetsCnt),
         ]
         break
-      case "colour":
-        values = [
-          uploadedStr,
-          fileLabel,
-          pld.pageRange || (docPages ? `${docPages} page${docPages > 1 ? "s" : ""}` : "—"),
-          pld.colourPagesSummary || (pld.colourPagesCount ? `Colour: ${pld.colourPagesCount} pages` : "All colour"),
-          String(pld.copies || 1),
-          sidesStr,
-          sheetsStr,
-        ]
-        break
-      case "photos":
-        values = [
-          uploadedStr,
-          pld.preset || "Photo print",
-          pld.photoCount ? `${pld.photoCount} photos` : "1 photo",
-          pld.sheetLayout || "A4 · Standard",
-          String(pld.copies || 1),
-          pld.paperType || "Photo paper",
-          pld.colourMode || "Natural colour",
-        ]
-        break
+      }
       case "report": {
         const repBw = Number(pld.bwPagesCount || 0)
         const repCol = Number(pld.colourPagesCount || 0)
-        const repSplit = repCol > 0 && repBw > 0
-          ? `${repBw}p B&W + ${repCol}p Col`
-          : repCol > 0
-            ? `All Colour (${repCol}p)`
-            : `All B&W (${repBw || docPages}p)`
+        const tot = docPages || (repBw + repCol) || 1
         values = [
-          uploadedStr,
-          fileLabel,
-          pld.pageRange || (docPages ? `${docPages} page${docPages > 1 ? "s" : ""}` : "—"),
-          sidesStr,
-          repSplit,
-          sheetsStr,
+          `${tot} page${tot === 1 ? "" : "s"}`,
+          `${repBw} page${repBw === 1 ? "" : "s"}`,
+          `${repCol} page${repCol === 1 ? "" : "s"}`,
         ]
         break
       }
@@ -1032,9 +1009,10 @@ function PrinterSettingsPanel({
     a3: String(shop.rates?.a3 ?? (shop.rates?.paperMultipliers as any)?.A3 ?? "2"),
     legal: String(shop.rates?.legal ?? (shop.rates?.paperMultipliers as any)?.Legal ?? "1.25"),
     glossy: String(shop.rates?.glossy ?? (shop.rates?.paperMultipliers as any)?.Glossy ?? "2.0"),
-    photo4x6: String(shop.rates?.photo4x6 ?? "20.00"),
-    photo8x10: String(shop.rates?.photo8x10 ?? "50.00"),
-    photoPassport: String(shop.rates?.photoPassport ?? "60.00"),
+    photoA4: String(shop.rates?.photoA4 ?? shop.rates?.photo4x6 ?? "30.00"),
+    photo4x6: String(shop.rates?.photoA4 ?? shop.rates?.photo4x6 ?? "30.00"),
+    photo8x10: String(shop.rates?.photoA4 ?? shop.rates?.photo8x10 ?? "30.00"),
+    photoPassport: String(shop.rates?.photoA4 ?? shop.rates?.photoPassport ?? "30.00"),
     bindingSpiral: String(shop.rates?.bindingSpiral ?? "35.00"),
     bindingComb: String(shop.rates?.bindingComb ?? shop.rates?.comb ?? "25.00"),
     bindingStaple: String(shop.rates?.bindingStaple ?? shop.rates?.staple ?? "5.00"),
@@ -1154,6 +1132,13 @@ function PrinterSettingsPanel({
           if (s.rates.scanPerPage !== undefined || s.rates.scan !== undefined) next.scanPerPage = String(s.rates.scanPerPage ?? s.rates.scan)
           if (s.rates.copyBw !== undefined || s.rates.photocopy !== undefined) next.copyBw = String(s.rates.copyBw ?? s.rates.photocopy)
           if (s.rates.copyColour !== undefined || s.rates.copyColor !== undefined) next.copyColour = String(s.rates.copyColour ?? s.rates.copyColor)
+          if (s.rates.photoA4 !== undefined || s.rates.photo4x6 !== undefined) {
+            const unifiedA4 = String(s.rates.photoA4 ?? s.rates.photo4x6)
+            next.photoA4 = unifiedA4
+            next.photo4x6 = unifiedA4
+            next.photo8x10 = unifiedA4
+            next.photoPassport = unifiedA4
+          }
           return next
         })
       }
@@ -1342,7 +1327,7 @@ function PrinterSettingsPanel({
 
   const NUMERIC_RATE_KEYS = new Set([
     'bw', 'colour', 'duplex', 'bulk', 'a3', 'legal', 'glossy',
-    'photo4x6', 'photo8x10', 'photoPassport',
+    'photoA4', 'photo4x6', 'photo8x10', 'photoPassport',
     'bindingSpiral', 'bindingComb', 'bindingStaple', 'bindingSoft', 'bindingHard',
     'laminationA4', 'laminationA3', 'laminationID', 'laminationThickExtra',
     'scanPerPage', 'copyBw', 'copyColour', 'typingBase', 'typingPerPage'
@@ -1403,9 +1388,20 @@ function PrinterSettingsPanel({
             Legal: Number(r.legal) || 1.25,
             Glossy: Number(r.glossy) || 2.0,
           },
-          photo4x6: Number(r.photo4x6),
-          photo8x10: Number(r.photo8x10),
-          photoPassport: Number(r.photoPassport),
+          photoA4: Number(r.photoA4 || r.photo4x6 || 30),
+          photo4x6: Number(r.photoA4 || r.photo4x6 || 30),
+          photo8x10: Number(r.photoA4 || r.photo8x10 || 30),
+          photoPassport: Number(r.photoA4 || r.photoPassport || 30),
+          photoRates: {
+            '1': Number(r.photoA4 || 30),
+            '2': Number(r.photoA4 || 30),
+            '4': Number(r.photoA4 || 30),
+            'Custom': Number(r.photoA4 || 30),
+            'Passport 8-up': Number(r.photoA4 || 30),
+            'ID card': Number(r.photoA4 || 30),
+            'Aadhaar': Number(r.photoA4 || 30),
+            'Resume': Number(r.photoA4 || 30),
+          },
           bindingSpiral: Number(r.bindingSpiral),
           bindingComb: Number(r.bindingComb || 25),
           bindingStaple: Number(r.bindingStaple || 5),
@@ -1694,11 +1690,9 @@ function PrinterSettingsPanel({
               </section>
 
               <section className="setting-card">
-                <div className="setting-card-title"><div><span>2. PHOTO PRINTS</span><strong>Glossy &amp; passport print pricing</strong></div></div>
+                <div className="setting-card-title"><div><span>2. PHOTO PRINTS</span><strong>Unified A4 photo sheet pricing (50% off for B&amp;W)</strong></div></div>
                 <div className="field-grid">
-                  <SettingsField label="4×6 Photo rate" value={rates.photo4x6} type="number" suffix="₹" onChange={(v) => handleRateChange('photo4x6', v)} />
-                  <SettingsField label="8×10 Photo rate" value={rates.photo8x10} type="number" suffix="₹" onChange={(v) => handleRateChange('photo8x10', v)} />
-                  <SettingsField label="Passport set (8 photos)" value={rates.photoPassport} type="number" suffix="₹" onChange={(v) => handleRateChange('photoPassport', v)} />
+                  <SettingsField label="A4 Photo Sheet rate" value={rates.photoA4} type="number" suffix="₹" onChange={(v) => handleRateChange('photoA4', v)} />
                 </div>
               </section>
 
@@ -1746,7 +1740,7 @@ function PrinterSettingsPanel({
                 {[
                   { key: "bw", altKey: "document_bw", label: "Black & White Printing", desc: "A4 / A3 standard document printing" },
                   { key: "colour", altKey: "document_colour", label: "Colour Printing", desc: "Full colour document printing" },
-                  { key: "photos", label: "Photo Printing", desc: "4×6, 8×10, and passport prints" },
+                  { key: "photos", label: "Photo Printing", desc: "A4 glossy photo sheet printing" },
                   { key: "report", label: "Report Upload Printing", desc: "Per-file separate settings with B&W & Colour split" },
                   { key: "rush", label: "Express / Rush Priority", desc: "Priority queue processing for urgent deadlines" },
                 ].map((s) => {
@@ -2163,9 +2157,6 @@ function StateChip({ state }: { state: string }) {
 }
 
 function InlineOrderDetail({ job, onReject }: { job: Job; onReject?: (job: Job, reason: string) => void }) {
-  const [hold, setHold] = useState(false)
-  const [rejectReason, setRejectReason] = useState("UPI not received")
-  const holdTimer = useRef<number | undefined>(undefined)
   const metrics = computeStapleSheetMetrics(job)
   const studentState = job.state.startsWith("Printing")
     ? job.state
@@ -2175,16 +2166,6 @@ function InlineOrderDetail({ job, onReject }: { job: Job; onReject?: (job: Job, 
         ? "Waiting for the shop to confirm your UPI payment"
         : job.state
 
-  const startReject = () => {
-    if (!onReject) return
-    setHold(true)
-    holdTimer.current = window.setTimeout(() => onReject(job, rejectReason), 1000)
-  }
-  const stopReject = () => {
-    setHold(false)
-    window.clearTimeout(holdTimer.current)
-  }
-
   return (
     <div className="inline-order-detail">
       <div><span>ORDER</span><strong>#{job.order}</strong></div>
@@ -2193,21 +2174,17 @@ function InlineOrderDetail({ job, onReject }: { job: Job; onReject?: (job: Job, 
       <div><span>STUDENT SEES</span><b>{studentState}</b></div>
       <div><span>FILES</span><b>{job.state.includes("PRINTED") ? "Delete scheduled automatically" : "Protected until 5 minutes after printing"}</b></div>
       {onReject && !job.state.startsWith("PRINTED") && !job.state.startsWith("DONE") && (
-        <div className="reject-area" style={{ gridColumn: "1 / -1", marginTop: 12, padding: "12px 10px 6px" }}>
-          <select value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} onClick={(e) => e.stopPropagation()}>
-            <option>UPI not received</option>
-            <option>Student left without paying</option>
-            <option>Other reason</option>
-          </select>
+        <div className="reject-area" style={{ gridColumn: "1 / -1", marginTop: 12, padding: "12px 10px 6px", display: "flex", justifyContent: "flex-end" }}>
           <button
             type="button"
-            className={hold ? "holding" : ""}
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={startReject}
-            onPointerUp={stopReject}
-            onPointerLeave={stopReject}
+            className="button button--reject"
+            onClick={(e) => {
+              e.stopPropagation()
+              onReject(job, "Rejected by counter staff")
+            }}
           >
-            PRESS &amp; HOLD 1 SECOND TO REJECT
+            <Icon name="close" size={16} />
+            <span>REJECT ORDER</span>
           </button>
         </div>
       )}
@@ -2771,9 +2748,6 @@ function OrderDetailPanel({
   onReject: (job: Job, reason: string) => void
   readOnly?: boolean
 }) {
-  const [hold, setHold] = useState(false)
-  const [rejectReason, setRejectReason] = useState("UPI not received")
-  const holdTimer = useRef<number | undefined>(undefined)
   const isColour = job.service === "colour"
   const isPhoto = job.service === "photos"
   const isReport = job.service === "report"
@@ -2786,15 +2760,6 @@ function OrderDetailPanel({
   const isDuplex = Boolean(pld.duplex || pld.sided === "double" || pld.sides === "double")
   const filePagesTotal = docPages * copies
   const physicalSheets = Number(pld.totalSheets) || Math.ceil(docPages / (isDuplex ? 2 : 1)) * copies
-
-  const startReject = () => {
-    setHold(true)
-    holdTimer.current = window.setTimeout(() => onReject(job, rejectReason), 1000)
-  }
-  const stopReject = () => {
-    setHold(false)
-    window.clearTimeout(holdTimer.current)
-  }
 
   return (
     <>
@@ -2960,9 +2925,8 @@ function OrderDetailPanel({
         <div className="student-sees"><i /><span>STUDENT SEES</span><strong>{job.state.startsWith("Printing") ? job.state : job.state.includes("PRINTED") ? `Printed, show code ${job.pickup_code}` : job.payment === "upi" ? "Waiting for the shop to confirm your UPI payment" : job.state}</strong></div>
         {!readOnly && (
           <div className="reject-area">
-            <select value={rejectReason} onChange={(event) => setRejectReason(event.target.value)}><option>UPI not received</option><option>Student left without paying</option><option>Other reason</option></select>
-            <button type="button" className={hold ? "holding" : ""} onPointerDown={startReject} onPointerUp={stopReject} onPointerLeave={stopReject}>PRESS &amp; HOLD 1 SECOND TO REJECT</button>
-            <small>The student is notified immediately. You can undo for 5 seconds.</small>
+            <button type="button" className="button button--reject" onClick={() => onReject(job, "Rejected by counter staff")}>REJECT ORDER</button>
+            <small>Rejects order immediately and notifies the student.</small>
           </div>
         )}
       </aside>
@@ -3213,8 +3177,6 @@ function ServiceTable({
   onAction: (job: Job, action: "cash" | "primary") => void
   onReject?: (job: Job, reason: string) => void
 }) {
-  const [rejectingKey, setRejectingKey] = useState<string | null>(null)
-  const [rowRejectReason, setRowRejectReason] = useState<string>("UPI not received")
   return (
     <section className={`service-table service-table--${config.id}`}>
       <TableTitleBar config={config} count={jobs.length} />
@@ -3222,7 +3184,6 @@ function ServiceTable({
         <div className="table-head compact-head"><span>Pos.</span><span>Order #</span><span>Payment</span><span>Control</span><span>Amount</span></div>
         {jobs.map((job, index) => {
           const isLoading = Boolean(loadingActions?.[job.key] || loadingActions?.[String(job.order)] || loadingActions?.[String(job.orderId)])
-          const hasCombine = Boolean(job.payload?.combineNote || job.payload?.colorPlan?.mode === "custom" || (typeof job.payload?.printInstructions === "string" && job.payload.printInstructions.includes("COMBINE")))
           const stapleMetrics = computeStapleSheetMetrics(job)
           const isComplete = job.state.startsWith("PRINTED") || job.state.startsWith("DONE")
 
@@ -3230,7 +3191,7 @@ function ServiceTable({
             <div key={job.key} className={`job-wrap ${selected === job.key ? "is-selected" : ""} ${index === jobs.length - 1 ? "is-new" : ""} ${isComplete ? "is-complete" : ""}`}>
               <div className="job-row" role="button" tabIndex={0} onClick={() => onSelect(job.key)}>
                 <div className="position"><i /><b>{index + 1}</b></div>
-                <div className="row-order"><strong>#{job.order}</strong>{job.linked && <span>SAME ORDER</span>}</div>
+                <div className="row-order"><strong>#{job.order}</strong></div>
                 <PaymentBlock payment={job.payment} amount={job.amount} order={job.order} />
                 <div className="row-controls">
                   {job.payment === "cash_due" && config.action !== "quote" && !isComplete && (
@@ -3249,7 +3210,7 @@ function ServiceTable({
                       downloadStaffReceiptPdf(job)
                     }}
                   >
-                    <Icon name="receipt" size={15} />
+                    <Icon name="receipt" size={18} />
                     <span>RECEIPT ({stapleMetrics.physicalSheets})</span>
                   </Button>
                   {job.service === "report" && (
@@ -3261,74 +3222,28 @@ function ServiceTable({
                         downloadFullReportsForJob(job, getStaffToken()).catch((e: any) => alert(e?.message || "Download failed"))
                       }}
                     >
-                      <Icon name="download" size={15} />
+                      <Icon name="download" size={18} />
                       <span>REPORT</span>
                     </Button>
                   )}
                   {onReject && !isComplete && (
                     <Button
                       kind="reject"
-                      className={rejectingKey === job.key ? "is-active" : ""}
-                      title="Reject this order"
+                      title="Reject order immediately (single click)"
                       onClick={(event) => {
                         event.stopPropagation()
-                        setRejectingKey((prev) => (prev === job.key ? null : job.key))
+                        onReject(job, "Rejected by counter staff")
                       }}
                     >
-                      <Icon name="close" size={14} />
+                      <Icon name="close" size={17} />
                       <span>REJECT</span>
                     </Button>
                   )}
                 </div>
                 <div className="row-amount">₹{job.amount.toFixed(2)}</div>
-                {rejectingKey === job.key && onReject && (
-                  <div
-                    className="reject-corner-bar"
-                    onClick={(e) => e.stopPropagation()}
-                    style={{
-                      gridColumn: "2 / -1",
-                      display: "flex",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      gap: 8,
-                      padding: "8px 12px",
-                      background: "#fef2f2",
-                      borderTop: "1px solid #fecaca",
-                    }}
-                  >
-                    <strong style={{ fontSize: 12, color: "#991b1b" }}>Reject #{job.order}:</strong>
-                    <select
-                      value={rowRejectReason}
-                      onChange={(e) => setRowRejectReason(e.target.value)}
-                      style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #fca5a5", fontSize: 12, background: "#fff" }}
-                    >
-                      <option>UPI not received</option>
-                      <option>Student left without paying</option>
-                      <option>Other reason</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRejectingKey(null)
-                        onReject(job, rowRejectReason)
-                      }}
-                      style={{ padding: "6px 12px", borderRadius: 6, border: 0, background: "#dc2626", color: "#fff", fontSize: 12, fontWeight: 800, cursor: "pointer" }}
-                    >
-                      Confirm Reject
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRejectingKey(null)}
-                      style={{ padding: "6px 10px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#334155", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
                 <div className="detail-chip-line">
-                  <StateChip state={job.state} />
-                  {config.columns.map((column, valueIndex) => <span className="detail-chip" key={`${job.key}-${column}`} title={job.values[valueIndex]}><b>{column}</b>{job.values[valueIndex] ?? "—"}</span>)}
-                  {config.id === "colour" && hasCombine && <span className="combine-chip">COMBINE · {job.payload?.combineNote || "Colour pages separate"}</span>}
+                  {(job.state.startsWith("Sending") || job.state.startsWith("Printing") || job.state.includes("Error")) && <StateChip state={job.state} />}
+                  {config.columns.map((column, valueIndex) => <span className="detail-chip" key={`${job.key}-${column}`} title={job.values[valueIndex]}><b>{column}</b>{job.values[valueIndex] ?? "0"}</span>)}
                 </div>
               </div>
               {expanded === job.key && <InlineOrderDetail job={job} onReject={onReject} />}

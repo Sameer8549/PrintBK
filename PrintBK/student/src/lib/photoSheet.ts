@@ -103,8 +103,7 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
   }
   const secondaryImg = secondaryFile ? await loadImage(secondaryFile).catch(() => null) : (loadedSlotImgs[1] || null);
 
-  // 2. Setup Adaptive Photographic Substrate at 300 DPI
-  const is4x6 = layout === '4×6' || layout === '4x6';
+  // 2. Always use physical A4 Substrate at 300 DPI (2480x3508 portrait or 3508x2480 landscape)
   const primaryRot = slotTransforms[0]?.rotation ?? rotation;
   const primaryRotatedQuarter = primaryRot === 90 || primaryRot === 270;
   const rawW = primaryImg.naturalWidth || primaryImg.width || 1000;
@@ -118,19 +117,7 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
 
   let sheetW = A4_W;
   let sheetH = A4_H;
-  if (is4x6) {
-    sheetW = isLandscapeImg ? 1800 : 1200;
-    sheetH = isLandscapeImg ? 1200 : 1800;
-  } else if (isSingleAdaptiveLayout && primaryFit === 'Fit' && (!primaryRatio || primaryRatio === 'Original' || primaryRatio === 'Auto')) {
-    // Adapt single-photo sheet directly to photo aspect ratio so zero content is cropped
-    if (orientedW >= orientedH) {
-      sheetW = A4_H;
-      sheetH = Math.max(1200, Math.min(A4_H, Math.round(A4_H * (orientedH / orientedW))));
-    } else {
-      sheetH = A4_H;
-      sheetW = Math.max(1200, Math.min(A4_H, Math.round(A4_H * (orientedW / orientedH))));
-    }
-  } else if (isLandscapeImg && (isSingleAdaptiveLayout || layout === '2' || layout === '4' || layout === 'Custom')) {
+  if (isLandscapeImg && (isSingleAdaptiveLayout || layout === '2' || layout === '4' || layout === 'Custom')) {
     sheetW = A4_H;
     sheetH = A4_W;
   }
@@ -141,13 +128,14 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Could not get 2D canvas context for Ultra HD sheet');
 
-  // Fill pure white photographic substrate
+  // Fill pure white A4 photographic substrate
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, sheetW, sheetH);
 
-  // 3. Compute Slots based on chosen layout
+  // 3. Compute Slots on A4 paper with clean outer margin based on uploaded photo
   const slots: SlotRect[] = [];
   const isCardLayout = layout === 'ID card' || layout === 'Aadhaar';
+  const a4Margin = 120; // ~10mm outer margin on A4 glossy photo paper
 
   if (layout === 'Passport 8-up') {
     // 35 mm x 45 mm passport photo at 300 DPI = 413 x 531 px
@@ -172,9 +160,6 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
         });
       }
     }
-  } else if (is4x6) {
-    // 4 x 6 inch borderless photo paper fill (zero white border)
-    slots.push({ x: 0, y: 0, w: sheetW, h: sheetH });
   } else if (isCardLayout) {
     // ISO/IEC 7810 ID-1 standard: 85.6 mm x 54.0 mm = 1011 x 638 px at 300 DPI
     const slotW = 1011;
@@ -186,14 +171,15 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
 
     slots.push({ x: startX, y: startY, w: slotW, h: slotH, isSecondary: false, label: 'FRONT', isCard: true });
     slots.push({ x: startX, y: startY + slotH + gapY, w: slotW, h: slotH, isSecondary: true, label: 'BACK', isCard: true });
-  } else if (layout === '1' || layout === 'Resume' || layout === 'Full-page photo') {
-    // Respect explicit crop ratio if selected; otherwise fit cleanly inside adaptive sheet bounds
+  } else if (isSingleAdaptiveLayout) {
+    // Fit inside A4 margins with exact border hugging photo aspect (or explicit ratio / full printable A4 frame for Fill & Stretch)
+    const availW = sheetW - 2 * a4Margin;
+    const availH = sheetH - 2 * a4Margin;
     const ratioMap: Record<string, number> = { '3:4': 0.75, '1:1': 1, '4:5': 0.8 };
-    const targetRatio = ratioMap[primaryRatio];
-    if (targetRatio) {
-      const margin = 80;
-      const availW = sheetW - 2 * margin;
-      const availH = sheetH - 2 * margin;
+    const explicitRatio = ratioMap[primaryRatio];
+    const targetRatio = explicitRatio || (primaryFit === 'Fit' ? (orientedW / orientedH) : 0);
+
+    if (targetRatio > 0) {
       let slotW = availW;
       let slotH = Math.round(slotW / targetRatio);
       if (slotH > availH) {
@@ -207,7 +193,7 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
         h: slotH
       });
     } else {
-      slots.push({ x: 0, y: 0, w: sheetW, h: sheetH });
+      slots.push({ x: a4Margin, y: a4Margin, w: availW, h: availH });
     }
   } else if (layout === '2') {
     // Two large half-sheet photos
@@ -420,15 +406,20 @@ export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promis
     }
 
     ctx.restore();
-  });
 
-  // Footer metadata marking Ultra HD 300 DPI print certificate
-  ctx.save();
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '600 24px "JetBrains Mono", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(`PrintBK Ultra HD Photo Print · ${layout} · 300 DPI · ${colorMode === 'bw' ? 'B&W' : 'Colour'} · A4`, A4_W / 2, A4_H - 45);
-  ctx.restore();
+    // Crisp dark cut-guide border cleanly framing each photo cell on A4 sheet
+    ctx.save();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 3;
+    if (slot.isCard) {
+      ctx.beginPath();
+      ctx.roundRect(slot.x, slot.y, slot.w, slot.h, 36);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(slot.x, slot.y, slot.w, slot.h);
+    }
+    ctx.restore();
+  });
 
   // 5. Export as pristine, maximum quality JPEG blob (1.0 quality = lossless compression)
   const blob = await new Promise<Blob>((resolve, reject) => {
