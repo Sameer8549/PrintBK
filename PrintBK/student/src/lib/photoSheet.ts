@@ -4,7 +4,6 @@
  * Clear Slot, and auto-pagination onto crisp Fixed A4 PDF sheets ready for Virtual/Physical Printers.
  */
 import { PDFDocument } from 'pdf-lib';
-import { generatePassport4x6Sheet } from './passportProcessor';
 
 export type PhotoPresetId =
   | '1-photo-1-page'
@@ -251,8 +250,6 @@ export interface MultiPagePhotoPdfOptions {
   slotConfigs: Record<number, PhotoSlotConfig>;
   /** Optional lower DPI for instant thumbnail regeneration vs 300 DPI for print export */
   dpiScale?: number;
-  /** Enable automatic face centering, straightening, tone balance & 35x45mm crop */
-  autoAdjust?: boolean;
 }
 
 export interface MultiPagePhotoPdfResult {
@@ -262,8 +259,6 @@ export interface MultiPagePhotoPdfResult {
   pageDataUrls: string[];
   layoutLabel: string;
   slotsPerPage: number;
-  jpgBlob?: Blob;
-  pngBlob?: Blob;
 }
 
 export async function loadHtmlImage(src: string): Promise<HTMLImageElement> {
@@ -348,7 +343,9 @@ export function drawSlotOnCanvas(
   if (drawBorder) {
     const framedW = Math.min(w, isQuarterTurn ? drawH : drawW);
     const framedH = Math.min(h, isQuarterTurn ? drawW : drawH);
-    const lw = Math.max(2, Math.round(Math.min(w, h) * 0.0055));
+    // Crisp 1.5px-2px solid black cutting-guide keyline in preview, proportionally thin (~0.3mm) at 300 DPI
+    const minSide = Math.min(w, h);
+    const lw = minSide < 450 ? 1.5 : Math.max(3, Math.round(minSide * 0.0035));
     const fx = cx - framedW / 2 + lw / 2;
     const fy = cy - framedH / 2 + lw / 2;
     ctx.save();
@@ -370,44 +367,7 @@ export async function generateMultiPagePhotoPdf(
     colorMode,
     slotConfigs,
     dpiScale = 1,
-    autoAdjust = true,
   } = opts;
-
-  const isBw = colorMode === 'bw';
-
-  // Dedicated 4x6 inch (1200 x 1800 px @ 300 DPI) 8-photo Passport Sheet with 2px solid black keylines
-  if (preset === 'passport-8' && images.length > 0) {
-    const passRes = await generatePassport4x6Sheet(images[0].url, {
-      manualRotationDeg: slotConfigs[0]?.rotation || 0,
-      isBw,
-      autoAdjust,
-    });
-    const pdfDoc = await PDFDocument.create();
-    const base64 = passRes.sheetDataUrl.split(',')[1];
-    const binStr = atob(base64);
-    const imgBytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i++) imgBytes[i] = binStr.charCodeAt(i);
-    const jpgImage = await pdfDoc.embedJpg(imgBytes);
-    // 4 x 6 inches in PDF points (72 pt/in = 288 x 432 pt)
-    const pdfPage = pdfDoc.addPage([288, 432]);
-    pdfPage.drawImage(jpgImage, { x: 0, y: 0, width: 288, height: 432 });
-    const pdfBytes = await pdfDoc.save();
-    const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
-    const file = new File([blob], 'Photo_4x6_Passport_8up.pdf', {
-      type: 'application/pdf',
-      lastModified: Date.now(),
-    });
-    return {
-      file,
-      totalPages: 1,
-      previewDataUrl: passRes.sheetDataUrl,
-      pageDataUrls: [passRes.sheetDataUrl],
-      layoutLabel: '4×6 Passport (8 Photos)',
-      slotsPerPage: 8,
-      jpgBlob: passRes.jpgBlob,
-      pngBlob: passRes.pngBlob,
-    };
-  }
 
   // Preload unique referenced images once
   const loadedImgs = new Map<string, HTMLImageElement>();
@@ -419,6 +379,7 @@ export async function generateMultiPagePhotoPdf(
 
   const baseGeom = computeSheetGeometry(preset, customRows, customCols);
   const totalPages = computeTotalPages(preset, images.length, customRows, customCols);
+  const isBw = colorMode === 'bw';
 
   const pdfDoc = await PDFDocument.create();
   const pageDataUrls: string[] = [];

@@ -1039,8 +1039,3 @@ h2 { font-size: 24px; line-height: 1.08; }
 .pss-mini-btn.active { background: var(--lime); }
 .pss-bottom-card { display: grid; gap: 12px; }
 .pss-quick-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pss-download-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
-.pss-dl-btn { min-height: 40px; padding: 0 12px; border: 1.5px solid var(--ink); border-radius: 10px; background: var(--sand); color: var(--ink); font-size: 12px; font-weight: 800; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.pss-dl-btn:hover { background: var(--lime); }
-.pss-dl-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.pss-auto-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; color: #166534; background: #dcfce7; border: 1px solid #86efac; border-radius: 999px; padding: 3px 10px; }

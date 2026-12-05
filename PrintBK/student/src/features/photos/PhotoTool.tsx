@@ -6,7 +6,6 @@ import { useBasket, fileFromRaw, rawFileMap } from '../../store/basket';
 import { useShopConfig } from '../../store/shopConfig';
 import { api } from '../../services/api';
 import { saveFileBlob } from '../../lib/fileStorage';
-import { PassportProcessResult, generatePassport4x6Sheet } from '../../lib/passportProcessor';
 import {
   DEFAULT_SLOT_CONFIG,
   PHOTO_LAYOUT_PRESETS,
@@ -30,26 +29,14 @@ interface UploadedPhotoItem {
 }
 
 function normalizeInitialPreset(initial?: string): PhotoPresetId {
-  // Default to 4x6 Passport (8 Photos) 300 DPI printable sheet
-  if (!initial || initial === '1') return 'passport-8';
+  if (!initial || initial === '1') return '1-photo-1-page';
   if (PHOTO_LAYOUT_PRESETS.some((p) => p.id === initial)) return initial as PhotoPresetId;
-  return 'passport-8';
+  return '1-photo-1-page';
 }
 
-const ORDERED_PRESETS: PhotoPresetId[] = [
-  'passport-8',
-  '1-photo-1-page',
-  'multi-1-per-page',
-  'full-sheet',
-  '2-top-bottom',
-  '2-left-right',
-  '4-grid',
-  'custom-grid',
-];
-
 const SIMPLE_PRESET_LABELS: Record<PhotoPresetId, string> = {
-  'passport-8': '4×6 Passport (8)',
   '1-photo-1-page': '1 Photo',
+  'passport-8': 'Passport (8)',
   'multi-1-per-page': '1 / Page',
   'full-sheet': 'Full Sheet',
   '2-top-bottom': '2 Top / Bottom',
@@ -57,17 +44,6 @@ const SIMPLE_PRESET_LABELS: Record<PhotoPresetId, string> = {
   '4-grid': '4 Grid (2×2)',
   'custom-grid': 'Custom Grid',
 };
-
-function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 /**
  * Exact WYSIWYG slot canvas matching 300 DPI PDF export (crisp #000000 borders hugging fitted photo + Fixed A4 spacing).
@@ -79,6 +55,7 @@ function SlotPreviewCanvas({
   slotCfg,
   drawBorder,
   isBw,
+  autoRotateToCell,
 }: {
   imageUrl: string;
   width: number;
@@ -86,6 +63,7 @@ function SlotPreviewCanvas({
   slotCfg: PhotoSlotConfig;
   drawBorder: boolean;
   isBw: boolean;
+  autoRotateToCell: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -112,7 +90,7 @@ function SlotPreviewCanvas({
           slotCfg,
           drawBorder,
           isBw,
-          false
+          autoRotateToCell
         );
       })
       .catch(() => {});
@@ -120,7 +98,7 @@ function SlotPreviewCanvas({
     return () => {
       active = false;
     };
-  }, [imageUrl, width, height, slotCfg.fit, slotCfg.rotation, slotCfg.zoom, drawBorder, isBw]);
+  }, [imageUrl, width, height, slotCfg.fit, slotCfg.rotation, slotCfg.zoom, drawBorder, isBw, autoRotateToCell]);
 
   return (
     <canvas
@@ -166,19 +144,12 @@ function PhotoTool({
   const [customColumns, setCustomColumns] = useState(2);
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedSlotOnPage, setSelectedSlotOnPage] = useState(0);
-  const [activePassportIdx, setActivePassportIdx] = useState(0);
   const [slotConfigs, setSlotConfigs] = useState<Record<number, PhotoSlotConfig>>({});
 
-  // Auto-Adjust state for 4x6 Passport mode
-  const [autoAdjust, setAutoAdjust] = useState(true);
-  const [passportSheet, setPassportSheet] = useState<PassportProcessResult | null>(null);
-  const [isProcessingPassport, setIsProcessingPassport] = useState(false);
-
-  // Default to Full Color
+  // Default to Full Color (never B&W unless colour printing is unavailable)
   const [copies, setCopies] = useState(1);
   const [colorMode, setColorMode] = useState<'bw' | 'colour'>(() => (isColourAvail ? 'colour' : 'bw'));
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
 
   useEffect(() => {
     if (!isColourAvail && colorMode === 'colour' && isBwAvail) {
@@ -188,43 +159,12 @@ function PhotoTool({
     }
   }, [isBwAvail, isColourAvail, colorMode]);
 
-  const isPassport4x6 = preset === 'passport-8';
-  const activePassportPhoto = images[activePassportIdx] || images[0] || null;
-  const passportRotation = slotConfigs[0]?.rotation || 0;
-
-  // Render genuine 1200x1800 px 300 DPI 4x6 Passport sheet whenever photo/settings change
-  useEffect(() => {
-    if (!isPassport4x6 || !activePassportPhoto) {
-      setPassportSheet(null);
-      return;
-    }
-    let cancelled = false;
-    setIsProcessingPassport(true);
-    generatePassport4x6Sheet(activePassportPhoto.url, {
-      manualRotationDeg: passportRotation,
-      isBw: colorMode === 'bw',
-      autoAdjust,
-    })
-      .then((res) => {
-        if (!cancelled) {
-          setPassportSheet(res);
-          setIsProcessingPassport(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setIsProcessingPassport(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [isPassport4x6, activePassportPhoto?.url, passportRotation, colorMode, autoAdjust]);
-
   const baseGeom = useMemo(
     () => computeSheetGeometry(preset, customRows, customColumns),
     [preset, customRows, customColumns]
   );
 
-  // Per-page A4 orientation matching the active page's photo (for non-4x6 modes)
+  // Per-page orientation matching the active page's photo (respecting per-photo rotation)
   const leadGlobalSlot = (currentPage - 1) * baseGeom.slotsPerPage;
   const leadImgIdx = resolveSlotImageIndex(preset, leadGlobalSlot, images.length);
   const leadImg = leadImgIdx !== null ? images[leadImgIdx] : undefined;
@@ -256,20 +196,12 @@ function PhotoTool({
     }
   }, [geom.slotsPerPage, selectedSlotOnPage]);
 
-  useEffect(() => {
-    if (activePassportIdx >= images.length) {
-      setActivePassportIdx(0);
-    }
-  }, [images.length, activePassportIdx]);
-
-  const activeGlobalSlot = isPassport4x6 ? 0 : (currentPage - 1) * geom.slotsPerPage + selectedSlotOnPage;
+  const activeGlobalSlot = (currentPage - 1) * geom.slotsPerPage + selectedSlotOnPage;
   const activeSlotCfg: PhotoSlotConfig = {
     ...DEFAULT_SLOT_CONFIG,
     ...(slotConfigs[activeGlobalSlot] || {}),
   };
-  const activeSlotImgIdx = isPassport4x6
-    ? activePassportIdx
-    : resolveSlotImageIndex(preset, activeGlobalSlot, images.length);
+  const activeSlotImgIdx = resolveSlotImageIndex(preset, activeGlobalSlot, images.length);
   const activeSlotImage = activeSlotImgIdx !== null ? images[activeSlotImgIdx] : null;
 
   const updateActiveSlot = (patch: Partial<PhotoSlotConfig>) => {
@@ -331,8 +263,8 @@ function PhotoTool({
       setSlotConfigs({});
       setCurrentPage(1);
       setSelectedSlotOnPage(0);
-      setActivePassportIdx(0);
     }
+    // When multiple images are uploaded onto initial single-photo mode, automatically paginate all images 1/Page
     if (nextCount > 1 && preset === '1-photo-1-page') {
       setPreset('multi-1-per-page');
     }
@@ -360,16 +292,10 @@ function PhotoTool({
     setSlotConfigs({});
     setCurrentPage(1);
     setSelectedSlotOnPage(0);
-    setActivePassportIdx(0);
-    setPassportSheet(null);
   };
 
   const focusUploadedPhoto = (idx: number) => {
-    if (isPassport4x6) {
-      setActivePassportIdx(idx);
-      return;
-    }
-    if (preset === '1-photo-1-page' || preset === 'full-sheet') {
+    if (preset === 'passport-8' || preset === '1-photo-1-page' || preset === 'full-sheet') {
       setCurrentPage(1);
       setSelectedSlotOnPage(0);
       return;
@@ -384,53 +310,6 @@ function PhotoTool({
   const activeUnitPageRate = colorMode === 'bw' ? bwRate : colourRate;
   const estimatedTotal = Math.round(effectivePagesCount * copies * activeUnitPageRate * 100) / 100;
 
-  const orderedImagesForExport = useMemo(() => {
-    if (!isPassport4x6 || !activePassportPhoto) return images;
-    return [activePassportPhoto];
-  }, [isPassport4x6, activePassportPhoto, images]);
-
-  const handleDownloadSheet = async (format: 'jpg' | 'png') => {
-    if (images.length === 0) return;
-
-    if (isPassport4x6 && passportSheet) {
-      const blob = format === 'jpg' ? passportSheet.jpgBlob : passportSheet.pngBlob;
-      triggerBlobDownload(blob, `Passport_4x6_300DPI.${format}`);
-      notify(`Downloaded 4×6 300 DPI ${format.toUpperCase()} (${passportSheet.widthPx}×${passportSheet.heightPx}px)`);
-      return;
-    }
-
-    setIsDownloading(true);
-    try {
-      const res = await generateMultiPagePhotoPdf({
-        images: orderedImagesForExport,
-        preset,
-        customRows,
-        customCols: customColumns,
-        colorMode,
-        slotConfigs,
-        dpiScale: 1,
-        autoAdjust,
-      });
-      const dataUrl = res.pageDataUrls[currentPage - 1] || res.previewDataUrl;
-      if (!dataUrl) throw new Error('No sheet rendered');
-      const img = await loadHtmlImage(dataUrl);
-      const canvas = document.createElement('canvas');
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      canvas.getContext('2d')!.drawImage(img, 0, 0);
-      const mime = format === 'jpg' ? 'image/jpeg' : 'image/png';
-      const blob = await new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Encode failed'))), mime, 0.95)
-      );
-      triggerBlobDownload(blob, `Photo_Sheet_P${currentPage}.${format}`);
-      notify(`Downloaded ${format.toUpperCase()}`);
-    } catch (err: any) {
-      notify(err?.message || 'Could not export sheet');
-    } finally {
-      setIsDownloading(false);
-    }
-  };
-
   const handleContinue = async () => {
     if (images.length === 0) {
       notify('Upload at least one photo first');
@@ -440,14 +319,13 @@ function PhotoTool({
     setIsSubmitting(true);
     try {
       const result = await generateMultiPagePhotoPdf({
-        images: orderedImagesForExport,
+        images,
         preset,
         customRows,
         customCols: customColumns,
         colorMode,
         slotConfigs,
         dpiScale: 1,
-        autoAdjust,
       });
 
       const uploaded = await api.uploadFile(result.file);
@@ -456,7 +334,7 @@ function PhotoTool({
       pFile.settings.copies = copies;
       pFile.settings.colorMode = colorMode;
       pFile.settings.sided = 'single';
-      pFile.settings.paper = isPassport4x6 ? '4x6' : 'A4';
+      pFile.settings.paper = 'A4';
       pFile.settings.range = 'all';
       (pFile as any).isPhotoSheet = true;
       (pFile as any).perPagePhotoPricing = true;
@@ -468,10 +346,10 @@ function PhotoTool({
       saveFileBlob(pFile.id, result.file).catch(() => {});
 
       addFile(pFile);
-      notify(`${result.totalPages} photo sheet page${result.totalPages > 1 ? 's' : ''} added to basket`);
+      notify(`${result.totalPages} A4 page${result.totalPages > 1 ? 's' : ''} added to basket`);
       go('basket');
     } catch (err: any) {
-      notify(err?.message || 'Could not prepare photo print PDF');
+      notify(err?.message || 'Could not prepare A4 photo PDF');
     } finally {
       setIsSubmitting(false);
     }
@@ -487,7 +365,7 @@ function PhotoTool({
           <Brand />
           <div>
             <h1 style={{ fontSize: 18, fontWeight: 900, margin: 0, color: '#0b1020' }}>
-              {isPassport4x6 ? '4×6 Passport Photos' : 'A4 Photos'}
+              A4 Photos
             </h1>
             <small style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
               Color ₹{colourRate.toFixed(2)}/pg · B&amp;W ₹{bwRate.toFixed(2)}/pg
@@ -556,14 +434,10 @@ function PhotoTool({
           <div>
             <strong>
               {images.length === 0
-                ? 'Tap or drag a portrait photo here'
+                ? 'Tap or drag photos here'
                 : `${images.length} photo${images.length > 1 ? 's' : ''} uploaded`}
             </strong>
-            <small>
-              {isPassport4x6
-                ? 'Auto-centers face · Crops 35×45mm · 8 photos on 4×6 in (1200×1800 px)'
-                : 'JPG, PNG, WEBP · Fits automatically on A4'}
-            </small>
+            <small>JPG, PNG, WEBP · Fits automatically on A4</small>
           </div>
         </div>
 
@@ -593,11 +467,7 @@ function PhotoTool({
                   role="listitem"
                   className="pss-thumb-chip"
                   onClick={() => focusUploadedPhoto(idx)}
-                  style={{
-                    cursor: 'pointer',
-                    borderColor: isPassport4x6 && activePassportIdx === idx ? '#0b1020' : undefined,
-                    background: isPassport4x6 && activePassportIdx === idx ? '#ecfccb' : undefined,
-                  }}
+                  style={{ cursor: 'pointer' }}
                 >
                   <span className="pss-thumb-idx">{idx + 1}</span>
                   <img src={item.url} alt={item.name} />
@@ -640,22 +510,22 @@ function PhotoTool({
 
         {/* Layout Selector Chips */}
         <div className="pss-layout-bar" role="radiogroup" aria-label="Page Layout">
-          {ORDERED_PRESETS.map((id) => {
-            const active = preset === id;
+          {PHOTO_LAYOUT_PRESETS.map((p) => {
+            const active = preset === p.id;
             return (
               <button
-                key={id}
+                key={p.id}
                 type="button"
                 role="radio"
                 aria-checked={active}
                 className={`pss-layout-chip ${active ? 'active' : ''}`}
                 onClick={() => {
-                  setPreset(id);
+                  setPreset(p.id);
                   setCurrentPage(1);
                   setSelectedSlotOnPage(0);
                 }}
               >
-                {SIMPLE_PRESET_LABELS[id]}
+                {SIMPLE_PRESET_LABELS[p.id]}
               </button>
             );
           })}
@@ -683,148 +553,76 @@ function PhotoTool({
         )}
       </section>
 
-      {/* ── 2ND: LIVE PRINT SHEET PREVIEW + AUTO-ADJUST & JPG/PNG DOWNLOAD ────── */}
+      {/* ── 2ND: LIVE A4 PRINT PREVIEW + LIGHT PER-PHOTO ORIENTATION ───────────── */}
       <section className="ps-card">
         <div className="ps-card-head" style={{ marginBottom: 10 }}>
-          <h2>{isPassport4x6 ? '4×6 Print Sheet Preview' : 'A4 Print Preview'}</h2>
+          <h2>A4 Print Preview</h2>
           <span className="ps-pill ps-pill-dark">
-            {isPassport4x6
-              ? '4×6 in (4R) · 1200×1800 px · 300 DPI'
-              : totalPages > 1
-                ? `Page ${currentPage} of ${totalPages}`
-                : `${geom.slotsPerPage} ${geom.slotsPerPage === 1 ? 'Slot' : 'Slots'} · Fixed A4`}
+            {totalPages > 1 ? `Page ${currentPage} of ${totalPages}` : `${geom.slotsPerPage} ${geom.slotsPerPage === 1 ? 'Slot' : 'Slots'} · Fixed A4`}
           </span>
         </div>
 
-        {isPassport4x6 && passportSheet && (
-          <div style={{ marginBottom: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-            <span className="pss-auto-badge" data-testid="passport-auto-status">
-              ✓ {autoAdjust
-                ? `35×45mm Auto-Crop${passportSheet.straightenDeg !== 0 ? ` · ${passportSheet.straightenDeg > 0 ? '+' : ''}${passportSheet.straightenDeg}° Straightened` : ' · Straight'}${passportSheet.toneAdjusted ? ' · Balanced' : ''}`
-                : 'Auto-Crop Off (35×45mm Center)'}
-            </span>
-          </div>
-        )}
-
         <div className="ps-a4-stage">
-          {isPassport4x6 ? (
-            <div
-              className="ps-a4-sheet"
-              data-testid="live-4x6-sheet"
-              style={{
-                aspectRatio: '1200 / 1800',
-                maxWidth: 340,
-                display: 'grid',
-                placeItems: 'center',
-                background: '#ffffff',
-              }}
-            >
-              {passportSheet ? (
-                <img
-                  src={passportSheet.sheetDataUrl}
-                  alt="4x6 inch 300 DPI 8-photo Passport Sheet with cutting keylines"
-                  data-testid="passport-4x6-img"
-                  style={{ width: '100%', height: '100%', display: 'block', objectFit: 'contain' }}
-                />
-              ) : isProcessingPassport ? (
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b' }}>
-                  Auto-cropping 35×45mm passport sheet...
-                </span>
-              ) : (
-                <div
+          <div
+            className="ps-a4-sheet"
+            data-testid="live-a4-sheet"
+            style={{
+              aspectRatio: geom.landscape ? '297 / 210' : '210 / 297',
+              maxWidth: geom.landscape ? 420 : 340,
+            }}
+          >
+            {geom.slotBoxes.map((box, sIdx) => {
+              const globalSlotIdx = (currentPage - 1) * geom.slotsPerPage + sIdx;
+              const sCfg: PhotoSlotConfig = {
+                ...DEFAULT_SLOT_CONFIG,
+                ...(slotConfigs[globalSlotIdx] || {}),
+              };
+              const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length);
+              const imgItem = imgIdx !== null ? images[imgIdx] : null;
+              const isSelected = selectedSlotOnPage === sIdx && Boolean(imgItem);
+
+              return (
+                <button
+                  key={sIdx}
+                  type="button"
+                  onClick={() => imgItem && setSelectedSlotOnPage(sIdx)}
+                  aria-label={imgItem ? `Select Photo Slot ${sIdx + 1}` : `Empty Slot ${sIdx + 1}`}
+                  className={`pss-a4-cell ${isSelected ? 'selected' : ''}`}
                   style={{
-                    width: '100%',
-                    height: '100%',
-                    padding: '6% 22%',
-                    boxSizing: 'border-box',
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gridTemplateRows: 'repeat(4, 1fr)',
-                    gap: '2.5% 4.5%',
+                    left: `${box.xPct}%`,
+                    top: `${box.yPct}%`,
+                    width: `${box.wPct}%`,
+                    height: `${box.hPct}%`,
+                    border: !imgItem && drawBorder ? '1px dashed #cbd5e1' : 'none',
+                    cursor: imgItem ? 'pointer' : 'default',
                   }}
                 >
-                  {Array.from({ length: 8 }, (_, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        border: '1.5px solid #000000',
-                        display: 'grid',
-                        placeItems: 'center',
-                        fontSize: 10,
-                        fontWeight: 700,
-                        color: '#64748b',
-                        background: '#f8fafc',
-                      }}
-                    >
-                      35×45
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div
-              className="ps-a4-sheet"
-              data-testid="live-a4-sheet"
-              style={{
-                aspectRatio: geom.landscape ? '297 / 210' : '210 / 297',
-                maxWidth: geom.landscape ? 420 : 340,
-              }}
-            >
-              {geom.slotBoxes.map((box, sIdx) => {
-                const globalSlotIdx = (currentPage - 1) * geom.slotsPerPage + sIdx;
-                const sCfg: PhotoSlotConfig = {
-                  ...DEFAULT_SLOT_CONFIG,
-                  ...(slotConfigs[globalSlotIdx] || {}),
-                };
-                const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length);
-                const imgItem = imgIdx !== null ? images[imgIdx] : null;
-                const isSelected = selectedSlotOnPage === sIdx && Boolean(imgItem);
-
-                return (
-                  <button
-                    key={sIdx}
-                    type="button"
-                    onClick={() => imgItem && setSelectedSlotOnPage(sIdx)}
-                    aria-label={imgItem ? `Select Photo Slot ${sIdx + 1}` : `Empty Slot ${sIdx + 1}`}
-                    className={`pss-a4-cell ${isSelected ? 'selected' : ''}`}
-                    style={{
-                      left: `${box.xPct}%`,
-                      top: `${box.yPct}%`,
-                      width: `${box.wPct}%`,
-                      height: `${box.hPct}%`,
-                      border: !imgItem && drawBorder ? '1px dashed #cbd5e1' : 'none',
-                      cursor: imgItem ? 'pointer' : 'default',
-                    }}
-                  >
-                    {imgItem ? (
-                      <SlotPreviewCanvas
-                        imageUrl={imgItem.url}
-                        width={Math.round((box.w / geom.canvasWidth) * (geom.landscape ? 850 : 600))}
-                        height={Math.round((box.h / geom.canvasHeight) * (geom.landscape ? 600 : 850))}
-                        slotCfg={sCfg}
-                        drawBorder={drawBorder}
-                        isBw={colorMode === 'bw'}
-                      />
-                    ) : (
-                      <span className="ps-slot-placeholder" style={{ fontSize: 10 }}>
-                        {sIdx + 1}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                  {imgItem ? (
+                    <SlotPreviewCanvas
+                      imageUrl={imgItem.url}
+                      width={Math.round((box.w / geom.canvasWidth) * (geom.landscape ? 850 : 600))}
+                      height={Math.round((box.h / geom.canvasHeight) * (geom.landscape ? 600 : 850))}
+                      slotCfg={sCfg}
+                      drawBorder={drawBorder}
+                      isBw={colorMode === 'bw'}
+                      autoRotateToCell={preset === 'passport-8'}
+                    />
+                  ) : (
+                    <span className="ps-slot-placeholder" style={{ fontSize: 10 }}>
+                      {sIdx + 1}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Quick Per-Photo Orientation / Auto-Crop Toolbar */}
+        {/* Quick Per-Photo Orientation & Fit Toolbar */}
         {activeSlotImage && (
           <div className="pss-slot-toolbar" aria-label="Selected photo quick edit">
             <span style={{ fontSize: 11, fontWeight: 800, color: '#0f172a' }}>
-              {isPassport4x6
-                ? `Photo ${(activeSlotImgIdx ?? 0) + 1} · 8 Copies (2×4)`
-                : `Slot ${selectedSlotOnPage + 1} · Photo ${(activeSlotImgIdx ?? 0) + 1}`}
+              Slot {selectedSlotOnPage + 1} · Photo {(activeSlotImgIdx ?? 0) + 1}
             </span>
             <div className="pss-slot-toolbar-actions">
               <button
@@ -838,32 +636,21 @@ function PhotoTool({
               >
                 ↻ Rotate ({activeSlotCfg.rotation}°)
               </button>
-              {isPassport4x6 ? (
+              {(['Fit', 'Fill'] as SlotFitMode[]).map((m) => (
                 <button
+                  key={m}
                   type="button"
-                  className={`pss-mini-btn ${autoAdjust ? 'active' : ''}`}
-                  onClick={() => setAutoAdjust((v) => !v)}
+                  className={`pss-mini-btn ${activeSlotCfg.fit === m ? 'active' : ''}`}
+                  onClick={() => updateActiveSlot({ fit: m })}
                 >
-                  Auto-Adjust: {autoAdjust ? 'ON' : 'OFF'}
+                  {m}
                 </button>
-              ) : (
-                (['Fit', 'Fill'] as SlotFitMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={`pss-mini-btn ${activeSlotCfg.fit === m ? 'active' : ''}`}
-                    onClick={() => updateActiveSlot({ fit: m })}
-                  >
-                    {m}
-                  </button>
-                ))
-              )}
+              ))}
             </div>
           </div>
         )}
 
-        {/* Multi-page navigation for non-4x6 layouts */}
-        {!isPassport4x6 && totalPages > 1 && (
+        {totalPages > 1 && (
           <div className="ps-page-nav" style={{ marginTop: 10 }}>
             <button
               type="button"
@@ -904,28 +691,6 @@ function PhotoTool({
               }}
             >
               Next →
-            </button>
-          </div>
-        )}
-
-        {/* High-Res JPG & PNG Sheet Download Controls */}
-        {images.length > 0 && (
-          <div className="pss-download-row" aria-label="Download high resolution sheet">
-            <button
-              type="button"
-              className="pss-dl-btn"
-              disabled={isDownloading || (isPassport4x6 && !passportSheet)}
-              onClick={() => handleDownloadSheet('jpg')}
-            >
-              ↓ Download JPG (300 DPI)
-            </button>
-            <button
-              type="button"
-              className="pss-dl-btn"
-              disabled={isDownloading || (isPassport4x6 && !passportSheet)}
-              onClick={() => handleDownloadSheet('png')}
-            >
-              ↓ Download PNG (300 DPI)
             </button>
           </div>
         )}
@@ -982,7 +747,7 @@ function PhotoTool({
           onClick={handleContinue}
         >
           {isSubmitting
-            ? 'Preparing Print Sheet...'
+            ? 'Preparing A4 PDF...'
             : images.length === 0
               ? 'Upload Photos to Continue'
               : `Continue · ₹${estimatedTotal.toFixed(2)}`}
