@@ -67,17 +67,24 @@ export function DocumentPageSlot({
 
   const raw = resolvedFile || rawFileMap.get(file.id);
   const fileName = (raw?.name || file.name || '').toLowerCase();
-  const isPdf = fileName.endsWith('.pdf');
-  const isImage = raw?.type?.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(fileName) || (file as any).isPhotoSheet;
+  const pagePreviews: string[] | undefined = (file as any).pagePreviewUrls;
+  const instantPagePreview = Array.isArray(pagePreviews) ? pagePreviews[pageNumber - 1] : undefined;
+  const isPdf = !instantPagePreview && fileName.endsWith('.pdf');
+  const isImage = Boolean(instantPagePreview) || (!isPdf && (raw?.type?.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(fileName) || (file as any).isPhotoSheet));
   const isPpt = fileName.endsWith('.pptx') || fileName.endsWith('.ppt');
   const isDoc = fileName.endsWith('.docx') || fileName.endsWith('.doc');
 
-  const [imageUrl, setImageUrl] = useState<string | null>(() => (file as any).previewUrl || imageUrlCache.get(file.id) || null);
+  const [imageUrl, setImageUrl] = useState<string | null>(() => instantPagePreview || (!isPdf ? ((file as any).previewUrl || imageUrlCache.get(file.id) || null) : null));
   const [officeData, setOfficeData] = useState(() => officeContentCache.get(file.id) || null);
 
   // 1. Handle Images and Photo Sheets
   useEffect(() => {
-    if ((file as any).isPhotoSheet && (file as any).previewUrl) {
+    if (instantPagePreview) {
+      setImageUrl(instantPagePreview);
+      setRendered(true);
+      return;
+    }
+    if (!isPdf && (file as any).isPhotoSheet && (file as any).previewUrl) {
       setImageUrl((file as any).previewUrl);
       setRendered(true);
       return;
@@ -92,7 +99,7 @@ export function DocumentPageSlot({
     imageUrlCache.set(file.id, url);
     setImageUrl(url);
     setRendered(true);
-  }, [file.id, raw, isImage, (file as any).isPhotoSheet, (file as any).previewUrl]);
+  }, [file.id, raw, isImage, instantPagePreview, (file as any).isPhotoSheet, (file as any).previewUrl]);
 
   // 2. Handle PDFs
   useEffect(() => {

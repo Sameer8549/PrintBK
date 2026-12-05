@@ -146,7 +146,7 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
   const isPpt = fileName.endsWith('.pptx') || fileName.endsWith('.ppt') || fileName.endsWith('.odp');
   const isDoc = fileName.endsWith('.docx') || fileName.endsWith('.doc') || fileName.endsWith('.odt');
   const isPhotoSheet = Boolean((file as any).isPhotoSheet);
-  const isImage = Boolean(raw?.type?.startsWith('image/')) || /\.(jpe?g|png|webp|gif)$/i.test(fileName) || isPhotoSheet;
+  const isImage = !isPdf && (Boolean(raw?.type?.startsWith('image/')) || /\.(jpe?g|png|webp|gif)$/i.test(fileName) || isPhotoSheet);
 
   // 1. Check Image DPI for printing quality
   useEffect(() => {
@@ -570,7 +570,7 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
 
   const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
   useEffect(() => {
-    if ((file as any).isPhotoSheet && (file as any).previewUrl) {
+    if (!isPdf && (file as any).isPhotoSheet && (file as any).previewUrl) {
       setPreviewImageUrl((file as any).previewUrl);
       return;
     }
@@ -1618,6 +1618,7 @@ function FileCard({
   const glossyMult = cfgRates.paperMultipliers?.Glossy ?? 2;
   const mult = s.paper === 'A3' ? a3Mult : (s.paper === 'Legal' || s.paper === 'Glossy') ? glossyMult : 1;
 
+  const isPerPagePhoto = Boolean((file as any).perPagePhotoPricing);
   const layoutKey = (file as any).photoLayout || 'Passport 8-up';
   const basePhotoRate = (typeof (file as any).photoUnitPrice === 'number' && (file as any).photoUnitPrice > 0)
     ? (file as any).photoUnitPrice
@@ -1626,8 +1627,10 @@ function FileCard({
       : (layoutKey === '4×6' && cfgRates.photo4x6)
         ? cfgRates.photo4x6
         : (cfgRates.photoRates?.[layoutKey] ?? (layoutKey === 'Passport 8-up' ? 40 : layoutKey === '4×6' ? 30 : 20));
-  const photoColorRate = basePhotoRate;
-  const photoBwRate = Math.max(5, Math.round(basePhotoRate * 0.5));
+  const photoColorRate = isPerPagePhoto ? colourRate : basePhotoRate;
+  const photoBwRate = isPerPagePhoto
+    ? ((s.sided ?? 'single') === 'double' ? duplexRate : bwRate)
+    : Math.max(5, Math.round(basePhotoRate * 0.5));
 
   return (
     <div style={{ background: '#fff', borderRadius: 12, border: '1.5px solid #e2e8f0', marginBottom: 8, position: 'relative', overflow: open ? 'visible' : 'hidden' }}>
@@ -1655,7 +1658,7 @@ function FileCard({
           <div style={{ fontSize: 11, color: '#475569', fontWeight: 600, marginTop: 1, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
             {isPhotoSheet ? (
               <span>
-                Photo · {(file as any).photoLayout || '1'} · {s.colorMode === 'bw' ? 'B&W' : 'Colour'} · ×{s.copies}
+                Photo · {isPerPagePhoto ? `${file.pages || 1} A4 pg${(file.pages || 1) > 1 ? 's' : ''} · ` : ''}{(file as any).photoLayout || '1'} · {s.colorMode === 'bw' ? 'B&W' : 'Colour'} · ×{s.copies}
               </span>
             ) : isSinglePageDoc ? (
               <span>
@@ -1797,7 +1800,9 @@ function FileCard({
                 <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1, marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
                   <span>PRINT COLOR</span>
                   <span style={{ color: s.colorMode === 'bw' ? '#16a34a' : '#2563eb', fontWeight: 800 }}>
-                    {s.colorMode === 'bw' ? `Black & White (₹${photoBwRate.toFixed(2)}/sheet)` : `Full Natural Colour (₹${photoColorRate.toFixed(2)}/sheet)`}
+                    {s.colorMode === 'bw'
+                      ? `Black & White (₹${photoBwRate.toFixed(2)}/${isPerPagePhoto ? 'page' : 'sheet'})`
+                      : `Full Natural Colour (₹${photoColorRate.toFixed(2)}/${isPerPagePhoto ? 'page' : 'sheet'})`}
                   </span>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -1819,7 +1824,7 @@ function FileCard({
                   >
                     <span style={{ fontSize: 13, fontWeight: 800 }}>🎨 Full Colour</span>
                     <span style={{ fontSize: 10, opacity: 0.8, fontWeight: 500 }}>
-                      {!isColourAvail ? 'Unavailable' : `₹${photoColorRate.toFixed(2)}/sheet · Natural photo colours`}
+                      {!isColourAvail ? 'Unavailable' : `₹${photoColorRate.toFixed(2)}/${isPerPagePhoto ? 'page' : 'sheet'} · Natural photo colours`}
                     </span>
                   </button>
                   <button
@@ -1840,7 +1845,7 @@ function FileCard({
                   >
                     <span style={{ fontSize: 13, fontWeight: 800 }}>⬛ Black &amp; White</span>
                     <span style={{ fontSize: 10, opacity: 0.8, fontWeight: 500 }}>
-                      {!isBwAvail ? 'Unavailable' : `₹${photoBwRate.toFixed(2)}/sheet · 50% discount`}
+                      {!isBwAvail ? 'Unavailable' : (isPerPagePhoto ? `₹${photoBwRate.toFixed(2)}/page · Single-sided B&W` : `₹${photoBwRate.toFixed(2)}/sheet · 50% discount`)}
                     </span>
                   </button>
                 </div>

@@ -94,6 +94,7 @@ export const PrintFileSchema = z.object({
   isPhotoSheet: z.boolean().optional(),
   photoLayout: z.string().optional(),
   photoUnitPrice: z.number().optional(),
+  perPagePhotoPricing: z.boolean().optional(),
   previewUrl: z.string().optional(),
   isMergedDocument: z.boolean().optional(),
   isReport: z.boolean().optional(),

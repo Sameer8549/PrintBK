@@ -206,13 +206,8 @@ async function run() {
   assert.ok(uploadSrc.includes('maxProgressRef') && uploadSrc.includes('MIN_TRANSITION_MS') && uploadSrc.includes('isReport'), 'Monotonic real-progress verification skips merging isReport files');
 
   const photoToolSrc = fs.readFileSync(path.resolve('student/src/features/photos/PhotoTool.tsx'), 'utf8');
-  assert.ok(photoToolSrc.includes('initialLayout = "1"'), 'PhotoTool defaults to 1 slot');
-  assert.ok(
-    photoToolSrc.indexOf('"Custom":') > photoToolSrc.indexOf('"4":') &&
-    photoToolSrc.indexOf('"Custom":') < photoToolSrc.indexOf('"Passport 8-up":'),
-    'Custom button positioned right after 1, 2, 4'
-  );
-  assert.ok(photoToolSrc.includes('multiple={!isCardLayout}') && photoToolSrc.includes('slotTransforms'), 'PhotoTool supports multiple photos & per-cell customization');
+  assert.ok(photoToolSrc.includes("normalizeInitialPreset") && photoToolSrc.includes("Print Document"), 'PhotoTool provides Mode Switcher and A4 Photo Studio presets');
+  assert.ok(photoToolSrc.includes("slotConfigs") && photoToolSrc.includes("generateMultiPagePhotoPdf"), 'PhotoTool supports per-slot customization and multi-page A4 PDF export');
 
   const staffAppSrc = fs.readFileSync(path.resolve('staff/src/App.tsx'), 'utf8');
   assert.ok(!staffAppSrc.includes('"binding"') && !staffAppSrc.includes('"lamination"') && !staffAppSrc.includes('"scanning"'), 'Staff removes binding/lamination/scanning tables & toggles');

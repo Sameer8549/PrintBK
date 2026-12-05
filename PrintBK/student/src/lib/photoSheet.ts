@@ -1,447 +1,551 @@
 /**
- * Ultra HD Photo Sheet Generator (300 DPI Print Fidelity)
- * Renders an A4 photographic print sheet (2480 x 3508 px) with exact mm-calibrated dimensions,
- * cutting guidelines, high-contrast B&W processing, and zero-loss reproduction.
+ * Multi-page 300 DPI Fixed A4 Photo Sheet & PDF Generator.
+ * Renders uploaded photos with per-slot Fit/Fill/Stretch, Rotate, Crop, Zoom (50%-300%),
+ * Clear Slot, and auto-pagination onto crisp Fixed A4 PDF sheets ready for Virtual/Physical Printers.
  */
+import { PDFDocument } from 'pdf-lib';
 
-export interface SlotTransform {
-  fit?: string;
-  rotation?: number;
-  zoom?: number;
-  ratio?: string;
-  offset?: { x: number; y: number };
-  slotScale?: number;
+export type PhotoPresetId =
+  | '1-photo-1-page'
+  | 'passport-8'
+  | 'multi-1-per-page'
+  | 'full-sheet'
+  | '2-top-bottom'
+  | '2-left-right'
+  | '4-grid'
+  | 'custom-grid';
+
+export type SlotFitMode = 'Fit' | 'Fill' | 'Stretch';
+
+export interface NormalizedCropRect {
+  x: number; // 0..1 from left
+  y: number; // 0..1 from top
+  w: number; // 0.05..1
+  h: number; // 0.05..1
 }
 
-export interface PhotoSheetOptions {
-  primaryFile?: File | Blob | null;
-  secondaryFile?: File | Blob | null; // Used for ID / Aadhaar back side
-  slotFiles?: (File | Blob | null)[]; // Optional per-cell uploaded photos
-  slotTransforms?: Record<number, SlotTransform>;
-  layout: string;
-  colorMode: 'colour' | 'bw';
-  zoom: number; // 0 to 100
-  rotation: number; // 0, 90, 180, 270
-  photoOffset: { x: number; y: number };
-  fit: string; // 'Fit', 'Fill', 'Stretch'
-  ratio?: string; // 'Original', '3:4', '1:1', '4:5'
+export interface PhotoSlotConfig {
+  fit: SlotFitMode;
+  rotation: number; // degrees: 0, 90, 180, 270
+  zoom: number; // percentage: 50..300 (100 = base 1.0x)
+  crop: NormalizedCropRect;
+  cleared?: boolean;
+}
+
+export interface PhotoPresetInfo {
+  id: PhotoPresetId;
+  label: string;
+  shortDesc: string;
+}
+
+export const PHOTO_LAYOUT_PRESETS: PhotoPresetInfo[] = [
+  { id: '1-photo-1-page', label: '1 Photo / 1 Page', shortDesc: 'Single photo centered on 1 A4 page' },
+  { id: 'passport-8', label: 'Passport Size (8 Photos)', shortDesc: '8-photo 35×45mm grid on A4' },
+  { id: 'multi-1-per-page', label: '1 Photo / Page (Multi)', shortDesc: 'Each uploaded photo on its own A4 page' },
+  { id: 'full-sheet', label: '1 Image (Full Sheet)', shortDesc: 'Covers entire A4 sheet edge-to-edge' },
+  { id: '2-top-bottom', label: '2 Images (Top/Bottom)', shortDesc: 'Horizontal split · 2 slots/page' },
+  { id: '2-left-right', label: '2 Images (Left/Right)', shortDesc: 'Side-by-side split · 2 slots/page' },
+  { id: '4-grid', label: '4 Images (2x2 Grid)', shortDesc: '4 slots on sheet · auto multi-page' },
+  { id: 'custom-grid', label: 'Custom Grid', shortDesc: 'Custom rows × columns on A4' },
+];
+
+export const DEFAULT_SLOT_CONFIG: PhotoSlotConfig = {
+  fit: 'Fit',
+  rotation: 0,
+  zoom: 100,
+  crop: { x: 0, y: 0, w: 1, h: 1 },
+  cleared: false,
+};
+
+export interface SheetGeometry {
+  preset: PhotoPresetId;
+  cols: number;
+  rows: number;
+  slotsPerPage: number;
+  landscape: boolean;
+  /** Physical A4 pixels at 300 DPI */
+  canvasWidth: number;
+  canvasHeight: number;
+  /** PDF A4 size in points */
+  pdfWidthPt: number;
+  pdfHeightPt: number;
+  /** Safe printable margins & grid gap in 300 DPI pixels */
+  marginX: number;
+  marginY: number;
+  gapX: number;
+  gapY: number;
+  /** Exact normalized boxes for each slot on one A4 sheet (xPct, yPct, wPct, hPct in 0..1) */
+  slotBoxes: Array<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    xPct: number;
+    yPct: number;
+    wPct: number;
+    hPct: number;
+  }>;
+}
+
+const A4_SHORT_PX = 2480; // 210mm @ 300 DPI
+const A4_LONG_PX = 3508;  // 297mm @ 300 DPI
+const A4_SHORT_PT = 595.28;
+const A4_LONG_PT = 841.89;
+const MM_TO_PX = 300 / 25.4;
+
+export function computeSheetGeometry(
+  preset: PhotoPresetId,
+  customRows = 2,
+  customCols = 2
+): SheetGeometry {
+  const safeRows = Math.max(1, Math.min(8, Math.floor(customRows || 2)));
+  const safeCols = Math.max(1, Math.min(8, Math.floor(customCols || 2)));
+
+  let cols = 1;
+  let rows = 1;
+  let landscape = false;
+  let marginMm = 10;
+  let gapMm = 5;
+
+  switch (preset) {
+    case '1-photo-1-page':
+    case 'multi-1-per-page':
+      cols = 1;
+      rows = 1;
+      marginMm = 12;
+      gapMm = 0;
+      break;
+    case 'full-sheet':
+      cols = 1;
+      rows = 1;
+      marginMm = 0;
+      gapMm = 0;
+      break;
+    case 'passport-8':
+      cols = 2;
+      rows = 4;
+      marginMm = 12;
+      gapMm = 5;
+      break;
+    case '2-top-bottom':
+      cols = 1;
+      rows = 2;
+      marginMm = 10;
+      gapMm = 6;
+      break;
+    case '2-left-right':
+      cols = 2;
+      rows = 1;
+      landscape = true;
+      marginMm = 10;
+      gapMm = 6;
+      break;
+    case '4-grid':
+      cols = 2;
+      rows = 2;
+      marginMm = 10;
+      gapMm = 6;
+      break;
+    case 'custom-grid':
+      cols = safeCols;
+      rows = safeRows;
+      landscape = cols > rows && rows <= 2;
+      marginMm = 9;
+      gapMm = 4;
+      break;
+  }
+
+  const canvasWidth = landscape ? A4_LONG_PX : A4_SHORT_PX;
+  const canvasHeight = landscape ? A4_SHORT_PX : A4_LONG_PX;
+  const pdfWidthPt = landscape ? A4_LONG_PT : A4_SHORT_PT;
+  const pdfHeightPt = landscape ? A4_SHORT_PT : A4_LONG_PT;
+
+  const marginX = Math.round(marginMm * MM_TO_PX);
+  const marginY = Math.round(marginMm * MM_TO_PX);
+  const gapX = cols > 1 ? Math.round(gapMm * MM_TO_PX) : 0;
+  const gapY = rows > 1 ? Math.round(gapMm * MM_TO_PX) : 0;
+
+  const slotBoxes: SheetGeometry['slotBoxes'] = [];
+
+  if (preset === 'passport-8') {
+    // Authentic 35 x 45 mm passport grid centered on A4
+    const cellW = Math.round(35 * MM_TO_PX);
+    const cellH = Math.round(45 * MM_TO_PX);
+    const passGapX = Math.round(12 * MM_TO_PX);
+    const passGapY = Math.round(8 * MM_TO_PX);
+    const totalW = cols * cellW + (cols - 1) * passGapX;
+    const totalH = rows * cellH + (rows - 1) * passGapY;
+    const startX = Math.round((canvasWidth - totalW) / 2);
+    const startY = Math.round((canvasHeight - totalH) / 2);
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = startX + c * (cellW + passGapX);
+        const y = startY + r * (cellH + passGapY);
+        slotBoxes.push({
+          x,
+          y,
+          w: cellW,
+          h: cellH,
+          xPct: (x / canvasWidth) * 100,
+          yPct: (y / canvasHeight) * 100,
+          wPct: (cellW / canvasWidth) * 100,
+          hPct: (cellH / canvasHeight) * 100,
+        });
+      }
+    }
+  } else {
+    const innerW = canvasWidth - marginX * 2 - gapX * (cols - 1);
+    const innerH = canvasHeight - marginY * 2 - gapY * (rows - 1);
+    const cellW = Math.floor(innerW / cols);
+    const cellH = Math.floor(innerH / rows);
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = marginX + c * (cellW + gapX);
+        const y = marginY + r * (cellH + gapY);
+        slotBoxes.push({
+          x,
+          y,
+          w: cellW,
+          h: cellH,
+          xPct: (x / canvasWidth) * 100,
+          yPct: (y / canvasHeight) * 100,
+          wPct: (cellW / canvasWidth) * 100,
+          hPct: (cellH / canvasHeight) * 100,
+        });
+      }
+    }
+  }
+
+  return {
+    preset,
+    cols,
+    rows,
+    slotsPerPage: cols * rows,
+    landscape,
+    canvasWidth,
+    canvasHeight,
+    pdfWidthPt,
+    pdfHeightPt,
+    marginX,
+    marginY,
+    gapX,
+    gapY,
+    slotBoxes,
+  };
+}
+
+export function computeTotalPages(
+  preset: PhotoPresetId,
+  imageCount: number,
+  customRows = 2,
+  customCols = 2
+): number {
+  const count = Math.max(0, imageCount);
+  if (count === 0) return 1;
+  const geom = computeSheetGeometry(preset, customRows, customCols);
+  if (preset === '1-photo-1-page' || preset === 'passport-8' || preset === 'full-sheet') {
+    return 1;
+  }
+  return Math.max(1, Math.ceil(count / geom.slotsPerPage));
+}
+
+export function resolveSlotImageIndex(
+  preset: PhotoPresetId,
+  globalSlotIdx: number,
+  imageCount: number,
+  cleared?: boolean
+): number | null {
+  if (cleared || imageCount <= 0) return null;
+  if (preset === 'passport-8' || preset === '1-photo-1-page' || preset === 'full-sheet') {
+    return 0;
+  }
+  if (globalSlotIdx < imageCount) return globalSlotIdx;
+  return null;
+}
+
+export interface MultiPagePhotoPdfOptions {
+  images: Array<{ id: string; name: string; url: string }>;
+  preset: PhotoPresetId;
   customRows?: number;
-  customColumns?: number;
-  slotScale?: number; // 72 to 100
-  filledAll?: boolean;
-  uiSlotWidth?: number; // UI slot width in px for drag offset scale calibration
+  customCols?: number;
+  colorMode: 'bw' | 'colour';
+  slotConfigs: Record<number, PhotoSlotConfig>;
+  /** Optional lower DPI for instant thumbnail regeneration vs 300 DPI for print export */
+  dpiScale?: number;
+}
+
+export interface MultiPagePhotoPdfResult {
+  file: File;
+  totalPages: number;
+  previewDataUrl: string;
+  pageDataUrls: string[];
+  layoutLabel: string;
+  slotsPerPage: number;
+}
+
+export async function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = (err) => reject(err);
+    img.src = src;
+  });
+}
+
+export function drawSlotOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  box: { x: number; y: number; w: number; h: number },
+  cfg: PhotoSlotConfig,
+  drawBorder: boolean,
+  isBw: boolean
+) {
+  const { x, y, w, h } = box;
+  const crop = cfg.crop || { x: 0, y: 0, w: 1, h: 1 };
+  const sx = Math.max(0, Math.min(img.naturalWidth - 1, crop.x * img.naturalWidth));
+  const sy = Math.max(0, Math.min(img.naturalHeight - 1, crop.y * img.naturalHeight));
+  const sw = Math.max(1, Math.min(img.naturalWidth - sx, crop.w * img.naturalWidth));
+  const sh = Math.max(1, Math.min(img.naturalHeight - sy, crop.h * img.naturalHeight));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  // Fill slot backdrop white
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, y, w, h);
+
+  if (isBw) {
+    ctx.filter = 'grayscale(100%) contrast(110%)';
+  }
+
+  const rotRad = ((cfg.rotation || 0) * Math.PI) / 180;
+  const isQuarterTurn = Math.abs(cfg.rotation % 180) === 90;
+  const zoomFactor = Math.max(0.25, Math.min(3.5, (cfg.zoom ?? 100) / 100));
+
+  // Natural aspect ratio after rotation
+  const effW = isQuarterTurn ? sh : sw;
+  const effH = isQuarterTurn ? sw : sh;
+
+  let drawW = w;
+  let drawH = h;
+
+  if (cfg.fit === 'Stretch') {
+    drawW = (isQuarterTurn ? h : w) * zoomFactor;
+    drawH = (isQuarterTurn ? w : h) * zoomFactor;
+  } else if (cfg.fit === 'Fill') {
+    const coverScale = Math.max(w / effW, h / effH) * zoomFactor;
+    drawW = sw * coverScale;
+    drawH = sh * coverScale;
+  } else {
+    // 'Fit' (whole cropped image inside box without clipping edges at 100% zoom)
+    const containScale = Math.min(w / effW, h / effH) * zoomFactor;
+    drawW = sw * containScale;
+    drawH = sh * containScale;
+  }
+
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  ctx.translate(cx, cy);
+  if (rotRad !== 0) {
+    ctx.rotate(rotRad);
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.restore();
+
+  if (drawBorder) {
+    ctx.save();
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = Math.max(2, Math.round(w * 0.002));
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
+  }
+}
+
+export async function generateMultiPagePhotoPdf(
+  opts: MultiPagePhotoPdfOptions
+): Promise<MultiPagePhotoPdfResult> {
+  const {
+    images,
+    preset,
+    customRows = 2,
+    customCols = 2,
+    colorMode,
+    slotConfigs,
+    dpiScale = 1,
+  } = opts;
+
+  const geom = computeSheetGeometry(preset, customRows, customCols);
+  const totalPages = computeTotalPages(preset, images.length, customRows, customCols);
+  const isBw = colorMode === 'bw';
+
+  // Preload unique referenced images once
+  const loadedImgs = new Map<string, HTMLImageElement>();
+  for (const item of images) {
+    if (!loadedImgs.has(item.url)) {
+      loadedImgs.set(item.url, await loadHtmlImage(item.url));
+    }
+  }
+
+  const pdfDoc = await PDFDocument.create();
+  const pageDataUrls: string[] = [];
+
+  const targetW = Math.round(geom.canvasWidth * dpiScale);
+  const targetH = Math.round(geom.canvasHeight * dpiScale);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+  const drawBorder = preset !== 'full-sheet';
+
+  for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.restore();
+
+    for (let sIdx = 0; sIdx < geom.slotsPerPage; sIdx++) {
+      const globalSlotIdx = pageIdx * geom.slotsPerPage + sIdx;
+      const box = geom.slotBoxes[sIdx];
+      const scaledBox = {
+        x: Math.round(box.x * dpiScale),
+        y: Math.round(box.y * dpiScale),
+        w: Math.round(box.w * dpiScale),
+        h: Math.round(box.h * dpiScale),
+      };
+
+      const cfg: PhotoSlotConfig = {
+        ...DEFAULT_SLOT_CONFIG,
+        ...(slotConfigs[globalSlotIdx] || {}),
+      };
+
+      const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length, cfg.cleared);
+      if (imgIdx === null || !images[imgIdx]) {
+        if (drawBorder) {
+          ctx.save();
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.lineWidth = Math.max(1.5, Math.round(scaledBox.w * 0.0015));
+          ctx.strokeRect(scaledBox.x, scaledBox.y, scaledBox.w, scaledBox.h);
+          ctx.restore();
+        }
+        continue;
+      }
+
+      const imgEl = loadedImgs.get(images[imgIdx].url);
+      if (!imgEl) continue;
+
+      drawSlotOnCanvas(ctx, imgEl, scaledBox, cfg, drawBorder, isBw);
+    }
+
+    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.93);
+    pageDataUrls.push(jpegDataUrl);
+
+    const base64 = jpegDataUrl.split(',')[1];
+    const binStr = atob(base64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+
+    const jpgImage = await pdfDoc.embedJpg(bytes);
+    const pdfPage = pdfDoc.addPage([geom.pdfWidthPt, geom.pdfHeightPt]);
+    pdfPage.drawImage(jpgImage, {
+      x: 0,
+      y: 0,
+      width: geom.pdfWidthPt,
+      height: geom.pdfHeightPt,
+    });
+  }
+
+  const pdfBytes = await pdfDoc.save();
+  const presetInfo = PHOTO_LAYOUT_PRESETS.find((p) => p.id === preset);
+  const layoutLabel =
+    preset === 'custom-grid'
+      ? `Custom Grid (${geom.rows}×${geom.cols})`
+      : presetInfo?.label || 'A4 Photo Sheet';
+
+  const safeSlug = layoutLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
+  const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
+  const file = new File([blob], `Photo_A4_${safeSlug}.pdf`, {
+    type: 'application/pdf',
+    lastModified: Date.now(),
+  });
+
+  return {
+    file,
+    totalPages,
+    previewDataUrl: pageDataUrls[0] || '',
+    pageDataUrls,
+    layoutLabel,
+    slotsPerPage: geom.slotsPerPage,
+  };
+}
+
+/** Backwards-compatible helper interface kept so no legacy callers break */
+export interface PhotoSheetOptions {
+  imageSrc?: string;
+  imageSources?: string[];
+  layoutLabel?: string;
+  preset?: PhotoPresetId;
+  colorMode: 'bw' | 'colour';
+  fitMode?: 'fit' | 'fill' | 'stretch' | 'contain' | 'cover';
+  paperSize?: string;
+  customCols?: number;
+  customRows?: number;
+  rotations?: number[];
+  zooms?: number[];
+  offsets?: Array<{ x: number; y: number }>;
 }
 
 export interface GeneratedPhotoSheet {
   file: File;
-  previewUrl: string;
-  width: number;
-  height: number;
+  previewDataUrl: string;
+  widthPx: number;
+  heightPx: number;
 }
 
-// Standard A4 dimensions at 300 DPI
-const A4_W = 2480;
-const A4_H = 3508;
-
-function loadImage(source: File | Blob | string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    const url = typeof source === 'string' ? source : URL.createObjectURL(source);
-    img.onload = () => {
-      if (typeof source !== 'string') URL.revokeObjectURL(url);
-      resolve(img);
+export async function generateUltraHdPhotoSheet(
+  opts: PhotoSheetOptions
+): Promise<GeneratedPhotoSheet> {
+  const urls = (opts.imageSources && opts.imageSources.length > 0)
+    ? opts.imageSources
+    : (opts.imageSrc ? [opts.imageSrc] : []);
+  const images = urls.map((url, idx) => ({ id: `img-${idx}`, name: `Photo ${idx + 1}`, url }));
+  const preset: PhotoPresetId = opts.preset || '1-photo-1-page';
+  const fit: SlotFitMode = opts.fitMode === 'stretch'
+    ? 'Stretch'
+    : (opts.fitMode === 'fill' || opts.fitMode === 'cover')
+      ? 'Fill'
+      : 'Fit';
+  const slotConfigs: Record<number, PhotoSlotConfig> = {};
+  for (let i = 0; i < 64; i++) {
+    slotConfigs[i] = {
+      fit,
+      rotation: opts.rotations?.[i] ?? 0,
+      zoom: typeof opts.zooms?.[i] === 'number' ? Math.max(50, Math.min(300, 100 + opts.zooms[i])) : 100,
+      crop: { x: 0, y: 0, w: 1, h: 1 },
     };
-    img.onerror = (err) => {
-      if (typeof source !== 'string') URL.revokeObjectURL(url);
-      reject(new Error('Failed to load image for Ultra HD rendering: ' + err));
-    };
-    img.src = url;
-  });
-}
-
-interface SlotRect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  isSecondary?: boolean;
-  label?: string;
-  isCard?: boolean;
-}
-
-export async function generateUltraHdPhotoSheet(opts: PhotoSheetOptions): Promise<GeneratedPhotoSheet> {
-  const {
-    primaryFile,
-    secondaryFile,
-    slotFiles = [],
-    slotTransforms = {},
-    layout,
-    colorMode,
-    zoom = 0,
-    rotation = 0,
-    photoOffset = { x: 0, y: 0 },
-    fit = 'Fit',
-    ratio = 'Original',
-    customRows = 3,
-    customColumns = 3,
-    slotScale = 100,
-    filledAll = true,
-    uiSlotWidth = 115
-  } = opts;
-
-  // 1. Load per-slot images + primary/secondary fallback images
-  const loadedSlotImgs: (HTMLImageElement | null)[] = await Promise.all(
-    slotFiles.map((f) => (f ? loadImage(f).catch(() => null) : Promise.resolve(null)))
-  );
-  const firstSlotImg = loadedSlotImgs.find((img): img is HTMLImageElement => Boolean(img)) || null;
-  const primaryImg = primaryFile
-    ? await loadImage(primaryFile).catch(() => firstSlotImg)
-    : firstSlotImg;
-  if (!primaryImg) {
-    throw new Error('At least one photo is required for Ultra HD sheet generation');
   }
-  const secondaryImg = secondaryFile ? await loadImage(secondaryFile).catch(() => null) : (loadedSlotImgs[1] || null);
-
-  // 2. Always use physical A4 Substrate at 300 DPI (2480x3508 portrait or 3508x2480 landscape)
-  const primaryRot = slotTransforms[0]?.rotation ?? rotation;
-  const primaryRotatedQuarter = primaryRot === 90 || primaryRot === 270;
-  const rawW = primaryImg.naturalWidth || primaryImg.width || 1000;
-  const rawH = primaryImg.naturalHeight || primaryImg.height || 1000;
-  const orientedW = primaryRotatedQuarter ? rawH : rawW;
-  const orientedH = primaryRotatedQuarter ? rawW : rawH;
-  const isLandscapeImg = orientedW > orientedH;
-  const primaryFit = slotTransforms[0]?.fit ?? fit;
-  const primaryRatio = slotTransforms[0]?.ratio ?? ratio;
-  const isSingleAdaptiveLayout = layout === '1' || layout === 'Resume' || layout === 'Full-page photo';
-
-  let sheetW = A4_W;
-  let sheetH = A4_H;
-  if (isLandscapeImg && (isSingleAdaptiveLayout || layout === '2' || layout === '4' || layout === 'Custom')) {
-    sheetW = A4_H;
-    sheetH = A4_W;
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = sheetW;
-  canvas.height = sheetH;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) throw new Error('Could not get 2D canvas context for Ultra HD sheet');
-
-  // Fill pure white A4 photographic substrate
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, sheetW, sheetH);
-
-  // 3. Compute Slots on A4 paper with clean outer margin based on uploaded photo
-  const slots: SlotRect[] = [];
-  const isCardLayout = layout === 'ID card' || layout === 'Aadhaar';
-  const a4Margin = 120; // ~10mm outer margin on A4 glossy photo paper
-
-  if (layout === 'Passport 8-up') {
-    // 35 mm x 45 mm passport photo at 300 DPI = 413 x 531 px
-    const slotW = 413;
-    const slotH = 531;
-    const cols = 2;
-    const rows = 4;
-    const gapX = 80;
-    const gapY = 80;
-    const totalW = cols * slotW + (cols - 1) * gapX;
-    const totalH = rows * slotH + (rows - 1) * gapY;
-    const startX = Math.round((sheetW - totalW) / 2);
-    const startY = Math.round((sheetH - totalH) / 2);
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        slots.push({
-          x: startX + c * (slotW + gapX),
-          y: startY + r * (slotH + gapY),
-          w: slotW,
-          h: slotH
-        });
-      }
-    }
-  } else if (isCardLayout) {
-    // ISO/IEC 7810 ID-1 standard: 85.6 mm x 54.0 mm = 1011 x 638 px at 300 DPI
-    const slotW = 1011;
-    const slotH = 638;
-    const gapY = 240;
-    const totalH = 2 * slotH + gapY;
-    const startX = Math.round((A4_W - slotW) / 2);
-    const startY = Math.round((A4_H - totalH) / 2);
-
-    slots.push({ x: startX, y: startY, w: slotW, h: slotH, isSecondary: false, label: 'FRONT', isCard: true });
-    slots.push({ x: startX, y: startY + slotH + gapY, w: slotW, h: slotH, isSecondary: true, label: 'BACK', isCard: true });
-  } else if (isSingleAdaptiveLayout) {
-    // Fit inside A4 margins with exact border hugging photo aspect (or explicit ratio / full printable A4 frame for Fill & Stretch)
-    const availW = sheetW - 2 * a4Margin;
-    const availH = sheetH - 2 * a4Margin;
-    const ratioMap: Record<string, number> = { '3:4': 0.75, '1:1': 1, '4:5': 0.8 };
-    const explicitRatio = ratioMap[primaryRatio];
-    const targetRatio = explicitRatio || (primaryFit === 'Fit' ? (orientedW / orientedH) : 0);
-
-    if (targetRatio > 0) {
-      let slotW = availW;
-      let slotH = Math.round(slotW / targetRatio);
-      if (slotH > availH) {
-        slotH = availH;
-        slotW = Math.round(slotH * targetRatio);
-      }
-      slots.push({
-        x: Math.round((sheetW - slotW) / 2),
-        y: Math.round((sheetH - slotH) / 2),
-        w: slotW,
-        h: slotH
-      });
-    } else {
-      slots.push({ x: a4Margin, y: a4Margin, w: availW, h: availH });
-    }
-  } else if (layout === '2') {
-    // Two large half-sheet photos
-    const margin = 120;
-    const gap = 100;
-    if (sheetW > sheetH) {
-      const slotW = Math.round((sheetW - 2 * margin - gap) / 2);
-      const slotH = sheetH - 2 * margin;
-      slots.push({ x: margin, y: margin, w: slotW, h: slotH });
-      slots.push({ x: margin + slotW + gap, y: margin, w: slotW, h: slotH });
-    } else {
-      const slotW = sheetW - 2 * margin;
-      const slotH = Math.round((sheetH - 2 * margin - gap) / 2);
-      slots.push({ x: margin, y: margin, w: slotW, h: slotH });
-      slots.push({ x: margin, y: margin + slotH + gap, w: slotW, h: slotH });
-    }
-  } else if (layout === '4') {
-    // 2 x 2 grid
-    const margin = 120;
-    const gap = 100;
-    const slotW = Math.round((sheetW - 2 * margin - gap) / 2);
-    const slotH = Math.round((sheetH - 2 * margin - gap) / 2);
-    for (let r = 0; r < 2; r++) {
-      for (let c = 0; c < 2; c++) {
-        slots.push({
-          x: margin + c * (slotW + gap),
-          y: margin + r * (slotH + gap),
-          w: slotW,
-          h: slotH
-        });
-      }
-    }
-  } else if (layout === '8×8 Square' || layout === '8x8 Square' || layout === '8×8' || layout === '8x8') {
-    // 8 x 8 inch Square Photo (2400 x 2400 px) centered on substrate
-    const slotW = 2400;
-    const slotH = 2400;
-    const startX = Math.round((A4_W - slotW) / 2);
-    const startY = Math.round((A4_H - slotH) / 2);
-    slots.push({ x: startX, y: startY, w: slotW, h: slotH });
-  } else {
-    // Custom Grid (customColumns x customRows)
-    const margin = 120;
-    const gap = 80;
-    const cols = Math.max(1, Math.min(4, customColumns));
-    const rows = Math.max(1, Math.min(5, customRows));
-    const slotW = Math.round((sheetW - 2 * margin - (cols - 1) * gap) / cols);
-    const slotH = Math.round((sheetH - 2 * margin - (rows - 1) * gap) / rows);
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        slots.push({
-          x: margin + c * (slotW + gap),
-          y: margin + r * (slotH + gap),
-          w: slotW,
-          h: slotH
-        });
-      }
-    }
-  }
-
-  // Offset calibration factor from screen pixels to 300 DPI sheet pixels
-  const baseSlotWidth = slots[0]?.w || 413;
-  const offsetScale = baseSlotWidth / Math.max(uiSlotWidth, 60);
-
-  // 4. Render Each Slot
-  slots.forEach((slot, index) => {
-    // Determine which image to use for this slot (explicit per-slot photo takes priority)
-    const explicitSlotImg = loadedSlotImgs[index] || null;
-    let imgToDraw: HTMLImageElement | null = explicitSlotImg;
-    if (!imgToDraw) {
-      if (isCardLayout) {
-        imgToDraw = slot.isSecondary ? (secondaryImg || primaryImg) : primaryImg;
-      } else if (filledAll || index === 0) {
-        imgToDraw = primaryImg;
-      }
-    }
-    if (!imgToDraw) {
-      // Leave un-uploaded cell empty with cutting guide outline
-      ctx.save();
-      ctx.strokeStyle = '#e2e8f0';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(slot.x, slot.y, slot.w, slot.h);
-      ctx.restore();
-      return;
-    }
-
-    ctx.save();
-
-    // Subtle cutting guide & corner crosshairs
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([8, 8]);
-    if (slot.isCard) {
-      // Rounded rectangle for ID cards
-      const rad = 36;
-      ctx.beginPath();
-      ctx.roundRect(slot.x, slot.y, slot.w, slot.h, rad);
-      ctx.stroke();
-    } else {
-      ctx.strokeRect(slot.x - 1, slot.y - 1, slot.w + 2, slot.h + 2);
-    }
-    ctx.setLineDash([]);
-
-    // Draw Corner Cutting Ticks (+)
-    const tickLen = 20;
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.5;
-    // Top-left
-    ctx.beginPath();
-    ctx.moveTo(slot.x - tickLen, slot.y); ctx.lineTo(slot.x - 2, slot.y);
-    ctx.moveTo(slot.x, slot.y - tickLen); ctx.lineTo(slot.x, slot.y - 2);
-    // Top-right
-    ctx.moveTo(slot.x + slot.w + 2, slot.y); ctx.lineTo(slot.x + slot.w + tickLen, slot.y);
-    ctx.moveTo(slot.x + slot.w, slot.y - tickLen); ctx.lineTo(slot.x + slot.w, slot.y - 2);
-    // Bottom-left
-    ctx.moveTo(slot.x - tickLen, slot.y + slot.h); ctx.lineTo(slot.x - 2, slot.y + slot.h);
-    ctx.moveTo(slot.x, slot.y + slot.h + 2); ctx.lineTo(slot.x, slot.y + slot.h + tickLen);
-    // Bottom-right
-    ctx.moveTo(slot.x + slot.w + 2, slot.y + slot.h); ctx.lineTo(slot.x + slot.w + tickLen, slot.y + slot.h);
-    ctx.moveTo(slot.x + slot.w, slot.y + slot.h + 2); ctx.lineTo(slot.x + slot.w, slot.y + slot.h + tickLen);
-    ctx.stroke();
-
-    // Optional slot label (e.g. FRONT / BACK)
-    if (slot.label) {
-      ctx.fillStyle = '#64748b';
-      ctx.font = '700 28px "JetBrains Mono", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(slot.label, slot.x + slot.w / 2, slot.y - 20);
-    }
-
-    // Clip to slot boundary
-    ctx.beginPath();
-    if (slot.isCard) {
-      ctx.roundRect(slot.x, slot.y, slot.w, slot.h, 36);
-    } else {
-      ctx.rect(slot.x, slot.y, slot.w, slot.h);
-    }
-    ctx.clip();
-
-    // Calculate per-slot transformation (falls back cleanly to sheet defaults)
-    const tr = slotTransforms[index] || {};
-    const sRotation = tr.rotation ?? rotation;
-    const sOffset = tr.offset ?? photoOffset;
-    const sFit = tr.fit ?? fit;
-    const sZoom = tr.zoom ?? zoom;
-    const sSlotScale = tr.slotScale ?? slotScale;
-
-    const centerX = slot.x + slot.w / 2;
-    const centerY = slot.y + slot.h / 2;
-    ctx.translate(centerX, centerY);
-
-    // Apply rotation
-    if (sRotation !== 0) {
-      ctx.rotate((sRotation * Math.PI) / 180);
-    }
-
-    // Apply drag offset
-    const dx = sOffset.x * offsetScale;
-    const dy = sOffset.y * offsetScale;
-    ctx.translate(dx, dy);
-
-    // Calculate image dimensions and scaling cleanly for Fit / Fill / Stretch
-    const isRotatedQuarter = sRotation === 90 || sRotation === 270;
-    const effectiveImgW = isRotatedQuarter ? imgToDraw.naturalHeight : imgToDraw.naturalWidth;
-    const effectiveImgH = isRotatedQuarter ? imgToDraw.naturalWidth : imgToDraw.naturalHeight;
-    const zoomFactor = (1 + sZoom / 180) * (sSlotScale / 100);
-
-    let drawW: number;
-    let drawH: number;
-    if (sFit === 'Fill') {
-      const scale = Math.max(slot.w / effectiveImgW, slot.h / effectiveImgH) * zoomFactor;
-      drawW = imgToDraw.naturalWidth * scale;
-      drawH = imgToDraw.naturalHeight * scale;
-    } else if (sFit === 'Stretch') {
-      // Independent X/Y stretch so Stretch stretches cleanly to exact slot boundaries
-      const targetUnrotW = isRotatedQuarter ? slot.h : slot.w;
-      const targetUnrotH = isRotatedQuarter ? slot.w : slot.h;
-      drawW = targetUnrotW * zoomFactor;
-      drawH = targetUnrotH * zoomFactor;
-    } else {
-      // Fit (Default — fits entire photo inside slot without cutting anything)
-      const scale = Math.min(slot.w / effectiveImgW, slot.h / effectiveImgH) * zoomFactor;
-      drawW = imgToDraw.naturalWidth * scale;
-      drawH = imgToDraw.naturalHeight * scale;
-    }
-
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    ctx.drawImage(imgToDraw, -drawW / 2, -drawH / 2, drawW, drawH);
-
-    // If Black & White mode is selected, convert this slot to high-contrast photographic grayscale
-    if (colorMode === 'bw') {
-      const imgData = ctx.getImageData(slot.x, slot.y, slot.w, slot.h);
-      const data = imgData.data;
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        // Standard Rec. 709 photographic luminance
-        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        // High contrast S-curve boost for rich photographic blacks and highlights
-        luma = ((luma - 128) * 1.15) + 128;
-        if (luma < 0) luma = 0;
-        else if (luma > 255) luma = 255;
-        data[i] = luma;
-        data[i + 1] = luma;
-        data[i + 2] = luma;
-      }
-      ctx.putImageData(imgData, slot.x, slot.y);
-    }
-
-    ctx.restore();
-
-    // Crisp dark cut-guide border cleanly framing each photo cell on A4 sheet
-    ctx.save();
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 3;
-    if (slot.isCard) {
-      ctx.beginPath();
-      ctx.roundRect(slot.x, slot.y, slot.w, slot.h, 36);
-      ctx.stroke();
-    } else {
-      ctx.strokeRect(slot.x, slot.y, slot.w, slot.h);
-    }
-    ctx.restore();
+  const res = await generateMultiPagePhotoPdf({
+    images,
+    preset,
+    customCols: opts.customCols,
+    customRows: opts.customRows,
+    colorMode: opts.colorMode,
+    slotConfigs,
   });
-
-  // 5. Export as pristine, maximum quality JPEG blob (1.0 quality = lossless compression)
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => {
-        if (b) resolve(b);
-        else reject(new Error('Canvas toBlob conversion failed'));
-      },
-      'image/jpeg',
-      1.0
-    );
-  });
-
-  const cleanLabel = layout.replace(/[^a-zA-Z0-9]/g, '_');
-  const fileName = `Photo_Sheet_${cleanLabel}_${colorMode}_300DPI.jpg`;
-  const file = new File([blob], fileName, { type: 'image/jpeg' });
-  const previewUrl = URL.createObjectURL(blob);
-
+  const geom = computeSheetGeometry(preset, opts.customRows, opts.customCols);
   return {
-    file,
-    previewUrl,
-    width: A4_W,
-    height: A4_H
+    file: res.file,
+    previewDataUrl: res.previewDataUrl,
+    widthPx: geom.canvasWidth,
+    heightPx: geom.canvasHeight,
   };
 }

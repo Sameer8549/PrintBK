@@ -916,3 +916,109 @@ h2 { font-size: 24px; line-height: 1.08; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ── Photo Studio (A4 Multi-Page & Slot Controls) ───────────────────────────── */
+.photo-studio-page { width: 100%; padding-top: 12px; }
+.ps-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 0 14px; border-bottom: 1.5px solid var(--line); }
+.ps-mode-switch-btn { min-height: 44px; display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border: 1.5px solid var(--ink); border-radius: 10px; background: var(--sand); color: var(--ink); font-size: 12px; font-weight: 800; cursor: pointer; }
+.ps-mode-switch-btn:hover { background: var(--lime); }
+
+.ps-rate-card { display: flex; align-items: stretch; justify-content: space-between; gap: 12px; margin: 14px 0 18px; padding: 12px 16px; border: 1.5px solid var(--ink); border-radius: 14px; background: var(--sand); }
+.ps-rate-item { flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.ps-rate-item strong { font: 800 16px "JetBrains Mono", monospace; color: var(--ink); }
+.ps-rate-item small { font-size: 11px; color: var(--muted); font-weight: 600; }
+.ps-rate-divider { width: 1px; background: var(--line); }
+.ps-rate-badge { width: fit-content; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+.ps-rate-bw { background: #e2e8f0; color: #0f172a; }
+.ps-rate-color { background: #dbeafe; color: #1d4ed8; }
+
+.ps-workspace-grid { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr); gap: 18px; align-items: start; }
+.ps-controls-col { display: grid; gap: 16px; min-width: 0; }
+.ps-preview-col { min-width: 0; }
+.ps-preview-sticky { position: sticky; top: 14px; }
+
+.ps-card { background: var(--paper); border: 1.5px solid var(--ink); border-radius: 16px; padding: 16px; box-shadow: 3px 3px 0 rgba(11, 16, 32, 0.08); }
+.ps-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.ps-card-head h2 { font-size: 16px; font-weight: 900; margin: 0; color: var(--ink); }
+.ps-pill { padding: 4px 10px; border-radius: 999px; background: var(--sand); border: 1px solid var(--line); font-size: 11px; font-weight: 700; color: var(--ink); }
+.ps-pill-dark { background: var(--ink); border-color: var(--ink); color: var(--lime); }
+
+.ps-dropzone { min-height: 112px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; border: 2px dashed var(--ink); border-radius: 14px; background: #fafaf9; text-align: center; cursor: pointer; transition: background .15s ease; }
+.ps-dropzone.dragging, .ps-dropzone:hover { background: color-mix(in srgb, var(--lime) 25%, #fff); }
+.ps-dropzone strong { display: block; font-size: 13px; color: var(--ink); }
+.ps-dropzone small { display: block; font-size: 11px; color: var(--muted); }
+
+.ps-queue-toolbar { display: flex; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.ps-btn-secondary { min-height: 40px; padding: 0 12px; border: 1.5px solid var(--ink); border-radius: 10px; background: var(--paper); font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.ps-btn-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+.ps-btn-danger-outline { min-height: 40px; padding: 0 12px; border: 1.5px solid #ef4444; border-radius: 10px; background: #fef2f2; color: #b91c1c; font-size: 12px; font-weight: 700; cursor: pointer; }
+
+.ps-image-queue { display: grid; gap: 8px; margin-top: 12px; max-height: 290px; overflow-y: auto; padding-right: 2px; }
+.ps-queue-row { display: grid; grid-template-columns: 26px 42px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+.ps-queue-num { width: 24px; height: 24px; border-radius: 6px; background: var(--ink); color: var(--lime); display: grid; place-items: center; font: 700 11px "JetBrains Mono", monospace; }
+.ps-queue-thumb { width: 42px; height: 42px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.ps-queue-meta { min-width: 0; display: flex; flex-direction: column; }
+.ps-queue-meta strong { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ps-queue-meta small { font-size: 10px; color: var(--muted); }
+.ps-queue-actions { display: flex; gap: 4px; }
+.ps-queue-actions button { width: 32px; height: 32px; border: 1px solid #cbd5e1; border-radius: 7px; background: #ffffff; font-weight: 800; font-size: 13px; cursor: pointer; }
+.ps-queue-actions button:disabled { opacity: 0.35; cursor: not-allowed; }
+.ps-queue-actions .ps-del-btn { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+
+.ps-preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ps-preset-btn { min-height: 62px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 12px; background: #ffffff; text-align: left; cursor: pointer; }
+.ps-preset-btn strong { font-size: 12px; color: var(--ink); }
+.ps-preset-btn small { font-size: 10px; color: var(--muted); line-height: 1.25; }
+.ps-preset-btn.active { border-color: var(--ink); background: var(--lime); box-shadow: 2px 2px 0 var(--ink); }
+
+.ps-custom-grid-bar { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; padding: 10px; border-radius: 10px; background: var(--sand); border: 1px solid var(--ink); }
+.ps-stepper-group { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ps-stepper-group > span { font-size: 12px; font-weight: 700; }
+.ps-stepper { display: inline-flex; align-items: center; border: 1.5px solid var(--ink); border-radius: 9px; background: #ffffff; overflow: hidden; }
+.ps-stepper button { width: 34px; height: 34px; border: 0; background: transparent; font-size: 17px; font-weight: 800; cursor: pointer; }
+.ps-stepper b { min-width: 28px; text-align: center; font: 700 13px "JetBrains Mono", monospace; }
+
+.ps-slot-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.ps-slot-tab { min-height: 36px; padding: 0 11px; border: 1.5px solid var(--line); border-radius: 8px; background: #ffffff; font-size: 11px; font-weight: 700; cursor: pointer; }
+.ps-slot-tab.active { border-color: var(--ink); background: var(--ink); color: var(--lime); }
+
+.ps-slot-editor { display: grid; gap: 12px; }
+.ps-control-row { display: grid; gap: 6px; }
+.ps-label { font-size: 11px; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: .04em; }
+.ps-hint { font-size: 11px; color: var(--muted); }
+.ps-segmented-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.ps-segmented-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.ps-segmented-3 button, .ps-segmented-2 button { min-height: 38px; border: 1.5px solid var(--line); border-radius: 9px; background: #ffffff; font-size: 12px; font-weight: 700; cursor: pointer; }
+.ps-segmented-3 button.active, .ps-segmented-2 button.active { border-color: var(--ink); background: var(--lime); color: var(--ink); font-weight: 800; }
+.ps-action-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+.ps-a4-stage { width: 100%; padding: 14px; border-radius: 12px; background: #e2e8f0; display: flex; justify-content: center; align-items: center; }
+.ps-a4-sheet { position: relative; width: 100%; background: #ffffff; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16); border: 1px solid #94a3b8; overflow: hidden; }
+.ps-a4-slot { position: absolute; padding: 0; border: 1.5px solid #cbd5e1; background: #f8fafc; overflow: hidden; cursor: pointer; transition: border-color .12s ease; }
+.ps-a4-slot.selected { border: 2.5px solid #0b1020; outline: 2px solid #d9ff3f; z-index: 3; }
+.ps-slot-placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; color: #64748b; font-size: 11px; font-weight: 700; gap: 2px; }
+.ps-slot-placeholder small { font-size: 9px; color: #94a3b8; }
+.ps-slot-corner-tag { position: absolute; top: 3px; left: 3px; padding: 1px 5px; border-radius: 4px; background: rgba(11, 16, 32, 0.72); color: #ffffff; font: 700 9px "JetBrains Mono", monospace; pointer-events: none; }
+
+.ps-page-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.ps-page-tabs { display: flex; gap: 5px; flex-wrap: wrap; justify-content: center; }
+.ps-page-tab { min-height: 36px; padding: 0 10px; border: 1.5px solid var(--line); border-radius: 8px; background: #ffffff; font-size: 11px; font-weight: 700; cursor: pointer; }
+.ps-page-tab.active { border-color: var(--ink); background: var(--ink); color: var(--lime); }
+
+.ps-setting-flex { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ps-color-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.ps-color-toggle button { min-height: 54px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 8px; border: 1.5px solid var(--line); border-radius: 10px; background: #ffffff; cursor: pointer; }
+.ps-color-toggle button strong { font-size: 12px; }
+.ps-color-toggle button small { font-size: 10px; color: var(--muted); }
+.ps-color-toggle button.active { border-color: var(--ink); background: var(--lime); }
+.ps-color-toggle button.active small { color: var(--ink); }
+
+.ps-total-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 12px; background: var(--sand); }
+.ps-total-amount { font: 900 24px "JetBrains Mono", monospace; color: var(--ink); }
+
+@media (max-width: 860px) {
+  .ps-workspace-grid { grid-template-columns: 1fr; }
+  .ps-preview-sticky { position: static; }
+  .ps-rate-card { flex-direction: column; gap: 10px; }
+  .ps-rate-divider { width: 100%; height: 1px; }
+}

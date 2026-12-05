@@ -92,6 +92,7 @@ exports.PrintFileSchema = zod_1.z.object({
     isPhotoSheet: zod_1.z.boolean().optional(),
     photoLayout: zod_1.z.string().optional(),
     photoUnitPrice: zod_1.z.number().optional(),
+    perPagePhotoPricing: zod_1.z.boolean().optional(),
     previewUrl: zod_1.z.string().optional(),
     isMergedDocument: zod_1.z.boolean().optional(),
     isReport: zod_1.z.boolean().optional(),

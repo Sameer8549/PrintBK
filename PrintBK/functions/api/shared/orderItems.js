@@ -32,6 +32,61 @@ function basketToOrderItems(basket, cfg) {
         if (isPhoto) {
             // Photo Item strictly for Photos counter queue
             const layoutKey = file.photoLayout || (s.photoSize === '8x8' ? '8×8 Square' : s.photoSize === '4x6' ? '4×6' : 'Full Sheet Photo');
+            const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
+            const isPerPagePhoto = Boolean(file.perPagePhotoPricing);
+            if (isPerPagePhoto) {
+                const pagesCount = Math.max(1, Number(file.pages || 1));
+                const bwRate = config.rates.bw ?? 1.50;
+                const duplexRate = config.rates.duplex ?? (config.rates.doubleSideDiscount ? Number((bwRate * (1 - config.rates.doubleSideDiscount)).toFixed(2)) : 0.85);
+                const colourRate = config.rates.colour ?? config.rates.color ?? 8.00;
+                const unitPageRate = colorMode === 'bw'
+                    ? (sided === 'double' ? duplexRate : bwRate)
+                    : colourRate;
+                const totalPhotoPrice = Math.round(pagesCount * copies * unitPageRate * 100) / 100;
+                const totalSheets = pagesCount * copies;
+                const specs = {
+                    size: 'A4',
+                    paper: 'A4',
+                    paperType: 'glossy',
+                    copies,
+                    sides: sided,
+                    sided,
+                    fileId: file.id,
+                    cloudId: file.cloudId,
+                    fileName: file.name,
+                    originalFilename: file.name,
+                    photoLayout: layoutKey,
+                    preset: layoutKey,
+                    pagesTotal: pagesCount,
+                    pagesCount,
+                    totalSheets,
+                    bwPagesCount: colorMode === 'bw' ? totalSheets : 0,
+                    colourPagesCount: colorMode === 'bw' ? 0 : totalSheets,
+                    photoCount: pagesCount,
+                    sheetLayout: `Photo Print · ${layoutKey}`,
+                    colourMode: colorMode === 'bw' ? 'Monochrome B&W' : 'Full Color',
+                    colorMode: colorMode === 'bw' ? 'bw' : 'colour',
+                    printInstructions: `Photo Print · ${layoutKey} · ${pagesCount} A4 pg${pagesCount > 1 ? 's' : ''} · ${colorMode === 'bw' ? 'B&W' : 'Full Color'} · ${copies} ${copies > 1 ? 'copies' : 'copy'}`
+                };
+                const item = {
+                    id: `photo-${file.id}`,
+                    type: 'photo',
+                    title: file.name,
+                    quantity: copies,
+                    specifications: specs,
+                    computedPricing: {
+                        baseRate: unitPageRate,
+                        unitPrice: unitPageRate,
+                        lineTotal: totalPhotoPrice,
+                        colourSubtotal: colorMode === 'bw' ? 0 : totalPhotoPrice,
+                        bwSubtotal: colorMode === 'bw' ? totalPhotoPrice : 0
+                    },
+                    printInstructions: specs.printInstructions
+                };
+                items.push(schemas_1.OrderItemSchema.parse(item));
+                processedPhotoFileIds.add(file.id);
+                continue;
+            }
             const size = (layoutKey.includes('4x6') || layoutKey.includes('4×6') || s.photoSize === '4x6')
                 ? '4x6'
                 : layoutKey.includes('passport')
@@ -44,7 +99,6 @@ function basketToOrderItems(basket, cfg) {
                     : (layoutKey === '4×6' && config.rates.photo4x6)
                         ? config.rates.photo4x6
                         : (config.rates.photoRates?.[layoutKey] ?? pricing_1.DEFAULT_PHOTO_LAYOUT_RATES[layoutKey] ?? 20);
-            const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
             const photoPrice = (colorMode === 'bw') ? Math.max(5, Math.round(photoRate * 0.5)) : photoRate;
             const paperMult = (s.paper === '4x6' || s.paper === 'A4')
                 ? 1

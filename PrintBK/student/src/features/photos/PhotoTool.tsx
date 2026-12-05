@@ -1,861 +1,1219 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Icon, Brand, Topbar, Segmented, SheetShell, Button, Toggle, Stepper, Chip, ProgressPaperFeed, StatusChip, PriceBar, InlineWarning } from '../../components/ui';
-import { Screen, Sheet } from '../../lib/types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Icon, Brand, Button } from '../../components/ui';
+import { Screen } from '../../lib/types';
 import { notify } from '../../lib/store';
-import { useBasket, fileFromRaw, rawFileMap, type PrintFile } from '../../store/basket';
+import { useBasket, fileFromRaw, rawFileMap } from '../../store/basket';
 import { useShopConfig } from '../../store/shopConfig';
 import { api } from '../../services/api';
-import { generateUltraHdPhotoSheet } from '../../lib/photoSheet';
 import { saveFileBlob } from '../../lib/fileStorage';
+import {
+  DEFAULT_SLOT_CONFIG,
+  NormalizedCropRect,
+  PHOTO_LAYOUT_PRESETS,
+  PhotoPresetId,
+  PhotoSlotConfig,
+  SlotFitMode,
+  computeSheetGeometry,
+  computeTotalPages,
+  drawSlotOnCanvas,
+  generateMultiPagePhotoPdf,
+  loadHtmlImage,
+  resolveSlotImageIndex,
+} from '../../lib/photoSheet';
+
+interface UploadedPhotoItem {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+function normalizeInitialPreset(initial?: string): PhotoPresetId {
+  if (!initial || initial === '1') return '1-photo-1-page';
+  if (PHOTO_LAYOUT_PRESETS.some((p) => p.id === initial)) return initial as PhotoPresetId;
+  return '1-photo-1-page';
+}
+
+/**
+ * Lightweight live preview canvas per A4 slot sharing the exact drawSlotOnCanvas math
+ * used during 300 DPI multi-page PDF export ("What You See Is What Prints").
+ */
+function SlotPreviewCanvas({
+  imageUrl,
+  width,
+  height,
+  config,
+  isBw,
+}: {
+  imageUrl: string;
+  width: number;
+  height: number;
+  config: PhotoSlotConfig;
+  isBw: boolean;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const canvas = canvasRef.current;
+    if (!canvas || !imageUrl) return;
+
+    loadHtmlImage(imageUrl)
+      .then((img) => {
+        if (!active || !canvasRef.current) return;
+        const c = canvasRef.current;
+        const targetW = Math.max(120, Math.min(720, Math.round(width)));
+        const targetH = Math.max(120, Math.min(960, Math.round(height)));
+        c.width = targetW;
+        c.height = targetH;
+        const ctx = c.getContext('2d');
+        if (!ctx) return;
+        ctx.clearRect(0, 0, targetW, targetH);
+        drawSlotOnCanvas(
+          ctx,
+          img,
+          { x: 0, y: 0, w: targetW, h: targetH },
+          config,
+          false,
+          isBw
+        );
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [imageUrl, width, height, config.fit, config.rotation, config.zoom, config.crop.x, config.crop.y, config.crop.w, config.crop.h, isBw]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      style={{
+        width: '100%',
+        height: '100%',
+        display: 'block',
+        pointerEvents: 'none',
+      }}
+    />
+  );
+}
+
+/**
+ * Visual Crop Modal for fine-tuning normalized crop rect per slot.
+ */
+function CropModal({
+  imageUrl,
+  initialCrop,
+  onClose,
+  onApply,
+}: {
+  imageUrl: string;
+  initialCrop: NormalizedCropRect;
+  onClose: () => void;
+  onApply: (crop: NormalizedCropRect) => void;
+}) {
+  const [crop, setCrop] = useState<NormalizedCropRect>(() => ({ ...initialCrop }));
+
+  const applyPresetRatio = (aspect: number | null) => {
+    if (!aspect) {
+      setCrop({ x: 0, y: 0, w: 1, h: 1 });
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const natAspect = img.naturalWidth / Math.max(1, img.naturalHeight);
+      if (natAspect > aspect) {
+        const w = Math.max(0.2, Math.min(1, aspect / natAspect));
+        setCrop({ x: (1 - w) / 2, y: 0, w, h: 1 });
+      } else {
+        const h = Math.max(0.2, Math.min(1, natAspect / aspect));
+        setCrop({ x: 0, y: (1 - h) / 2, w: 1, h });
+      }
+    };
+    img.src = imageUrl;
+  };
+
+  const updateEdge = (patch: Partial<NormalizedCropRect>) => {
+    setCrop((prev) => {
+      const next = { ...prev, ...patch };
+      next.w = Math.max(0.15, Math.min(1 - next.x, next.w));
+      next.h = Math.max(0.15, Math.min(1 - next.y, next.h));
+      next.x = Math.max(0, Math.min(1 - next.w, next.x));
+      next.y = Math.max(0, Math.min(1 - next.h, next.y));
+      return next;
+    });
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Crop Photo"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 120,
+        background: 'rgba(11, 16, 32, 0.72)',
+        display: 'grid',
+        placeItems: 'center',
+        padding: 16,
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        style={{
+          width: 'min(480px, 100%)',
+          maxHeight: '90vh',
+          overflowY: 'auto',
+          background: '#ffffff',
+          border: '2px solid #0b1020',
+          borderRadius: 16,
+          padding: 18,
+          boxShadow: '6px 6px 0 #0b1020',
+          display: 'grid',
+          gap: 14,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <strong style={{ fontSize: 16, color: '#0b1020' }}>Crop Slot Image</strong>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close crop modal"
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 8,
+              border: '1.5px solid #cbd5e1',
+              background: '#f8fafc',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            ×
+          </button>
+        </div>
+
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            background: '#0f172a',
+            borderRadius: 10,
+            overflow: 'hidden',
+            display: 'grid',
+            placeItems: 'center',
+            maxHeight: 300,
+          }}
+        >
+          <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: 300 }}>
+            <img
+              src={imageUrl}
+              alt="Crop source"
+              style={{
+                display: 'block',
+                maxWidth: '100%',
+                maxHeight: 280,
+                objectFit: 'contain',
+                opacity: 0.45,
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                left: `${crop.x * 100}%`,
+                top: `${crop.y * 100}%`,
+                width: `${crop.w * 100}%`,
+                height: `${crop.h * 100}%`,
+                border: '2.5px solid #d9ff3f',
+                boxShadow: '0 0 0 9999px rgba(11,16,32,0.52)',
+                boxSizing: 'border-box',
+                pointerEvents: 'none',
+              }}
+            />
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <button type="button" onClick={() => applyPresetRatio(null)} style={cropChipBtnStyle}>
+            Full (100%)
+          </button>
+          <button type="button" onClick={() => applyPresetRatio(1)} style={cropChipBtnStyle}>
+            1:1 Square
+          </button>
+          <button type="button" onClick={() => applyPresetRatio(35 / 45)} style={cropChipBtnStyle}>
+            Passport (35×45)
+          </button>
+          <button type="button" onClick={() => applyPresetRatio(3 / 4)} style={cropChipBtnStyle}>
+            3:4 Portrait
+          </button>
+          <button type="button" onClick={() => applyPresetRatio(4 / 3)} style={cropChipBtnStyle}>
+            4:3 Landscape
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 12 }}>
+          <label style={{ display: 'grid', gap: 4, fontWeight: 600 }}>
+            <span>Left Offset ({Math.round(crop.x * 100)}%)</span>
+            <input
+              type="range"
+              min={0}
+              max={80}
+              value={Math.round(crop.x * 100)}
+              onChange={(e) => updateEdge({ x: Number(e.target.value) / 100 })}
+            />
+          </label>
+          <label style={{ display: 'grid', gap: 4, fontWeight: 600 }}>
+            <span>Top Offset ({Math.round(crop.y * 100)}%)</span>
+            <input
+              type="range"
+              min={0}
+              max={80}
+              value={Math.round(crop.y * 100)}
+              onChange={(e) => updateEdge({ y: Number(e.target.value) / 100 })}
+            />
+          </label>
+          <label style={{ display: 'grid', gap: 4, fontWeight: 600 }}>
+            <span>Width ({Math.round(crop.w * 100)}%)</span>
+            <input
+              type="range"
+              min={15}
+              max={100}
+              value={Math.round(crop.w * 100)}
+              onChange={(e) => updateEdge({ w: Number(e.target.value) / 100 })}
+            />
+          </label>
+          <label style={{ display: 'grid', gap: 4, fontWeight: 600 }}>
+            <span>Height ({Math.round(crop.h * 100)}%)</span>
+            <input
+              type="range"
+              min={15}
+              max={100}
+              value={Math.round(crop.h * 100)}
+              onChange={(e) => updateEdge({ h: Number(e.target.value) / 100 })}
+            />
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{
+              padding: '10px 16px',
+              borderRadius: 10,
+              border: '1.5px solid #cbd5e1',
+              background: '#ffffff',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => onApply(crop)}
+            style={{
+              padding: '10px 18px',
+              borderRadius: 10,
+              border: '1.5px solid #0b1020',
+              background: '#d9ff3f',
+              color: '#0b1020',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            Apply Crop
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const cropChipBtnStyle: React.CSSProperties = {
+  padding: '6px 10px',
+  borderRadius: 8,
+  border: '1px solid #cbd5e1',
+  background: '#f8fafc',
+  fontSize: 11,
+  fontWeight: 700,
+  cursor: 'pointer',
+};
 
 function PhotoTool({
   go,
-  initialLayout = "1"
+  initialLayout = '1',
 }: {
   go: (screen: Screen) => void;
   initialLayout?: string;
 }) {
-  const addService = useBasket(s => s.addService);
-  const addFile = useBasket(s => s.addFile);
-  const rawFileRef = React.useRef<File | null>(null);
-  const secondaryFileRef = React.useRef<File | null>(null);
-  const slotFilesRef = React.useRef<(File | null)[]>([]);
-  const targetSlotRef = React.useRef<number | null>(null);
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [layout, setLayout] = useState<string>(initialLayout || "1");
-  const [colorMode, setColorMode] = useState<'colour' | 'bw'>('colour');
-  const [cloudId, setCloudId] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
-  const uploadPromiseRef = useRef<Promise<{ cloudId: string }> | null>(null);
+  const addFile = useBasket((s) => s.addFile);
+  const cfg = useShopConfig((s) => s.config);
+  const cfgRates = (cfg?.rates as any) || {};
 
-  const [ratio, setRatio] = useState("Original");
-  const [fit, setFit] = useState("Fit");
-  const [rotation, setRotation] = useState(0);
-  const [zoom, setZoom] = useState(0);
-  const [selectedSlot, setSelectedSlot] = useState(0);
-  const [filledAll, setFilledAll] = useState(true);
-  const [photoSrc, setPhotoSrc] = useState("");
-  const [slotPhotos, setSlotPhotos] = useState<string[]>([]);
-  const [slotDims, setSlotDims] = useState<Record<number, { width: number; height: number }>>({});
-  const [slotTransforms, setSlotTransforms] = useState<Record<number, {
-    fit?: string;
-    rotation?: number;
-    zoom?: number;
-    ratio?: string;
-    offset?: { x: number; y: number };
-    slotScale?: number;
-  }>>({});
-  const [cardPhotos, setCardPhotos] = useState<string[]>(["", ""]);
-  const [customRows, setCustomRows] = useState(3);
-  const [customColumns, setCustomColumns] = useState(3);
-  const [photoOffset, setPhotoOffset] = useState({
-    x: 0,
-    y: 0
-  });
-  const [slotScale, setSlotScale] = useState(100);
-  const photoInput = useRef<HTMLInputElement>(null);
-  const dragState = useRef<{
-    x: number;
-    y: number;
-    originX: number;
-    originY: number;
-  } | null>(null);
-  const resizeState = useRef<{
-    x: number;
-    origin: number;
-  } | null>(null);
-  const isCardLayout = layout === "ID card" || layout === "Aadhaar";
-  const customSlots = customRows * customColumns;
+  // Live rates synced with ShopConfig
+  const bwSingleRate: number = cfgRates.bw ?? 1.5;
+  const bwDoubleRate: number =
+    cfgRates.duplex ??
+    (cfgRates.doubleSideDiscount
+      ? Number((bwSingleRate * (1 - cfgRates.doubleSideDiscount)).toFixed(2))
+      : 0.85);
+  const colourRate: number = cfgRates.colour ?? cfgRates.color ?? 8.0;
 
-  const shopConfig = useShopConfig(s => s.config);
-  const shopRates = (shopConfig?.rates as any) || {};
-  const isPhotoAvail = shopConfig.services?.photos?.available !== false;
+  const isBwAvail =
+    cfg?.services?.document_bw?.available !== false &&
+    cfg?.services?.bw?.available !== false;
+  const isColourAvail =
+    cfg?.services?.document_colour?.available !== false &&
+    cfg?.services?.colour?.available !== false;
 
-  const a4PhotoPrice = Number(shopRates.photoA4 ?? shopRates.photo4x6 ?? 30);
+  // Section 2: Upload & Reorder Images state
+  const [images, setImages] = useState<UploadedPhotoItem[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const addMoreInputRef = useRef<HTMLInputElement | null>(null);
 
-  const layouts: Record<string, {
-    slots: number;
-    className: string;
-    label: string;
-    price: number;
-    ratio: string;
-  }> = {
-    "1": {
-      slots: 1,
-      className: "layout-one",
-      label: "One photo per A4 sheet",
-      price: a4PhotoPrice,
-      ratio: "Auto"
-    },
-    "2": {
-      slots: 2,
-      className: "layout-two",
-      label: "Two photos on A4",
-      price: a4PhotoPrice,
-      ratio: "Auto"
-    },
-    "4": {
-      slots: 4,
-      className: "layout-four",
-      label: "Four photos on A4",
-      price: a4PhotoPrice,
-      ratio: "Auto"
-    },
-    "Custom": {
-      slots: customSlots,
-      className: "layout-custom",
-      label: `${customColumns} × ${customRows} custom A4 grid`,
-      price: a4PhotoPrice,
-      ratio: ratio
-    },
-    "Passport 8-up": {
-      slots: 8,
-      className: "layout-passport",
-      label: "8 passport photos on A4",
-      price: a4PhotoPrice,
-      ratio: "3:4"
-    },
-    "ID card": {
-      slots: 2,
-      className: "layout-id",
-      label: "Front & back on A4 · 85.6 × 54 mm",
-      price: a4PhotoPrice,
-      ratio: "Card"
-    },
-    "Aadhaar": {
-      slots: 2,
-      className: "layout-aadhaar",
-      label: "Front & back on A4 · exact size",
-      price: a4PhotoPrice,
-      ratio: "Card"
-    },
-    "Resume": {
-      slots: 1,
-      className: "layout-resume",
-      label: "Full A4 photo sheet",
-      price: a4PhotoPrice,
-      ratio: "Auto"
+  // Section 3: Page Layout Presets
+  const [preset, setPreset] = useState<PhotoPresetId>(() => normalizeInitialPreset(initialLayout));
+  const [customRows, setCustomRows] = useState(2);
+  const [customColumns, setCustomColumns] = useState(2);
+
+  // Section 4 & 5: Active page & active slot config
+  const [currentPage, setCurrentPage] = useState(1);
+  const [selectedSlotOnPage, setSelectedSlotOnPage] = useState(0);
+  const [slotConfigs, setSlotConfigs] = useState<Record<number, PhotoSlotConfig>>({});
+  const [cropModalOpen, setCropModalOpen] = useState(false);
+
+  // Section 6: Print Settings & Billing
+  const [copies, setCopies] = useState(1);
+  const [colorMode, setColorMode] = useState<'bw' | 'colour'>(() => (isBwAvail ? 'bw' : 'colour'));
+  const [sided, setSided] = useState<'single' | 'double'>('single');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!isBwAvail && colorMode === 'bw' && isColourAvail) {
+      setColorMode('colour');
+    } else if (!isColourAvail && colorMode === 'colour' && isBwAvail) {
+      setColorMode('bw');
     }
-  };
+  }, [isBwAvail, isColourAvail, colorMode]);
 
-  const config = layouts[layout] || layouts["1"];
-  const finalPrice = colorMode === 'bw' ? Math.max(5, Math.round(config.price * 0.5)) : config.price;
+  const geom = useMemo(
+    () => computeSheetGeometry(preset, customRows, customColumns),
+    [preset, customRows, customColumns]
+  );
 
-  const selectLayout = (value: string) => {
-    setLayout(value);
-    setSelectedSlot(0);
-    setFilledAll(true);
-    setFit("Fit");
-    setZoom(0);
-    setRotation(0);
-    setSlotScale(100);
-    setPhotoOffset({
-      x: 0,
-      y: 0
-    });
-    setSlotTransforms({});
-    if (layouts[value]?.ratio === "3:4") setRatio("3:4");
-    else setRatio("Original");
-    notify(`${layouts[value]?.label || value} selected · Default Fit mode`);
-  };
+  const totalPages = useMemo(
+    () => computeTotalPages(preset, images.length, customRows, customColumns),
+    [preset, images.length, customRows, customColumns]
+  );
 
-  const measureImageDims = (url: string, slotIdx: number) => {
-    const img = new Image();
-    img.onload = () => {
-      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-        setSlotDims(prev => ({
-          ...prev,
-          [slotIdx]: { width: img.naturalWidth, height: img.naturalHeight }
-        }));
-      }
-    };
-    img.src = url;
-  };
-
-  const openPhotoPickerForSlot = (slotIdx: number) => {
-    targetSlotRef.current = slotIdx;
-    setSelectedSlot(slotIdx);
-    photoInput.current?.click();
-  };
-
-  const importPhotos = (fileList?: FileList | File[]) => {
-    const incoming = fileList ? Array.from(fileList).filter(Boolean) : [];
-    if (incoming.length === 0) return;
-
-    const startSlot = targetSlotRef.current !== null ? targetSlotRef.current : selectedSlot;
-    targetSlotRef.current = null;
-
-    if (isCardLayout) {
-      const file = incoming[0];
-      const url = URL.createObjectURL(file);
-      measureImageDims(url, startSlot);
-      if (startSlot === 1) {
-        secondaryFileRef.current = file;
-      } else {
-        rawFileRef.current = file;
-      }
-      slotFilesRef.current[startSlot] = file;
-      setSlotPhotos(prev => {
-        const next = [...prev];
-        next[startSlot] = url;
-        return next;
-      });
-      setCardPhotos(photos => photos.map((photo, index) => index === startSlot ? url : photo));
-      notify(`${startSlot === 0 ? "Front" : "Back"} image added`);
-      return;
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(Math.max(1, totalPages));
     }
+  }, [totalPages, currentPage]);
 
-    const nextSlotPhotos = [...slotPhotos];
-    const maxCap = Math.max(config.slots, startSlot + incoming.length, 24);
-    incoming.forEach((f, idx) => {
-      const targetIdx = incoming.length > 1
-        ? (startSlot + idx) % maxCap
-        : startSlot;
-      const url = URL.createObjectURL(f);
-      measureImageDims(url, targetIdx);
-      slotFilesRef.current[targetIdx] = f;
-      nextSlotPhotos[targetIdx] = url;
-      if (targetIdx === 0 || !rawFileRef.current) {
-        rawFileRef.current = f;
-        setPhotoSrc(url);
-      }
-    });
-
-    setSlotPhotos(nextSlotPhotos);
-    if (incoming.length > 1) {
-      setFilledAll(true);
-      notify(
-        config.slots === 1
-          ? `${incoming.length} photos added (showing first · tap 2, 4 or Custom for grid)`
-          : `${incoming.length} photos placed into cells`
-      );
-    } else {
-      notify(config.slots > 1 ? `Photo placed in cell ${startSlot + 1}` : "Photo imported and fitted");
+  useEffect(() => {
+    if (selectedSlotOnPage >= geom.slotsPerPage) {
+      setSelectedSlotOnPage(0);
     }
+  }, [geom.slotsPerPage, selectedSlotOnPage]);
 
-    // Background warmup upload for first uploaded photo
-    const firstFile = incoming[0];
-    setIsUploading(true);
-    const p = api.uploadFile(firstFile);
-    uploadPromiseRef.current = p;
-    p.then(res => {
-      if (res?.cloudId) {
-        setCloudId(res.cloudId);
-      }
-      setIsUploading(false);
-    }).catch(err => {
-      console.warn('Background photo upload warning:', err);
-      setIsUploading(false);
-    });
+  const activeGlobalSlot = (currentPage - 1) * geom.slotsPerPage + selectedSlotOnPage;
+  const activeSlotConfig: PhotoSlotConfig = {
+    ...DEFAULT_SLOT_CONFIG,
+    ...(slotConfigs[activeGlobalSlot] || {}),
   };
 
-  const activeSlotTr = slotTransforms[selectedSlot] || {};
-  const activeFit = activeSlotTr.fit ?? fit;
-  const activeRotation = activeSlotTr.rotation ?? rotation;
-  const activeZoom = activeSlotTr.zoom ?? zoom;
-  const activeRatio = activeSlotTr.ratio ?? ratio;
-  const activeOffset = activeSlotTr.offset ?? photoOffset;
-  const activeSlotScale = activeSlotTr.slotScale ?? slotScale;
+  const activeSlotImgIdx = resolveSlotImageIndex(
+    preset,
+    activeGlobalSlot,
+    images.length,
+    activeSlotConfig.cleared
+  );
+  const activeSlotImage = activeSlotImgIdx !== null ? images[activeSlotImgIdx] : null;
 
-  const updateSelectedSlotTransform = (patch: Partial<{
-    fit: string;
-    rotation: number;
-    zoom: number;
-    ratio: string;
-    offset: { x: number; y: number };
-    slotScale: number;
-  }>) => {
-    setSlotTransforms(prev => ({
+  const updateActiveSlot = (patch: Partial<PhotoSlotConfig>) => {
+    setSlotConfigs((prev) => ({
       ...prev,
-      [selectedSlot]: {
-        ...(prev[selectedSlot] || {}),
+      [activeGlobalSlot]: {
+        ...DEFAULT_SLOT_CONFIG,
+        ...(prev[activeGlobalSlot] || {}),
         ...patch,
-      }
+      },
     }));
   };
 
-  const getSlotImageStyle = (slotIdx: number): React.CSSProperties => {
-    const tr = slotTransforms[slotIdx] || {};
-    const sFit = tr.fit ?? fit;
-    const sOffset = tr.offset ?? photoOffset;
-    const sZoom = tr.zoom ?? zoom;
-    const sRot = tr.rotation ?? rotation;
-    return {
-      width: '100%',
-      height: '100%',
-      objectFit: sFit === "Fit" ? "contain" : sFit === "Fill" ? "cover" : "fill",
-      transform: `translate(${sOffset.x}px, ${sOffset.y}px) scale(${1 + sZoom / 180}) rotate(${sRot}deg)`,
-      filter: colorMode === 'bw' ? 'grayscale(100%) contrast(1.15)' : 'none',
-      imageRendering: 'high-quality' as any,
-      WebkitBackfaceVisibility: 'hidden',
-      backfaceVisibility: 'hidden',
-      transition: 'filter 0.2s ease, transform 0.12s ease',
-    };
+  // Handle incoming photo files
+  const ingestFiles = async (fileList: FileList | File[], append: boolean) => {
+    const picked = Array.from(fileList || []).filter((f) => {
+      const lower = f.name.toLowerCase();
+      return (
+        f.type.startsWith('image/') ||
+        /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(lower)
+      );
+    });
+
+    if (picked.length === 0) {
+      notify('Please select JPG, PNG, or WEBP image files');
+      return;
+    }
+
+    const added: UploadedPhotoItem[] = [];
+    for (const file of picked) {
+      let url = '';
+      try {
+        url = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Failed to read image'));
+          reader.readAsDataURL(file);
+        });
+      } catch {
+        url = URL.createObjectURL(file);
+      }
+
+      added.push({
+        id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name,
+        sizeBytes: file.size,
+        url,
+      });
+    }
+
+    setImages((prev) => (append ? [...prev, ...added] : added));
+    if (!append) {
+      setSlotConfigs({});
+      setCurrentPage(1);
+      setSelectedSlotOnPage(0);
+    }
+    notify(`${added.length} image${added.length > 1 ? 's' : ''} added`);
   };
 
-  // Always preview physical A4 substrate aspect (landscape A4 or portrait A4) based on uploaded photo orientation
-  const primaryDim = slotDims[0] || slotDims[selectedSlot] || null;
-  const primaryTr = slotTransforms[0] || {};
-  const pRot = primaryTr.rotation ?? rotation;
-  const isPrimaryRotatedQuarter = pRot === 90 || pRot === 270;
-  const primaryEffRatio = primaryDim
-    ? (isPrimaryRotatedQuarter ? primaryDim.height / primaryDim.width : primaryDim.width / primaryDim.height)
-    : null;
-  const isLandscapeA4Sheet = Boolean(
-    primaryEffRatio && primaryEffRatio > 1.05 &&
-    (layout === "1" || layout === "Resume" || layout === "2" || layout === "4" || layout === "Custom")
-  );
+  const swapImagePosition = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= images.length) return;
+    setImages((prev) => {
+      const copy = [...prev];
+      const temp = copy[idx];
+      copy[idx] = copy[nextIdx];
+      copy[nextIdx] = temp;
+      return copy;
+    });
+  };
 
-  const adaptiveSheetStyle = useMemo((): React.CSSProperties => {
-    const style: React.CSSProperties = {
-      aspectRatio: isLandscapeA4Sheet ? "1.414" : "0.707",
-    };
-    if (layout === "Custom") {
-      style.gridTemplateColumns = `repeat(${customColumns}, 1fr)`;
-      style.gridTemplateRows = `repeat(${customRows}, 1fr)`;
-    } else if (layout === "2" && isLandscapeA4Sheet) {
-      style.gridTemplateColumns = "repeat(2, 1fr)";
-      style.gridTemplateRows = "1fr";
+  const deleteImageAt = (idx: number) => {
+    setImages((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const resetAll = () => {
+    setImages([]);
+    setSlotConfigs({});
+    setCurrentPage(1);
+    setSelectedSlotOnPage(0);
+    notify('Cleared all uploaded images');
+  };
+
+  // Real-time billing calculation matching Rate Card
+  const effectivePagesCount = images.length > 0 ? totalPages : 0;
+  const activeUnitPageRate =
+    colorMode === 'bw'
+      ? sided === 'double'
+        ? bwDoubleRate
+        : bwSingleRate
+      : colourRate;
+  const estimatedTotal = Math.round(effectivePagesCount * copies * activeUnitPageRate * 100) / 100;
+
+  const activePresetInfo = PHOTO_LAYOUT_PRESETS.find((p) => p.id === preset);
+  const layoutSummaryLabel =
+    preset === 'custom-grid'
+      ? `Custom Grid (${geom.rows}×${geom.cols})`
+      : activePresetInfo?.label || 'A4 Sheet';
+
+  const handlePrintPhotos = async () => {
+    if (images.length === 0) {
+      notify('Upload at least one photo first');
+      return;
     }
-    return style;
-  }, [isLandscapeA4Sheet, layout, customColumns, customRows]);
+
+    setIsSubmitting(true);
+    try {
+      const result = await generateMultiPagePhotoPdf({
+        images,
+        preset,
+        customRows,
+        customCols: customColumns,
+        colorMode,
+        slotConfigs,
+        dpiScale: 1,
+      });
+
+      const uploaded = await api.uploadFile(result.file);
+      const pFile = fileFromRaw(result.file);
+      pFile.pages = result.totalPages;
+      pFile.settings.copies = copies;
+      pFile.settings.colorMode = colorMode;
+      pFile.settings.sided = sided;
+      pFile.settings.paper = 'A4';
+      pFile.settings.range = 'all';
+      (pFile as any).isPhotoSheet = true;
+      (pFile as any).perPagePhotoPricing = true;
+      (pFile as any).photoLayout = result.layoutLabel;
+      (pFile as any).pagePreviewUrls = result.pageDataUrls;
+      (pFile as any).cloudId = uploaded.cloudId;
+
+      rawFileMap.set(pFile.id, result.file);
+      saveFileBlob(pFile.id, result.file).catch(() => {});
+
+      addFile(pFile);
+      notify(`${result.totalPages} A4 sheet page${result.totalPages > 1 ? 's' : ''} added to basket`);
+      go('basket');
+    } catch (err: any) {
+      notify(err?.message || 'Could not prepare A4 photo PDF');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
-    <main className="page has-dock photo-page">
-      <Topbar title="Photo print" back onBack={() => go("entry")} />
-      {!isPhotoAvail && (
-        <div style={{ background: '#fef2f2', border: '1.5px solid #f87171', borderRadius: 8, padding: '10px 14px', margin: '8px 16px', color: '#991b1b', fontSize: 13, fontWeight: 700 }}>
-          ⚠️ Photo printing is temporarily unavailable: {shopConfig.services?.photos?.reason || 'Service paused today by staff.'}
-        </div>
-      )}
-      <input
-        ref={photoInput}
-        className="visually-hidden"
-        type="file"
-        multiple={!isCardLayout}
-        accept="image/*,.jpg,.jpeg,.png,.webp,.heic,.heif"
-        onChange={event => {
-          if (event.target.files?.length) {
-            importPhotos(event.target.files);
-            event.target.value = '';
-          }
-        }}
-      />
-      <section className="photo-context">
-        <div>
-          <span className="kicker">A4 PHOTO SHEET</span>
-          <h1>Place it once.<br />Or set each cell.</h1>
-        </div>
-        <button type="button" onClick={() => openPhotoPickerForSlot(selectedSlot)}>
-          <Icon name="camera" />
-          <span>
-            {isCardLayout
-              ? (cardPhotos[selectedSlot] ? "Replace image" : `Choose ${selectedSlot === 0 ? "front" : "back"}`)
-              : (slotPhotos[selectedSlot] || (filledAll && photoSrc))
-                ? (config.slots > 1 ? `Replace cell ${selectedSlot + 1}` : "Change photo")
-                : (config.slots > 1 ? `Choose cell ${selectedSlot + 1}` : "Choose photo")}
-            <small>{isUploading ? "Uploading in background…" : config.slots > 1 ? "Tap cell to set individual photo" : "JPG, PNG, WEBP, HEIC"}</small>
-          </span>
-        </button>
-      </section>
-
-      <div className="photo-preview">
-        <div className="sheet-toolbar">
-          <span>LIVE PREVIEW</span>
-          <b>{config.slots} SLOT{config.slots > 1 ? "S" : ""}</b>
-        </div>
-        <div
-          className={`photo-sheet ${config.className}`}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'copy';
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            if (e.dataTransfer?.files?.length) importPhotos(e.dataTransfer.files);
-          }}
-          style={adaptiveSheetStyle}
-        >
-          {Array.from({ length: config.slots }, (_, i) => {
-            const explicitPhoto = isCardLayout ? cardPhotos[i] : slotPhotos[i];
-            const slotPhoto = explicitPhoto || (!isCardLayout && filledAll ? (slotPhotos[0] || photoSrc) : "");
-            const hasPhoto = Boolean(slotPhoto);
-            const cellScale = slotTransforms[i]?.slotScale ?? (i === selectedSlot ? activeSlotScale : 100);
-            const cellOffset = slotTransforms[i]?.offset ?? photoOffset;
-            const cellRatio = slotTransforms[i]?.ratio ?? ratio;
-            const cellFit = slotTransforms[i]?.fit ?? fit;
-            const cellRot = slotTransforms[i]?.rotation ?? rotation;
-            const cellDim = slotDims[i] || slotDims[0] || null;
-            const cellEffRatio = cellDim
-              ? ((cellRot === 90 || cellRot === 270) ? cellDim.height / cellDim.width : cellDim.width / cellDim.height)
-              : null;
-            const ratioValueMap: Record<string, number> = { "3:4": 0.75, "1:1": 1, "4:5": 0.8 };
-            const explicitAspect = ratioValueMap[cellRatio];
-
-            let singleFrameSizing: React.CSSProperties = {};
-            if ((layout === "1" || layout === "Resume") && !isCardLayout) {
-              const targetAspect = explicitAspect || (cellFit === "Fit" && cellEffRatio ? Math.max(0.42, Math.min(2.35, cellEffRatio)) : 0);
-              if (targetAspect > 0) {
-                const a4SheetAspect = isLandscapeA4Sheet ? 1.414 : 0.707;
-                singleFrameSizing = targetAspect >= a4SheetAspect
-                  ? { width: "100%", height: "auto", aspectRatio: String(targetAspect), alignSelf: "center", justifySelf: "center" }
-                  : { height: "100%", width: "auto", aspectRatio: String(targetAspect), alignSelf: "center", justifySelf: "center" };
-              } else {
-                singleFrameSizing = { width: "100%", height: "100%" };
-              }
-            }
-
-            const slotRatioStyle: React.CSSProperties = {
-              transform: `scale(${cellScale / 100})`,
-              ...singleFrameSizing,
-              ...(config.slots > 1 && !isCardLayout && explicitAspect ? {
-                aspectRatio: String(explicitAspect),
-                maxWidth: "100%",
-                maxHeight: "100%",
-                width: "auto",
-                height: "auto",
-                alignSelf: "center",
-                justifySelf: "center",
-              } : {}),
-            };
-
-            return (
-              <div
-                key={`photo-slot-${layout || "empty"}-${i}`}
-                role="button"
-                tabIndex={0}
-                className={`photo-slot ${i === selectedSlot ? "selected" : ""} ${hasPhoto ? "filled" : "empty"}`}
-                style={slotRatioStyle}
-                onClick={() => {
-                  setSelectedSlot(i);
-                  if (!hasPhoto) {
-                    openPhotoPickerForSlot(i);
-                  }
-                }}
-                onKeyDown={event => event.key === "Enter" && setSelectedSlot(i)}
-                onPointerDown={event => {
-                  if (!hasPhoto) return;
-                  setSelectedSlot(i);
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                  dragState.current = {
-                    x: event.clientX,
-                    y: event.clientY,
-                    originX: cellOffset.x,
-                    originY: cellOffset.y
-                  };
-                }}
-                onPointerMove={event => {
-                  if (!dragState.current) return;
-                  const nextOffset = {
-                    x: Math.max(-45, Math.min(45, dragState.current.originX + event.clientX - dragState.current.x)),
-                    y: Math.max(-45, Math.min(45, dragState.current.originY + event.clientY - dragState.current.y))
-                  };
-                  setSlotTransforms(prev => ({
-                    ...prev,
-                    [i]: { ...(prev[i] || {}), offset: nextOffset }
-                  }));
-                }}
-                onPointerUp={() => {
-                  dragState.current = null;
-                }}
-              >
-                {slotPhoto && hasPhoto ? (
-                  <img src={slotPhoto} alt={`Cell ${i + 1}`} style={getSlotImageStyle(i)} />
-                ) : (
-                  <span className="empty-slot" onClick={(e) => { e.stopPropagation(); openPhotoPickerForSlot(i); }}>
-                    <strong>+</strong>
-                    <small>{isCardLayout ? (i === 0 ? "Add front" : "Add back") : `Cell ${i + 1}`}</small>
-                  </span>
-                )}
-                {i === selectedSlot && config.slots > 1 && hasPhoto && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openPhotoPickerForSlot(i);
-                    }}
-                    title={`Upload different photo for cell ${i + 1}`}
-                    style={{
-                      position: 'absolute',
-                      top: 4,
-                      left: 4,
-                      zIndex: 8,
-                      padding: '2px 6px',
-                      borderRadius: 5,
-                      border: 'none',
-                      background: 'rgba(15, 23, 42, 0.85)',
-                      color: '#fff',
-                      fontSize: 9,
-                      fontWeight: 800,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    📷 Cell {i + 1}
-                  </button>
-                )}
-                {i === selectedSlot && (
-                  <span className="slot-handles" key={`slot-handles-${i}`}>
-                    <i />
-                    <b
-                      className="resize-handle"
-                      onPointerDown={event => {
-                        event.stopPropagation();
-                        event.currentTarget.setPointerCapture(event.pointerId);
-                        resizeState.current = {
-                          x: event.clientX,
-                          origin: activeSlotScale
-                        };
-                      }}
-                      onPointerMove={event => {
-                        if (resizeState.current) {
-                          const nextScale = Math.max(72, Math.min(100, resizeState.current.origin + (event.clientX - resizeState.current.x) / 2));
-                          setSlotScale(nextScale);
-                          updateSelectedSlotTransform({ slotScale: nextScale });
-                        }
-                      }}
-                      onPointerUp={event => {
-                        event.stopPropagation();
-                        resizeState.current = null;
-                      }}
-                    />
-                  </span>
-                )}
-                {(layout === "ID card" || layout === "Aadhaar") && <em>{i === 0 ? "FRONT" : "BACK"}</em>}
-              </div>
-            );
-          })}
-        </div>
-        <div className="sheet-caption">
-          <span>A4 · {config.label} · {colorMode === 'bw' ? 'B&W' : 'Colour'}</span>
-          <b>{ratio} crop</b>
-        </div>
-        <div className="edit-hint">Drag photo to reposition · pull lime corner to resize · tap empty slot to pick photo</div>
-      </div>
-
-      <div className="photo-section-title">
-        <label>Print mode &amp; Color</label>
-        <span>{colorMode === 'bw' ? '50% B&W Rate' : 'Full Colour'}</span>
-      </div>
-      <div style={{ margin: "0 0 16px" }}>
-        <Segmented
-          values={["Colour", "Black & White"]}
-          selected={colorMode === 'colour' ? "Colour" : "Black & White"}
-          onSelect={v => setColorMode(v === "Colour" ? 'colour' : 'bw')}
-        />
-      </div>
-
-      <div className="photo-section-title">
-        <label>Choose layout</label>
-        <span>Exact print sizes</span>
-      </div>
-      <div className="layout-scroll">
-        {Object.keys(layouts).map(value => (
-          <button
-            key={value}
-            type="button"
-            className={layout === value ? "active" : ""}
-            onClick={() => selectLayout(value)}
-          >
-            <b>{value}</b>
-            <small>{layouts[value].slots} slot{layouts[value].slots > 1 ? "s" : ""}</small>
-          </button>
-        ))}
-      </div>
-
-      {isCardLayout && (
-        <div className="card-side-switch">
-          <button type="button" className={selectedSlot === 0 ? "active" : ""} onClick={() => setSelectedSlot(0)}>
-            <span>1</span><b>Front</b><small>{cardPhotos[0] ? "Image ready" : "Add image"}</small>
-          </button>
-          <button type="button" className={selectedSlot === 1 ? "active" : ""} onClick={() => setSelectedSlot(1)}>
-            <span>2</span><b>Back</b><small>{cardPhotos[1] ? "Image ready" : "Add image"}</small>
-          </button>
-        </div>
-      )}
-
-      {layout === "Custom" && (
-        <div className="custom-grid-controls">
+    <div className="page photo-studio-page" style={{ maxWidth: 1080, margin: '0 auto', paddingBottom: 48 }}>
+      {/* ── 1. HEADER & PRICING BAR ─────────────────────────────────────────────── */}
+      <header className="ps-topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Brand />
           <div>
-            <span><b>Columns</b><small>Across the page</small></span>
-            <div className="stepper">
-              <button type="button" onClick={() => setCustomColumns(Math.max(1, customColumns - 1))}>−</button>
-              <b>{customColumns}</b>
-              <button type="button" onClick={() => setCustomColumns(Math.min(4, customColumns + 1))}>+</button>
+            <div style={{ fontSize: 17, fontWeight: 900, letterSpacing: '-0.02em', color: '#0b1020' }}>
+              A4 Photo Print Studio
             </div>
-          </div>
-          <div>
-            <span><b>Rows</b><small>Down the page</small></span>
-            <div className="stepper">
-              <button type="button" onClick={() => setCustomRows(Math.max(1, customRows - 1))}>−</button>
-              <b>{customRows}</b>
-              <button type="button" onClick={() => setCustomRows(Math.min(5, customRows + 1))}>+</button>
+            <div style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
+              Fixed A4 Sheet · Multi-Page Grid · Exact WYSIWYG Print
             </div>
           </div>
         </div>
-      )}
 
-      <div className="tool-panel">
-        {config.slots > 1 && (
-          <div>
-            <label>Select cell <span>Editing Cell {selectedSlot + 1} of {config.slots}</span></label>
-            <div className="chip-row" style={{ flexWrap: 'wrap' }}>
-              {Array.from({ length: config.slots }, (_, cellIdx) => (
-                <button
-                  key={`cell-pick-${cellIdx}`}
-                  type="button"
-                  className={selectedSlot === cellIdx ? "active" : ""}
-                  onClick={() => setSelectedSlot(cellIdx)}
-                >
-                  {isCardLayout ? (cellIdx === 0 ? "Front" : "Back") : `Cell ${cellIdx + 1}`}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div>
-          <label>Crop ratio <span>Cell {selectedSlot + 1}</span></label>
-          <div className="chip-row">
-            {["Original", "3:4", "1:1"].map(value => (
-              <button
-                key={value}
-                type="button"
-                className={activeRatio === value ? "active" : ""}
-                onClick={() => {
-                  if (config.slots <= 1) setRatio(value);
-                  updateSelectedSlotTransform({ ratio: value });
-                }}
-              >
-                {value}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <label>Image fit <span>Cell {selectedSlot + 1}</span></label>
-          <Segmented
-            values={["Fit", "Fill", "Stretch"]}
-            selected={activeFit}
-            onSelect={v => {
-              if (config.slots <= 1) setFit(v);
-              if (v === "Fit") {
-                if (config.slots <= 1) {
-                  setZoom(0);
-                  setPhotoOffset({ x: 0, y: 0 });
-                }
-                updateSelectedSlotTransform({ fit: v, zoom: 0, offset: { x: 0, y: 0 } });
-              } else {
-                updateSelectedSlotTransform({ fit: v });
-              }
-            }}
-          />
-        </div>
-        <label className="zoom-control">
-          <span>Zoom (Cell {selectedSlot + 1}) <b>{activeZoom}%</b></span>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            value={activeZoom}
-            onChange={event => {
-              const z = Number(event.target.value);
-              if (config.slots <= 1) setZoom(z);
-              updateSelectedSlotTransform({ zoom: z });
-            }}
-          />
-        </label>
-        <div className="action-pair">
-          <button
-            type="button"
-            onClick={() => {
-              const nextRot = (activeRotation + 90) % 360;
-              if (config.slots <= 1) setRotation(nextRot);
-              updateSelectedSlotTransform({ rotation: nextRot });
-            }}
-          >
-            ↻ Rotate 90°
-          </button>
-          {isCardLayout ? (
-            <button type="button" onClick={() => openPhotoPickerForSlot(selectedSlot)}>Replace {selectedSlot === 0 ? "front" : "back"}</button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => openPhotoPickerForSlot(selectedSlot)}
-            >
-              {config.slots > 1 ? `Upload / Replace Cell ${selectedSlot + 1}` : "Change / Select multiple photos"}
-            </button>
-          )}
-        </div>
-        {slotPhotos.filter(Boolean).length > 1 && config.slots > 1 && !isCardLayout && (
-          <div style={{ marginTop: 8 }}>
-            <div style={{ fontSize: 10, fontWeight: 700, color: '#64748b', marginBottom: 4 }}>
-              SELECTED IMAGES (Tap to place in Cell {selectedSlot + 1}):
-            </div>
-            <div style={{ display: 'flex', gap: 6, overflowX: 'auto', paddingBottom: 4 }}>
-              {slotPhotos.map((src, idx) => src ? (
-                <button
-                  key={`thumb-${idx}`}
-                  type="button"
-                  onClick={() => {
-                    const chosenFile = slotFilesRef.current[idx] || null;
-                    slotFilesRef.current[selectedSlot] = chosenFile;
-                    setSlotPhotos(prev => {
-                      const next = [...prev];
-                      next[selectedSlot] = src;
-                      return next;
-                    });
-                    notify(`Placed photo #${idx + 1} into Cell ${selectedSlot + 1}`);
-                  }}
-                  style={{
-                    width: 42,
-                    height: 42,
-                    padding: 0,
-                    borderRadius: 6,
-                    overflow: 'hidden',
-                    border: slotPhotos[selectedSlot] === src ? '2px solid #0f172a' : '1px solid #cbd5e1',
-                    flexShrink: 0,
-                    cursor: 'pointer'
-                  }}
-                >
-                  <img src={src} alt={`Selected ${idx + 1}`} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                </button>
-              ) : null)}
-            </div>
-          </div>
-        )}
-        {config.slots > 1 && !isCardLayout && (
-          <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              className={filledAll ? "active" : ""}
-              style={{ flex: 1, padding: '8px 10px', borderRadius: 8, border: '1px solid #cbd5e1', background: filledAll ? '#0f172a' : '#fff', color: filledAll ? '#fff' : '#0f172a', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
-              onClick={() => {
-                setFilledAll(!filledAll);
-                notify(filledAll ? "Individual cell mode: tap any cell to upload" : `Repeated to empty slots (${config.slots} total)`);
-              }}
-            >
-              {filledAll ? "Repeat mode ON (tap to customize per cell)" : "Repeat photo across empty cells"}
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className={`photo-safe-note ${!layout || (isCardLayout ? cardPhotos.some(photo => !photo) : !(photoSrc || slotPhotos.some(Boolean))) ? "pending" : ""}`}>
-        <Icon name={!layout || (isCardLayout ? cardPhotos.some(photo => !photo) : !(photoSrc || slotPhotos.some(Boolean))) ? "camera" : "check"} />
-        {isCardLayout && cardPhotos.some(photo => !photo)
-          ? "Add both front and back to continue."
-          : !(photoSrc || slotPhotos.some(Boolean))
-          ? "Tap Choose photo or tap any empty cell to upload photo."
-          : `Photo ready · ${colorMode === 'bw' ? 'Black & White' : 'Colour'} print verified.`}
-      </div>
-
-      <div className="bottom-dock">
-        <div className="total-block">
-          <span>{layout ? `A4 Photo Sheet · ${config.slots} slot${config.slots !== 1 ? 's' : ''} · ${colorMode === 'bw' ? 'B&W' : 'Colour'}` : "Choose a layout"}</span>
-          <b>₹{finalPrice}.00</b>
-          <small>{colorMode === 'bw' ? "A4 50% B&W photo rate" : "Unified A4 photo print rate"}</small>
-        </div>
         <button
           type="button"
-          className="primary"
-          disabled={!isPhotoAvail || isGenerating || (isCardLayout ? cardPhotos.some(photo => !photo) : !(photoSrc || slotPhotos.some(Boolean)))}
-          onClick={async () => {
-            if (!isPhotoAvail) {
-              notify(shopConfig.services?.photos?.reason || 'Photo printing is currently unavailable.');
-              return;
-            }
-            if (isGenerating) return;
-            setIsGenerating(true);
-            try {
-              const fileId = crypto.randomUUID();
-              const activeSlotFiles = slotFilesRef.current.slice(0, config.slots);
-              const firstAvailableFile = rawFileRef.current || activeSlotFiles.find(Boolean) || null;
-              let targetFile: File | null = firstAvailableFile;
-              let finalPreviewUrl: string = photoSrc || slotPhotos.find(Boolean) || "";
-
-              if (firstAvailableFile) {
-                notify("Generating Ultra HD 300 DPI A4 photo sheet…");
-                try {
-                  const hdResult = await generateUltraHdPhotoSheet({
-                    primaryFile: firstAvailableFile,
-                    secondaryFile: secondaryFileRef.current,
-                    slotFiles: activeSlotFiles,
-                    slotTransforms,
-                    layout,
-                    colorMode,
-                    zoom,
-                    rotation,
-                    photoOffset,
-                    fit,
-                    ratio,
-                    customRows,
-                    customColumns,
-                    slotScale,
-                    filledAll
-                  });
-                  targetFile = hdResult.file;
-                  finalPreviewUrl = hdResult.previewUrl;
-                } catch (genErr) {
-                  console.warn("Ultra HD generation error, falling back to original:", genErr);
-                }
-              }
-
-              const pFile: PrintFile = {
-                id: fileId,
-                name: `A4 Photo Sheet — ${config.label} (${colorMode === 'bw' ? 'B&W' : 'Colour'})`,
-                size: targetFile?.size || 2048,
-                type: 'jpg',
-                pages: 1,
-                colorPages: colorMode === 'bw' ? 0 : 1,
-                colorDetection: 'done',
-                settings: {
-                  copies: 1,
-                  colorMode: colorMode === 'bw' ? 'bw' : 'colour',
-                  paper: 'A4',
-                  sided: 'single',
-                  orientation: 'auto',
-                  nUp: 1,
-                  layout: 'standard',
-                  pageRotations: {},
-                  booklet: false,
-                  range: 'all',
-                },
-              };
-
-              (pFile as any).isPhotoSheet = true;
-              (pFile as any).photoLayout = layout;
-              (pFile as any).photoUnitPrice = config.price; // Base layout rate before B&W calculation
-              if (finalPreviewUrl) (pFile as any).previewUrl = finalPreviewUrl;
-
-              if (targetFile) {
-                rawFileMap.set(fileId, targetFile);
-                saveFileBlob(fileId, targetFile).catch(() => {});
-                try {
-                  const uploadRes = await api.uploadFile(targetFile);
-                  if (uploadRes?.cloudId) {
-                    (pFile as any).cloudId = uploadRes.cloudId;
-                  }
-                } catch (err) {
-                  console.warn("Ultra HD sheet upload warning:", err);
-                }
-              }
-
-              useBasket.getState().addFile(pFile);
-
-              notify(`${config.label} (${colorMode === 'bw' ? 'B&W' : 'Colour'}) added to basket`);
-              go("basket");
-            } finally {
-              setIsGenerating(false);
-            }
-          }}
+          className="ps-mode-switch-btn"
+          onClick={() => go('entry')}
         >
-          {isGenerating
-            ? "Generating Ultra HD…"
-            : !isPhotoAvail
-            ? "Photo printing unavailable"
-            : (isCardLayout && cardPhotos.some(photo => !photo) ? "Add front + back" : "Add photo sheet")}
+          <Icon name="file" size={16} />
+          <span>Print Document</span>
         </button>
+      </header>
+
+      {/* Rate Card Bar */}
+      <section className="ps-rate-card" aria-label="Per-Page Rate Card">
+        <div className="ps-rate-item">
+          <span className="ps-rate-badge ps-rate-bw">BLACK &amp; WHITE</span>
+          <strong>₹{bwSingleRate.toFixed(2)}/page</strong>
+          <small>Single-sided · ₹{bwDoubleRate.toFixed(2)}/page (double-sided)</small>
+        </div>
+        <div className="ps-rate-divider" />
+        <div className="ps-rate-item">
+          <span className="ps-rate-badge ps-rate-color">FULL COLOR</span>
+          <strong>₹{colourRate.toFixed(2)}/page</strong>
+          <small>Both single and double-sided · Fixed A4</small>
+        </div>
+      </section>
+
+      {/* Main Two-Column Studio Workspace */}
+      <div className="ps-workspace-grid">
+        {/* LEFT COLUMN: Controls (2, 3, 4, 6) */}
+        <div className="ps-controls-col">
+          {/* ── 2. UPLOAD & REORDER IMAGES ───────────────────────────────────────── */}
+          <section className="ps-card">
+            <div className="ps-card-head">
+              <h2>1 · Upload &amp; Reorder Images</h2>
+              <span className="ps-pill">
+                {images.length} {images.length === 1 ? 'image' : 'images'} uploaded
+              </span>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/*,.heic,.heif"
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                if (e.target.files?.length) ingestFiles(e.target.files, images.length > 0);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={addMoreInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/*,.heic,.heif"
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                if (e.target.files?.length) ingestFiles(e.target.files, true);
+                e.target.value = '';
+              }}
+            />
+
+            <div
+              role="button"
+              tabIndex={0}
+              className={`ps-dropzone ${isDragging ? 'dragging' : ''}`}
+              onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                if (e.dataTransfer.files?.length) {
+                  ingestFiles(e.dataTransfer.files, images.length > 0);
+                }
+              }}
+            >
+              <Icon name="camera" size={26} />
+              <div>
+                <strong>
+                  {images.length === 0
+                    ? 'Tap or drag JPG, PNG, or WEBP photos here'
+                    : `${images.length} image${images.length > 1 ? 's' : ''} uploaded · Tap to add more`}
+                </strong>
+                <small>Multiple selection supported · High-DPI A4 print rendering</small>
+              </div>
+            </div>
+
+            {images.length > 0 && (
+              <>
+                <div className="ps-queue-toolbar">
+                  <button
+                    type="button"
+                    className="ps-btn-secondary"
+                    onClick={() => addMoreInputRef.current?.click()}
+                  >
+                    + Add More
+                  </button>
+                  <button
+                    type="button"
+                    className="ps-btn-danger-outline"
+                    onClick={resetAll}
+                  >
+                    Reset All
+                  </button>
+                </div>
+
+                <div className="ps-image-queue" role="list" aria-label="Uploaded image order">
+                  {images.map((item, idx) => (
+                    <div key={item.id} role="listitem" className="ps-queue-row">
+                      <span className="ps-queue-num">{idx + 1}</span>
+                      <img src={item.url} alt={item.name} className="ps-queue-thumb" />
+                      <div className="ps-queue-meta">
+                        <strong title={item.name}>{item.name}</strong>
+                        <small>{Math.max(1, Math.round(item.sizeBytes / 1024))} KB · Slot {idx + 1}</small>
+                      </div>
+                      <div className="ps-queue-actions">
+                        <button
+                          type="button"
+                          aria-label={`Move image ${idx + 1} up`}
+                          disabled={idx === 0}
+                          onClick={() => swapImagePosition(idx, -1)}
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Move image ${idx + 1} down`}
+                          disabled={idx === images.length - 1}
+                          onClick={() => swapImagePosition(idx, 1)}
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          className="ps-del-btn"
+                          aria-label={`Delete image ${idx + 1}`}
+                          onClick={() => deleteImageAt(idx)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* ── 3. PAGE LAYOUT PRESETS ───────────────────────────────────────────── */}
+          <section className="ps-card">
+            <div className="ps-card-head">
+              <h2>2 · Page Layout Presets</h2>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span className="ps-pill">{geom.slotsPerPage} {geom.slotsPerPage === 1 ? 'Slot' : 'Slots'} on Sheet</span>
+                <span className="ps-pill ps-pill-dark">Page {currentPage} of {totalPages}</span>
+              </div>
+            </div>
+
+            <div className="ps-preset-grid" role="radiogroup" aria-label="Page Layout Presets">
+              {PHOTO_LAYOUT_PRESETS.map((p) => {
+                const active = preset === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`ps-preset-btn ${active ? 'active' : ''}`}
+                    onClick={() => {
+                      setPreset(p.id);
+                      setCurrentPage(1);
+                      setSelectedSlotOnPage(0);
+                    }}
+                  >
+                    <strong>{p.label}</strong>
+                    <small>{p.shortDesc}</small>
+                  </button>
+                );
+              })}
+            </div>
+
+            {preset === 'custom-grid' && (
+              <div className="ps-custom-grid-bar">
+                <div className="ps-stepper-group">
+                  <span>Rows</span>
+                  <div className="ps-stepper">
+                    <button
+                      type="button"
+                      onClick={() => setCustomRows((r) => Math.max(1, r - 1))}
+                    >
+                      −
+                    </button>
+                    <b>{customRows}</b>
+                    <button
+                      type="button"
+                      onClick={() => setCustomRows((r) => Math.min(8, r + 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <div className="ps-stepper-group">
+                  <span>Columns</span>
+                  <div className="ps-stepper">
+                    <button
+                      type="button"
+                      onClick={() => setCustomColumns((c) => Math.max(1, c - 1))}
+                    >
+                      −
+                    </button>
+                    <b>{customColumns}</b>
+                    <button
+                      type="button"
+                      onClick={() => setCustomColumns((c) => Math.min(8, c + 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* ── 4. INDIVIDUAL SLOT EDITING (CONFIGURE SLOT) ──────────────────────── */}
+          <section className="ps-card">
+            <div className="ps-card-head">
+              <h2>3 · Configure Slot</h2>
+              <span className="ps-pill">
+                Editing Slot {selectedSlotOnPage + 1} (Page {currentPage})
+              </span>
+            </div>
+
+            <div className="ps-slot-tabs" role="tablist" aria-label="Select Slot to Configure">
+              {Array.from({ length: geom.slotsPerPage }, (_, idx) => {
+                const gIdx = (currentPage - 1) * geom.slotsPerPage + idx;
+                const sCfg = slotConfigs[gIdx];
+                const isCleared = Boolean(sCfg?.cleared);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    role="tab"
+                    aria-selected={selectedSlotOnPage === idx}
+                    className={`ps-slot-tab ${selectedSlotOnPage === idx ? 'active' : ''}`}
+                    onClick={() => setSelectedSlotOnPage(idx)}
+                  >
+                    Slot {idx + 1}
+                    {isCleared ? ' (Empty)' : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="ps-slot-editor">
+              {/* Fit Mode */}
+              <div className="ps-control-row">
+                <label className="ps-label">Fit Mode</label>
+                <div className="ps-segmented-3">
+                  {(['Fit', 'Fill', 'Stretch'] as SlotFitMode[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={activeSlotConfig.fit === mode ? 'active' : ''}
+                      onClick={() => updateActiveSlot({ fit: mode, cleared: false })}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
+                <small className="ps-hint">
+                  {activeSlotConfig.fit === 'Fit'
+                    ? 'Shows entire photo with no cut edges'
+                    : activeSlotConfig.fit === 'Fill'
+                      ? 'Zooms cleanly to fill the entire slot box'
+                      : 'Stretches image to match slot proportions'}
+                </small>
+              </div>
+
+              {/* Rotate & Crop */}
+              <div className="ps-control-row">
+                <label className="ps-label">Rotate &amp; Crop</label>
+                <div className="ps-action-2">
+                  <button
+                    type="button"
+                    className="ps-btn-secondary"
+                    onClick={() =>
+                      updateActiveSlot({
+                        rotation: (activeSlotConfig.rotation + 90) % 360,
+                        cleared: false,
+                      })
+                    }
+                  >
+                    ↻ Rotate ({activeSlotConfig.rotation}°)
+                  </button>
+                  <button
+                    type="button"
+                    className="ps-btn-secondary"
+                    disabled={!activeSlotImage}
+                    onClick={() => setCropModalOpen(true)}
+                  >
+                    ✂ Crop Image
+                  </button>
+                </div>
+              </div>
+
+              {/* Zoom Level (50% - 300%) */}
+              <div className="ps-control-row">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label className="ps-label" htmlFor="slot-zoom-slider">Zoom Level</label>
+                  <strong style={{ fontFamily: '"JetBrains Mono", monospace', fontSize: 13 }}>
+                    {activeSlotConfig.zoom}%
+                  </strong>
+                </div>
+                <input
+                  id="slot-zoom-slider"
+                  type="range"
+                  min={50}
+                  max={300}
+                  step={5}
+                  value={activeSlotConfig.zoom}
+                  onChange={(e) => updateActiveSlot({ zoom: Number(e.target.value), cleared: false })}
+                  style={{ width: '100%', accentColor: '#0b1020' }}
+                />
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10, color: '#64748b', fontWeight: 600 }}>
+                  <span>50% (Zoom Out)</span>
+                  <span>100% (Default)</span>
+                  <span>300% (Max Zoom)</span>
+                </div>
+              </div>
+
+              {/* Clear / Restore Slot */}
+              <div className="ps-action-2">
+                {activeSlotConfig.cleared ? (
+                  <button
+                    type="button"
+                    className="ps-btn-secondary"
+                    style={{ gridColumn: '1 / -1' }}
+                    onClick={() => updateActiveSlot({ cleared: false })}
+                  >
+                    ↺ Restore Slot {selectedSlotOnPage + 1}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="ps-btn-danger-outline"
+                    style={{ gridColumn: '1 / -1' }}
+                    onClick={() => updateActiveSlot({ cleared: true })}
+                  >
+                    Clear Slot {selectedSlotOnPage + 1} (keeps uploaded file)
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* ── 6. PRINT SETTINGS, BILLING & PRIVACY ────────────────────────────── */}
+          <section className="ps-card ps-billing-card">
+            <div className="ps-card-head">
+              <h2>4 · Print Settings &amp; Billing</h2>
+              <span className="ps-pill">Fixed A4</span>
+            </div>
+
+            <div style={{ display: 'grid', gap: 14 }}>
+              {/* Number of Copies */}
+              <div className="ps-setting-flex">
+                <div>
+                  <strong style={{ fontSize: 13 }}>Number of Copies</strong>
+                  <small style={{ display: 'block', fontSize: 11, color: '#64748b' }}>
+                    Sets of all {totalPages} {totalPages === 1 ? 'page' : 'pages'}
+                  </small>
+                </div>
+                <div className="ps-stepper">
+                  <button
+                    type="button"
+                    aria-label="Decrease copies"
+                    onClick={() => setCopies((c) => Math.max(1, c - 1))}
+                  >
+                    −
+                  </button>
+                  <b data-testid="photo-copies-val">{copies}</b>
+                  <button
+                    type="button"
+                    aria-label="Increase copies"
+                    onClick={() => setCopies((c) => c + 1)}
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              {/* Color Mode */}
+              <div>
+                <div className="ps-label" style={{ marginBottom: 6 }}>Color Mode</div>
+                <div className="ps-color-toggle">
+                  <button
+                    type="button"
+                    disabled={!isBwAvail}
+                    className={colorMode === 'bw' ? 'active' : ''}
+                    onClick={() => setColorMode('bw')}
+                  >
+                    <strong>Black &amp; White</strong>
+                    <small>
+                      {sided === 'double'
+                        ? `₹${bwDoubleRate.toFixed(2)}/page (2-2)`
+                        : `₹${bwSingleRate.toFixed(2)}/page`}
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isColourAvail}
+                    className={colorMode === 'colour' ? 'active' : ''}
+                    onClick={() => setColorMode('colour')}
+                  >
+                    <strong>Full Color</strong>
+                    <small>₹{colourRate.toFixed(2)}/page</small>
+                  </button>
+                </div>
+              </div>
+
+              {/* Single vs Double sided */}
+              <div>
+                <div className="ps-label" style={{ marginBottom: 6 }}>Print Sides</div>
+                <div className="ps-segmented-2">
+                  <button
+                    type="button"
+                    className={sided === 'single' ? 'active' : ''}
+                    onClick={() => setSided('single')}
+                  >
+                    1-1 Single-Sided
+                  </button>
+                  <button
+                    type="button"
+                    className={sided === 'double' ? 'active' : ''}
+                    onClick={() => setSided('double')}
+                  >
+                    2-2 Double-Sided {colorMode === 'bw' ? `(₹${bwDoubleRate.toFixed(2)}/pg)` : ''}
+                  </button>
+                </div>
+              </div>
+
+              {/* Real-Time Estimated Total */}
+              <div className="ps-total-box">
+                <div>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: '#475569', letterSpacing: 0.6 }}>
+                    ESTIMATED TOTAL
+                  </span>
+                  <div style={{ fontSize: 12, color: '#334155', fontWeight: 600, marginTop: 2 }}>
+                    {images.length > 0
+                      ? `(${effectivePagesCount} page${effectivePagesCount > 1 ? 's' : ''} × ${copies} ${copies > 1 ? 'copies' : 'copy'} × ₹${activeUnitPageRate.toFixed(2)}/page)`
+                      : 'Upload photos to calculate bill'}
+                  </div>
+                </div>
+                <strong className="ps-total-amount" data-testid="photo-estimated-total">
+                  ₹{estimatedTotal.toFixed(2)}
+                </strong>
+              </div>
+
+              {/* Print Action CTA */}
+              <Button
+                variant="primary"
+                disabled={isSubmitting || images.length === 0}
+                onClick={handlePrintPhotos}
+              >
+                {isSubmitting
+                  ? 'Rendering 300 DPI A4 PDF...'
+                  : images.length === 0
+                    ? 'Upload Images to Continue'
+                    : `Continue to Checkout · ₹${estimatedTotal.toFixed(2)}`}
+              </Button>
+
+              {/* Privacy line */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, fontSize: 11, color: '#16a34a', fontWeight: 600 }}>
+                <Icon name="lock" size={14} />
+                <span>What You See Is What Prints · Deleted 5 min after print</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        {/* RIGHT COLUMN: ── 5. LIVE A4 PRINT PREVIEW ───────────────────────────── */}
+        <div className="ps-preview-col">
+          <section className="ps-card ps-preview-sticky">
+            <div className="ps-card-head">
+              <div>
+                <h2>Live A4 Print Preview</h2>
+                <small style={{ color: '#64748b', fontSize: 11, fontWeight: 600 }}>
+                  What You See Is What Prints · {layoutSummaryLabel}
+                </small>
+              </div>
+              <span className="ps-pill">
+                {colorMode === 'bw' ? 'Black & White' : 'Full Color'}
+              </span>
+            </div>
+
+            {/* A4 Sheet Surface */}
+            <div className="ps-a4-stage">
+              <div
+                className="ps-a4-sheet"
+                data-testid="live-a4-sheet"
+                style={{
+                  aspectRatio: geom.landscape ? '297 / 210' : '210 / 297',
+                  maxWidth: geom.landscape ? '100%' : 390,
+                }}
+              >
+                {geom.slotBoxes.map((box, sIdx) => {
+                  const globalSlotIdx = (currentPage - 1) * geom.slotsPerPage + sIdx;
+                  const sCfg: PhotoSlotConfig = {
+                    ...DEFAULT_SLOT_CONFIG,
+                    ...(slotConfigs[globalSlotIdx] || {}),
+                  };
+                  const imgIdx = resolveSlotImageIndex(
+                    preset,
+                    globalSlotIdx,
+                    images.length,
+                    sCfg.cleared
+                  );
+                  const imgItem = imgIdx !== null ? images[imgIdx] : null;
+                  const isSelected = selectedSlotOnPage === sIdx;
+
+                  return (
+                    <button
+                      key={sIdx}
+                      type="button"
+                      onClick={() => setSelectedSlotOnPage(sIdx)}
+                      title={`Select Slot ${sIdx + 1}`}
+                      className={`ps-a4-slot ${isSelected ? 'selected' : ''} ${imgItem ? 'filled' : 'empty'}`}
+                      style={{
+                        left: `${box.xPct}%`,
+                        top: `${box.yPct}%`,
+                        width: `${box.wPct}%`,
+                        height: `${box.hPct}%`,
+                      }}
+                    >
+                      {imgItem ? (
+                        <SlotPreviewCanvas
+                          imageUrl={imgItem.url}
+                          width={Math.round((box.w / geom.canvasWidth) * 600)}
+                          height={Math.round((box.h / geom.canvasHeight) * 850)}
+                          config={sCfg}
+                          isBw={colorMode === 'bw'}
+                        />
+                      ) : (
+                        <span className="ps-slot-placeholder">
+                          Slot {sIdx + 1}
+                          <small>{sCfg.cleared ? 'Cleared' : 'Empty'}</small>
+                        </span>
+                      )}
+                      <span className="ps-slot-corner-tag">S{sIdx + 1}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Page Navigation (Prev Page / Page Tabs / Next Page) */}
+            <div className="ps-page-nav" aria-label="A4 Sheet Page Navigation">
+              <button
+                type="button"
+                className="ps-btn-secondary"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              >
+                ← Prev Page
+              </button>
+
+              <div className="ps-page-tabs">
+                {Array.from({ length: totalPages }, (_, idx) => {
+                  const pNum = idx + 1;
+                  return (
+                    <button
+                      key={pNum}
+                      type="button"
+                      className={`ps-page-tab ${currentPage === pNum ? 'active' : ''}`}
+                      onClick={() => {
+                        setCurrentPage(pNum);
+                        setSelectedSlotOnPage(0);
+                      }}
+                    >
+                      Page {pNum}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                className="ps-btn-secondary"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next Page →
+              </button>
+            </div>
+          </section>
+        </div>
       </div>
-    </main>
+
+      {/* Crop Modal */}
+      {cropModalOpen && activeSlotImage && (
+        <CropModal
+          imageUrl={activeSlotImage.url}
+          initialCrop={activeSlotConfig.crop}
+          onClose={() => setCropModalOpen(false)}
+          onApply={(crop) => {
+            updateActiveSlot({ crop, cleared: false });
+            setCropModalOpen(false);
+            notify(`Crop applied to Slot ${selectedSlotOnPage + 1}`);
+          }}
+        />
+      )}
+    </div>
   );
 }
 

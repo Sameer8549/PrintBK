@@ -31,8 +31,31 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
             const s = file.settings || {};
             const copies = s.copies ?? 1;
             const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
+            const sided = s.sided ?? 'single';
             const paper = s.paper ?? 'A4';
             const layout = file.photoLayout || 'Passport 8-up';
+            if (file.perPagePhotoPricing) {
+                const bwRate = config.rates.bw ?? 1.50;
+                const duplexRate = config.rates.duplex ?? (config.rates.doubleSideDiscount ? Number((bwRate * (1 - config.rates.doubleSideDiscount)).toFixed(2)) : 0.85);
+                const colourRate = config.rates.colour ?? config.rates.color ?? 8.00;
+                const physicalPages = Math.max(1, file.pages || 1);
+                const unitPageRate = colorMode === 'bw'
+                    ? (sided === 'double' ? duplexRate : bwRate)
+                    : colourRate;
+                const roundedTotal = Math.round(physicalPages * copies * unitPageRate * 100) / 100;
+                const formulaStr = `${physicalPages} page${physicalPages > 1 ? 's' : ''} × ${copies} cop${copies > 1 ? 'ies' : 'y'} × ₹${unitPageRate.toFixed(2)}/page`;
+                lines.push({
+                    id: file.id,
+                    name: file.name,
+                    qty: copies,
+                    unitPrice: Math.round((roundedTotal / copies) * 100) / 100,
+                    total: roundedTotal,
+                    detail: `${physicalPages} A4 page${physicalPages > 1 ? 's' : ''} · ${colorMode === 'bw' ? 'Black & White' : 'Full Color'} · ${layout}`,
+                    formula: formulaStr
+                });
+                subtotal += roundedTotal;
+                continue;
+            }
             // Base layout rate resolution:
             // 1. file.photoUnitPrice (explicit A4 photo unit price)
             // 2. Unified A4 photo rate (config.rates.photoA4) when explicitly configured
