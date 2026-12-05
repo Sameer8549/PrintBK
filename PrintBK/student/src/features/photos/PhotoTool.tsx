@@ -10,6 +10,8 @@ import {
   DEFAULT_SLOT_CONFIG,
   PHOTO_LAYOUT_PRESETS,
   PhotoPresetId,
+  PhotoSlotConfig,
+  SlotFitMode,
   computeSheetGeometry,
   computeTotalPages,
   drawSlotOnCanvas,
@@ -44,12 +46,13 @@ const SIMPLE_PRESET_LABELS: Record<PhotoPresetId, string> = {
 };
 
 /**
- * Exact WYSIWYG slot canvas matching 300 DPI PDF export (borders hugging fitted photo + Fixed A4 spacing).
+ * Exact WYSIWYG slot canvas matching 300 DPI PDF export (crisp #000000 borders hugging fitted photo + Fixed A4 spacing).
  */
 function SlotPreviewCanvas({
   imageUrl,
   width,
   height,
+  slotCfg,
   drawBorder,
   isBw,
   autoRotateToCell,
@@ -57,6 +60,7 @@ function SlotPreviewCanvas({
   imageUrl: string;
   width: number;
   height: number;
+  slotCfg: PhotoSlotConfig;
   drawBorder: boolean;
   isBw: boolean;
   autoRotateToCell: boolean;
@@ -72,7 +76,7 @@ function SlotPreviewCanvas({
       .then((img) => {
         if (!active || !canvasRef.current) return;
         const c = canvasRef.current;
-        const targetW = Math.max(120, Math.min(720, Math.round(width)));
+        const targetW = Math.max(120, Math.min(860, Math.round(width)));
         const targetH = Math.max(120, Math.min(960, Math.round(height)));
         c.width = targetW;
         c.height = targetH;
@@ -83,7 +87,7 @@ function SlotPreviewCanvas({
           ctx,
           img,
           { x: 0, y: 0, w: targetW, h: targetH },
-          DEFAULT_SLOT_CONFIG,
+          slotCfg,
           drawBorder,
           isBw,
           autoRotateToCell
@@ -94,7 +98,7 @@ function SlotPreviewCanvas({
     return () => {
       active = false;
     };
-  }, [imageUrl, width, height, drawBorder, isBw, autoRotateToCell]);
+  }, [imageUrl, width, height, slotCfg.fit, slotCfg.rotation, slotCfg.zoom, drawBorder, isBw, autoRotateToCell]);
 
   return (
     <canvas
@@ -139,24 +143,40 @@ function PhotoTool({
   const [customRows, setCustomRows] = useState(2);
   const [customColumns, setCustomColumns] = useState(2);
   const [currentPage, setCurrentPage] = useState(1);
+  const [selectedSlotOnPage, setSelectedSlotOnPage] = useState(0);
+  const [slotConfigs, setSlotConfigs] = useState<Record<number, PhotoSlotConfig>>({});
 
+  // Default to Full Color (never B&W unless colour printing is unavailable)
   const [copies, setCopies] = useState(1);
-  const [colorMode, setColorMode] = useState<'bw' | 'colour'>(() => (isBwAvail ? 'bw' : 'colour'));
+  const [colorMode, setColorMode] = useState<'bw' | 'colour'>(() => (isColourAvail ? 'colour' : 'bw'));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    if (!isBwAvail && colorMode === 'bw' && isColourAvail) {
-      setColorMode('colour');
-    } else if (!isColourAvail && colorMode === 'colour' && isBwAvail) {
+    if (!isColourAvail && colorMode === 'colour' && isBwAvail) {
       setColorMode('bw');
+    } else if (!isBwAvail && colorMode === 'bw' && isColourAvail) {
+      setColorMode('colour');
     }
   }, [isBwAvail, isColourAvail, colorMode]);
 
-  const firstAspect = images[0]?.aspect;
+  const baseGeom = useMemo(
+    () => computeSheetGeometry(preset, customRows, customColumns),
+    [preset, customRows, customColumns]
+  );
+
+  // Per-page orientation matching the active page's photo (respecting per-photo rotation)
+  const leadGlobalSlot = (currentPage - 1) * baseGeom.slotsPerPage;
+  const leadImgIdx = resolveSlotImageIndex(preset, leadGlobalSlot, images.length);
+  const leadImg = leadImgIdx !== null ? images[leadImgIdx] : undefined;
+  const leadAspect = useMemo(() => {
+    if (!leadImg) return undefined;
+    const isRot90 = Math.abs((slotConfigs[leadGlobalSlot]?.rotation || 0) % 180) === 90;
+    return isRot90 ? 1 / Math.max(0.1, leadImg.aspect) : leadImg.aspect;
+  }, [leadImg, leadGlobalSlot, slotConfigs]);
 
   const geom = useMemo(
-    () => computeSheetGeometry(preset, customRows, customColumns, firstAspect),
-    [preset, customRows, customColumns, firstAspect]
+    () => computeSheetGeometry(preset, customRows, customColumns, leadAspect),
+    [preset, customRows, customColumns, leadAspect]
   );
 
   const totalPages = useMemo(
@@ -169,6 +189,31 @@ function PhotoTool({
       setCurrentPage(Math.max(1, totalPages));
     }
   }, [totalPages, currentPage]);
+
+  useEffect(() => {
+    if (selectedSlotOnPage >= geom.slotsPerPage) {
+      setSelectedSlotOnPage(0);
+    }
+  }, [geom.slotsPerPage, selectedSlotOnPage]);
+
+  const activeGlobalSlot = (currentPage - 1) * geom.slotsPerPage + selectedSlotOnPage;
+  const activeSlotCfg: PhotoSlotConfig = {
+    ...DEFAULT_SLOT_CONFIG,
+    ...(slotConfigs[activeGlobalSlot] || {}),
+  };
+  const activeSlotImgIdx = resolveSlotImageIndex(preset, activeGlobalSlot, images.length);
+  const activeSlotImage = activeSlotImgIdx !== null ? images[activeSlotImgIdx] : null;
+
+  const updateActiveSlot = (patch: Partial<PhotoSlotConfig>) => {
+    setSlotConfigs((prev) => ({
+      ...prev,
+      [activeGlobalSlot]: {
+        ...DEFAULT_SLOT_CONFIG,
+        ...(prev[activeGlobalSlot] || {}),
+        ...patch,
+      },
+    }));
+  };
 
   const ingestFiles = async (fileList: FileList | File[], append: boolean) => {
     const picked = Array.from(fileList || []).filter((f) => {
@@ -212,8 +257,17 @@ function PhotoTool({
       });
     }
 
+    const nextCount = (append ? images.length : 0) + added.length;
     setImages((prev) => (append ? [...prev, ...added] : added));
-    if (!append) setCurrentPage(1);
+    if (!append) {
+      setSlotConfigs({});
+      setCurrentPage(1);
+      setSelectedSlotOnPage(0);
+    }
+    // When multiple images are uploaded onto initial single-photo mode, automatically paginate all images 1/Page
+    if (nextCount > 1 && preset === '1-photo-1-page') {
+      setPreset('multi-1-per-page');
+    }
     notify(`${added.length} image${added.length > 1 ? 's' : ''} ready`);
   };
 
@@ -235,7 +289,21 @@ function PhotoTool({
 
   const resetAll = () => {
     setImages([]);
+    setSlotConfigs({});
     setCurrentPage(1);
+    setSelectedSlotOnPage(0);
+  };
+
+  const focusUploadedPhoto = (idx: number) => {
+    if (preset === 'passport-8' || preset === '1-photo-1-page' || preset === 'full-sheet') {
+      setCurrentPage(1);
+      setSelectedSlotOnPage(0);
+      return;
+    }
+    const targetPage = Math.floor(idx / geom.slotsPerPage) + 1;
+    const targetSlot = idx % geom.slotsPerPage;
+    setCurrentPage(Math.max(1, Math.min(totalPages, targetPage)));
+    setSelectedSlotOnPage(targetSlot);
   };
 
   const effectivePagesCount = images.length > 0 ? totalPages : 0;
@@ -256,7 +324,7 @@ function PhotoTool({
         customRows,
         customCols: customColumns,
         colorMode,
-        slotConfigs: {},
+        slotConfigs,
         dpiScale: 1,
       });
 
@@ -300,7 +368,7 @@ function PhotoTool({
               A4 Photos
             </h1>
             <small style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
-              B&amp;W ₹{bwRate.toFixed(2)}/pg · Color ₹{colourRate.toFixed(2)}/pg
+              Color ₹{colourRate.toFixed(2)}/pg · B&amp;W ₹{bwRate.toFixed(2)}/pg
             </small>
           </div>
         </div>
@@ -394,11 +462,17 @@ function PhotoTool({
 
             <div className="pss-thumb-strip" role="list" aria-label="Uploaded photos">
               {images.map((item, idx) => (
-                <div key={item.id} role="listitem" className="pss-thumb-chip">
+                <div
+                  key={item.id}
+                  role="listitem"
+                  className="pss-thumb-chip"
+                  onClick={() => focusUploadedPhoto(idx)}
+                  style={{ cursor: 'pointer' }}
+                >
                   <span className="pss-thumb-idx">{idx + 1}</span>
                   <img src={item.url} alt={item.name} />
                   {images.length > 1 && (
-                    <div className="pss-thumb-arrows">
+                    <div className="pss-thumb-arrows" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         aria-label={`Move image ${idx + 1} up`}
@@ -421,7 +495,10 @@ function PhotoTool({
                     type="button"
                     className="pss-thumb-del"
                     aria-label={`Delete image ${idx + 1}`}
-                    onClick={() => deleteImageAt(idx)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteImageAt(idx);
+                    }}
                   >
                     ×
                   </button>
@@ -445,6 +522,7 @@ function PhotoTool({
                 onClick={() => {
                   setPreset(p.id);
                   setCurrentPage(1);
+                  setSelectedSlotOnPage(0);
                 }}
               >
                 {SIMPLE_PRESET_LABELS[p.id]}
@@ -475,7 +553,7 @@ function PhotoTool({
         )}
       </section>
 
-      {/* ── 2ND: LIVE A4 PRINT PREVIEW (EXACT BORDERS, SPACING & PAPER FIT) ────── */}
+      {/* ── 2ND: LIVE A4 PRINT PREVIEW + LIGHT PER-PHOTO ORIENTATION ───────────── */}
       <section className="ps-card">
         <div className="ps-card-head" style={{ marginBottom: 10 }}>
           <h2>A4 Print Preview</h2>
@@ -495,19 +573,28 @@ function PhotoTool({
           >
             {geom.slotBoxes.map((box, sIdx) => {
               const globalSlotIdx = (currentPage - 1) * geom.slotsPerPage + sIdx;
+              const sCfg: PhotoSlotConfig = {
+                ...DEFAULT_SLOT_CONFIG,
+                ...(slotConfigs[globalSlotIdx] || {}),
+              };
               const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length);
               const imgItem = imgIdx !== null ? images[imgIdx] : null;
+              const isSelected = selectedSlotOnPage === sIdx && Boolean(imgItem);
 
               return (
-                <div
+                <button
                   key={sIdx}
-                  className="pss-a4-cell"
+                  type="button"
+                  onClick={() => imgItem && setSelectedSlotOnPage(sIdx)}
+                  aria-label={imgItem ? `Select Photo Slot ${sIdx + 1}` : `Empty Slot ${sIdx + 1}`}
+                  className={`pss-a4-cell ${isSelected ? 'selected' : ''}`}
                   style={{
                     left: `${box.xPct}%`,
                     top: `${box.yPct}%`,
                     width: `${box.wPct}%`,
                     height: `${box.hPct}%`,
                     border: !imgItem && drawBorder ? '1px dashed #cbd5e1' : 'none',
+                    cursor: imgItem ? 'pointer' : 'default',
                   }}
                 >
                   {imgItem ? (
@@ -515,6 +602,7 @@ function PhotoTool({
                       imageUrl={imgItem.url}
                       width={Math.round((box.w / geom.canvasWidth) * (geom.landscape ? 850 : 600))}
                       height={Math.round((box.h / geom.canvasHeight) * (geom.landscape ? 600 : 850))}
+                      slotCfg={sCfg}
                       drawBorder={drawBorder}
                       isBw={colorMode === 'bw'}
                       autoRotateToCell={preset === 'passport-8'}
@@ -524,11 +612,43 @@ function PhotoTool({
                       {sIdx + 1}
                     </span>
                   )}
-                </div>
+                </button>
               );
             })}
           </div>
         </div>
+
+        {/* Quick Per-Photo Orientation & Fit Toolbar */}
+        {activeSlotImage && (
+          <div className="pss-slot-toolbar" aria-label="Selected photo quick edit">
+            <span style={{ fontSize: 11, fontWeight: 800, color: '#0f172a' }}>
+              Slot {selectedSlotOnPage + 1} · Photo {(activeSlotImgIdx ?? 0) + 1}
+            </span>
+            <div className="pss-slot-toolbar-actions">
+              <button
+                type="button"
+                className="pss-mini-btn"
+                onClick={() =>
+                  updateActiveSlot({
+                    rotation: (activeSlotCfg.rotation + 90) % 360,
+                  })
+                }
+              >
+                ↻ Rotate ({activeSlotCfg.rotation}°)
+              </button>
+              {(['Fit', 'Fill'] as SlotFitMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`pss-mini-btn ${activeSlotCfg.fit === m ? 'active' : ''}`}
+                  onClick={() => updateActiveSlot({ fit: m })}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {totalPages > 1 && (
           <div className="ps-page-nav" style={{ marginTop: 10 }}>
@@ -536,7 +656,10 @@ function PhotoTool({
               type="button"
               className="ps-btn-secondary"
               disabled={currentPage <= 1}
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+              onClick={() => {
+                setCurrentPage((p) => Math.max(1, p - 1));
+                setSelectedSlotOnPage(0);
+              }}
             >
               ← Prev
             </button>
@@ -548,7 +671,10 @@ function PhotoTool({
                     key={pNum}
                     type="button"
                     className={`ps-page-tab ${currentPage === pNum ? 'active' : ''}`}
-                    onClick={() => setCurrentPage(pNum)}
+                    onClick={() => {
+                      setCurrentPage(pNum);
+                      setSelectedSlotOnPage(0);
+                    }}
                   >
                     Page {pNum}
                   </button>
@@ -559,7 +685,10 @@ function PhotoTool({
               type="button"
               className="ps-btn-secondary"
               disabled={currentPage >= totalPages}
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+              onClick={() => {
+                setCurrentPage((p) => Math.min(totalPages, p + 1));
+                setSelectedSlotOnPage(0);
+              }}
             >
               Next →
             </button>
@@ -567,20 +696,10 @@ function PhotoTool({
         )}
       </section>
 
-      {/* ── DOWN: LIGHT SETTINGS + CONTINUE BUTTON ─────────────────────────────── */}
+      {/* ── DOWN: LIGHT SETTINGS (DEFAULT COLOUR) + CONTINUE BUTTON ─────────────── */}
       <section className="ps-card pss-bottom-card">
         <div className="pss-quick-row">
           <div className="ps-color-toggle" style={{ flex: 1 }}>
-            <button
-              type="button"
-              disabled={!isBwAvail}
-              className={colorMode === 'bw' ? 'active' : ''}
-              style={{ minHeight: 46 }}
-              onClick={() => setColorMode('bw')}
-            >
-              <strong>Black &amp; White</strong>
-              <small>₹{bwRate.toFixed(2)}/pg</small>
-            </button>
             <button
               type="button"
               disabled={!isColourAvail}
@@ -590,6 +709,16 @@ function PhotoTool({
             >
               <strong>Full Color</strong>
               <small>₹{colourRate.toFixed(2)}/pg</small>
+            </button>
+            <button
+              type="button"
+              disabled={!isBwAvail}
+              className={colorMode === 'bw' ? 'active' : ''}
+              style={{ minHeight: 46 }}
+              onClick={() => setColorMode('bw')}
+            >
+              <strong>Black &amp; White</strong>
+              <small>₹{bwRate.toFixed(2)}/pg</small>
             </button>
           </div>
 

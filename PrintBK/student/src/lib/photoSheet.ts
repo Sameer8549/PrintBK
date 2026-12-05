@@ -301,8 +301,8 @@ export function drawSlotOnCanvas(
   }
 
   let deg = cfg.rotation || 0;
-  if (autoRotateToCell && deg === 0 && ((w > h && sh > sw) || (h > w && sw > sh))) {
-    deg = 90;
+  if (autoRotateToCell && ((w > h && sh > sw) || (h > w && sw > sh))) {
+    deg = (deg + 90) % 360;
   }
   const rotRad = (deg * Math.PI) / 180;
   const isQuarterTurn = Math.abs(deg % 180) === 90;
@@ -343,12 +343,13 @@ export function drawSlotOnCanvas(
   if (drawBorder) {
     const framedW = Math.min(w, isQuarterTurn ? drawH : drawW);
     const framedH = Math.min(h, isQuarterTurn ? drawW : drawH);
-    const fx = cx - framedW / 2;
-    const fy = cy - framedH / 2;
+    const lw = Math.max(2, Math.round(Math.min(w, h) * 0.0055));
+    const fx = cx - framedW / 2 + lw / 2;
+    const fy = cy - framedH / 2 + lw / 2;
     ctx.save();
-    ctx.strokeStyle = '#111827';
-    ctx.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.0032));
-    ctx.strokeRect(fx, fy, framedW, framedH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = lw;
+    ctx.strokeRect(fx, fy, Math.max(1, framedW - lw), Math.max(1, framedH - lw));
     ctx.restore();
   }
 }
@@ -374,37 +375,47 @@ export async function generateMultiPagePhotoPdf(
     }
   }
 
-  const firstImg = images[0] ? loadedImgs.get(images[0].url) : undefined;
-  const firstAspect = firstImg ? firstImg.naturalWidth / Math.max(1, firstImg.naturalHeight) : undefined;
-
-  const geom = computeSheetGeometry(preset, customRows, customCols, firstAspect);
+  const baseGeom = computeSheetGeometry(preset, customRows, customCols);
   const totalPages = computeTotalPages(preset, images.length, customRows, customCols);
   const isBw = colorMode === 'bw';
 
   const pdfDoc = await PDFDocument.create();
   const pageDataUrls: string[] = [];
 
-  const targetW = Math.round(geom.canvasWidth * dpiScale);
-  const targetH = Math.round(geom.canvasHeight * dpiScale);
-
   const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
   const drawBorder = preset !== 'full-sheet';
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
+    // Resolve per-page image aspect (respecting per-photo rotation!) so mixed portrait/landscape images each fit cleanly
+    const leadGlobalSlot = pageIdx * baseGeom.slotsPerPage;
+    const leadImgIdx = resolveSlotImageIndex(preset, leadGlobalSlot, images.length);
+    const leadImg = leadImgIdx !== null && images[leadImgIdx] ? loadedImgs.get(images[leadImgIdx].url) : undefined;
+    let leadEffAspect: number | undefined = undefined;
+    if (leadImg) {
+      const leadRot = Math.abs((slotConfigs[leadGlobalSlot]?.rotation || 0) % 180) === 90;
+      leadEffAspect = leadRot
+        ? leadImg.naturalHeight / Math.max(1, leadImg.naturalWidth)
+        : leadImg.naturalWidth / Math.max(1, leadImg.naturalHeight);
+    }
+
+    const pageGeom = computeSheetGeometry(preset, customRows, customCols, leadEffAspect);
+    const targetW = Math.round(pageGeom.canvasWidth * dpiScale);
+    const targetH = Math.round(pageGeom.canvasHeight * dpiScale);
+    canvas.width = targetW;
+    canvas.height = targetH;
+
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, targetW, targetH);
     ctx.restore();
 
-    for (let sIdx = 0; sIdx < geom.slotsPerPage; sIdx++) {
-      const globalSlotIdx = pageIdx * geom.slotsPerPage + sIdx;
-      const box = geom.slotBoxes[sIdx];
+    for (let sIdx = 0; sIdx < pageGeom.slotsPerPage; sIdx++) {
+      const globalSlotIdx = pageIdx * pageGeom.slotsPerPage + sIdx;
+      const box = pageGeom.slotBoxes[sIdx];
       const scaledBox = {
         x: Math.round(box.x * dpiScale),
         y: Math.round(box.y * dpiScale),
@@ -419,13 +430,7 @@ export async function generateMultiPagePhotoPdf(
 
       const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length, cfg.cleared);
       if (imgIdx === null || !images[imgIdx]) {
-        if (drawBorder) {
-          ctx.save();
-          ctx.strokeStyle = '#cbd5e1';
-          ctx.lineWidth = Math.max(1.5, Math.round(scaledBox.w * 0.0015));
-          ctx.strokeRect(scaledBox.x, scaledBox.y, scaledBox.w, scaledBox.h);
-          ctx.restore();
-        }
+        // Leave empty page-2 slots clean white on printed paper
         continue;
       }
 
@@ -435,7 +440,7 @@ export async function generateMultiPagePhotoPdf(
       drawSlotOnCanvas(ctx, imgEl, scaledBox, cfg, drawBorder, isBw, preset === 'passport-8');
     }
 
-    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.93);
+    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.94);
     pageDataUrls.push(jpegDataUrl);
 
     const base64 = jpegDataUrl.split(',')[1];
@@ -444,14 +449,16 @@ export async function generateMultiPagePhotoPdf(
     for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
 
     const jpgImage = await pdfDoc.embedJpg(bytes);
-    const pdfPage = pdfDoc.addPage([geom.pdfWidthPt, geom.pdfHeightPt]);
+    const pdfPage = pdfDoc.addPage([pageGeom.pdfWidthPt, pageGeom.pdfHeightPt]);
     pdfPage.drawImage(jpgImage, {
       x: 0,
       y: 0,
-      width: geom.pdfWidthPt,
-      height: geom.pdfHeightPt,
+      width: pageGeom.pdfWidthPt,
+      height: pageGeom.pdfHeightPt,
     });
   }
+
+  const geom = baseGeom;
 
   const pdfBytes = await pdfDoc.save();
   const presetInfo = PHOTO_LAYOUT_PRESETS.find((p) => p.id === preset);
