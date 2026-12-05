@@ -142,11 +142,13 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
   const nUp = s.nUp ?? 1;
 
   const fileName = (raw?.name || file.name || '').toLowerCase();
-  const isPdf = fileName.endsWith('.pdf');
+  const pagePreviews: string[] | undefined = (file as any).pagePreviewUrls;
+  const instantPagePreview = Array.isArray(pagePreviews) ? pagePreviews[page - 1] : undefined;
+  const isPdf = !instantPagePreview && fileName.endsWith('.pdf');
   const isPpt = fileName.endsWith('.pptx') || fileName.endsWith('.ppt') || fileName.endsWith('.odp');
   const isDoc = fileName.endsWith('.docx') || fileName.endsWith('.doc') || fileName.endsWith('.odt');
   const isPhotoSheet = Boolean((file as any).isPhotoSheet);
-  const isImage = !isPdf && (Boolean(raw?.type?.startsWith('image/')) || /\.(jpe?g|png|webp|gif)$/i.test(fileName) || isPhotoSheet);
+  const isImage = Boolean(instantPagePreview) || (!isPdf && (Boolean(raw?.type?.startsWith('image/')) || /\.(jpe?g|png|webp|gif)$/i.test(fileName) || isPhotoSheet));
 
   // 1. Check Image DPI for printing quality
   useEffect(() => {
@@ -568,10 +570,16 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
       : isPageLandscape;
   const selectedLayout = s.layout ?? (s.booklet ? 'booklet' : 'standard');
 
-  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(() => instantPagePreview || null);
   useEffect(() => {
+    if (instantPagePreview) {
+      setPreviewImageUrl(instantPagePreview);
+      setLoading(false);
+      return;
+    }
     if (!isPdf && (file as any).isPhotoSheet && (file as any).previewUrl) {
       setPreviewImageUrl((file as any).previewUrl);
+      setLoading(false);
       return;
     }
     if (!raw || !isImage) return;
@@ -580,7 +588,7 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
     return () => {
       URL.revokeObjectURL(url);
     };
-  }, [raw, isImage, (file as any).isPhotoSheet, (file as any).previewUrl]);
+  }, [raw, isImage, instantPagePreview, (file as any).isPhotoSheet, (file as any).previewUrl]);
 
   // Detect mixed slide sizes
   const portraitPages = (file.pageMetrics || []).filter(m => {
