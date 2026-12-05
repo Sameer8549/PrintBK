@@ -1016,9 +1016,21 @@ h2 { font-size: 24px; line-height: 1.08; }
 .ps-total-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border: 1.5px solid var(--ink); border-radius: 12px; background: var(--sand); }
 .ps-total-amount { font: 900 24px "JetBrains Mono", monospace; color: var(--ink); }
 
-@media (max-width: 860px) {
-  .ps-workspace-grid { grid-template-columns: 1fr; }
-  .ps-preview-sticky { position: static; }
-  .ps-rate-card { flex-direction: column; gap: 10px; }
-  .ps-rate-divider { width: 100%; height: 1px; }
-}
+.photo-studio-simple { width: 100%; max-width: 560px; margin: 0 auto; padding-top: 10px; padding-bottom: 42px; display: grid; gap: 14px; }
+.pss-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0 10px; border-bottom: 1.5px solid var(--line); }
+.pss-thumb-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.pss-thumb-chip { position: relative; display: flex; align-items: center; gap: 5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 10px; background: #f8fafc; }
+.pss-thumb-chip img { width: 38px; height: 38px; object-fit: cover; border-radius: 6px; border: 1px solid #cbd5e1; }
+.pss-thumb-idx { font: 700 10px "JetBrains Mono", monospace; color: var(--ink); padding: 0 2px; }
+.pss-thumb-arrows { display: flex; flex-direction: column; gap: 2px; }
+.pss-thumb-arrows button { width: 20px; height: 17px; border: 1px solid #cbd5e1; border-radius: 4px; background: #ffffff; font-size: 10px; line-height: 1; font-weight: 800; cursor: pointer; padding: 0; }
+.pss-thumb-arrows button:disabled { opacity: 0.35; cursor: not-allowed; }
+.pss-thumb-del { width: 22px; height: 22px; border: 1px solid #fca5a5; border-radius: 6px; background: #fee2e2; color: #b91c1c; font-weight: 800; font-size: 13px; cursor: pointer; display: grid; place-items: center; }
+
+.pss-layout-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.pss-layout-chip { min-height: 36px; padding: 6px 11px; border: 1.5px solid var(--line); border-radius: 10px; background: #ffffff; color: var(--ink); font-size: 11px; font-weight: 700; cursor: pointer; }
+.pss-layout-chip.active { border-color: var(--ink); background: var(--lime); box-shadow: 2px 2px 0 var(--ink); }
+
+.pss-a4-cell { position: absolute; overflow: hidden; background: #ffffff; }
+.pss-bottom-card { display: grid; gap: 12px; }
+.pss-quick-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

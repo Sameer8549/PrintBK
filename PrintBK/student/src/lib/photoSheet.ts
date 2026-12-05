@@ -96,7 +96,8 @@ const MM_TO_PX = 300 / 25.4;
 export function computeSheetGeometry(
   preset: PhotoPresetId,
   customRows = 2,
-  customCols = 2
+  customCols = 2,
+  firstImageAspect?: number
 ): SheetGeometry {
   const safeRows = Math.max(1, Math.min(8, Math.floor(customRows || 2)));
   const safeCols = Math.max(1, Math.min(8, Math.floor(customCols || 2)));
@@ -104,53 +105,58 @@ export function computeSheetGeometry(
   let cols = 1;
   let rows = 1;
   let landscape = false;
-  let marginMm = 10;
-  let gapMm = 5;
+  let marginMm = 8;
+  let gapMm = 4;
 
   switch (preset) {
     case '1-photo-1-page':
     case 'multi-1-per-page':
       cols = 1;
       rows = 1;
-      marginMm = 12;
+      landscape = Boolean(firstImageAspect && firstImageAspect > 1.05);
+      marginMm = 8;
       gapMm = 0;
       break;
     case 'full-sheet':
       cols = 1;
       rows = 1;
+      landscape = Boolean(firstImageAspect && firstImageAspect > 1.05);
       marginMm = 0;
       gapMm = 0;
       break;
     case 'passport-8':
       cols = 2;
       rows = 4;
-      marginMm = 12;
-      gapMm = 5;
+      landscape = false;
+      marginMm = 8;
+      gapMm = 4;
       break;
     case '2-top-bottom':
       cols = 1;
       rows = 2;
-      marginMm = 10;
-      gapMm = 6;
+      landscape = false;
+      marginMm = 8;
+      gapMm = 4;
       break;
     case '2-left-right':
       cols = 2;
       rows = 1;
       landscape = true;
-      marginMm = 10;
-      gapMm = 6;
+      marginMm = 8;
+      gapMm = 4;
       break;
     case '4-grid':
       cols = 2;
       rows = 2;
-      marginMm = 10;
-      gapMm = 6;
+      landscape = Boolean(firstImageAspect && firstImageAspect > 1.15);
+      marginMm = 8;
+      gapMm = 4;
       break;
     case 'custom-grid':
       cols = safeCols;
       rows = safeRows;
       landscape = cols > rows && rows <= 2;
-      marginMm = 9;
+      marginMm = 8;
       gapMm = 4;
       break;
   }
@@ -166,54 +172,25 @@ export function computeSheetGeometry(
   const gapY = rows > 1 ? Math.round(gapMm * MM_TO_PX) : 0;
 
   const slotBoxes: SheetGeometry['slotBoxes'] = [];
+  const innerW = canvasWidth - marginX * 2 - gapX * (cols - 1);
+  const innerH = canvasHeight - marginY * 2 - gapY * (rows - 1);
+  const cellW = Math.floor(innerW / cols);
+  const cellH = Math.floor(innerH / rows);
 
-  if (preset === 'passport-8') {
-    // Authentic 35 x 45 mm passport grid centered on A4
-    const cellW = Math.round(35 * MM_TO_PX);
-    const cellH = Math.round(45 * MM_TO_PX);
-    const passGapX = Math.round(12 * MM_TO_PX);
-    const passGapY = Math.round(8 * MM_TO_PX);
-    const totalW = cols * cellW + (cols - 1) * passGapX;
-    const totalH = rows * cellH + (rows - 1) * passGapY;
-    const startX = Math.round((canvasWidth - totalW) / 2);
-    const startY = Math.round((canvasHeight - totalH) / 2);
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x = startX + c * (cellW + passGapX);
-        const y = startY + r * (cellH + passGapY);
-        slotBoxes.push({
-          x,
-          y,
-          w: cellW,
-          h: cellH,
-          xPct: (x / canvasWidth) * 100,
-          yPct: (y / canvasHeight) * 100,
-          wPct: (cellW / canvasWidth) * 100,
-          hPct: (cellH / canvasHeight) * 100,
-        });
-      }
-    }
-  } else {
-    const innerW = canvasWidth - marginX * 2 - gapX * (cols - 1);
-    const innerH = canvasHeight - marginY * 2 - gapY * (rows - 1);
-    const cellW = Math.floor(innerW / cols);
-    const cellH = Math.floor(innerH / rows);
-
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const x = marginX + c * (cellW + gapX);
-        const y = marginY + r * (cellH + gapY);
-        slotBoxes.push({
-          x,
-          y,
-          w: cellW,
-          h: cellH,
-          xPct: (x / canvasWidth) * 100,
-          yPct: (y / canvasHeight) * 100,
-          wPct: (cellW / canvasWidth) * 100,
-          hPct: (cellH / canvasHeight) * 100,
-        });
-      }
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = marginX + c * (cellW + gapX);
+      const y = marginY + r * (cellH + gapY);
+      slotBoxes.push({
+        x,
+        y,
+        w: cellW,
+        h: cellH,
+        xPct: (x / canvasWidth) * 100,
+        yPct: (y / canvasHeight) * 100,
+        wPct: (cellW / canvasWidth) * 100,
+        hPct: (cellH / canvasHeight) * 100,
+      });
     }
   }
 
@@ -300,7 +277,8 @@ export function drawSlotOnCanvas(
   box: { x: number; y: number; w: number; h: number },
   cfg: PhotoSlotConfig,
   drawBorder: boolean,
-  isBw: boolean
+  isBw: boolean,
+  autoRotateToCell = false
 ) {
   const { x, y, w, h } = box;
   const crop = cfg.crop || { x: 0, y: 0, w: 1, h: 1 };
@@ -322,8 +300,12 @@ export function drawSlotOnCanvas(
     ctx.filter = 'grayscale(100%) contrast(110%)';
   }
 
-  const rotRad = ((cfg.rotation || 0) * Math.PI) / 180;
-  const isQuarterTurn = Math.abs(cfg.rotation % 180) === 90;
+  let deg = cfg.rotation || 0;
+  if (autoRotateToCell && deg === 0 && ((w > h && sh > sw) || (h > w && sw > sh))) {
+    deg = 90;
+  }
+  const rotRad = (deg * Math.PI) / 180;
+  const isQuarterTurn = Math.abs(deg % 180) === 90;
   const zoomFactor = Math.max(0.25, Math.min(3.5, (cfg.zoom ?? 100) / 100));
 
   // Natural aspect ratio after rotation
@@ -341,7 +323,7 @@ export function drawSlotOnCanvas(
     drawW = sw * coverScale;
     drawH = sh * coverScale;
   } else {
-    // 'Fit' (whole cropped image inside box without clipping edges at 100% zoom)
+    // 'Fit' (whole image fitted cleanly inside paper slot without cutting any edge)
     const containScale = Math.min(w / effW, h / effH) * zoomFactor;
     drawW = sw * containScale;
     drawH = sh * containScale;
@@ -359,10 +341,14 @@ export function drawSlotOnCanvas(
   ctx.restore();
 
   if (drawBorder) {
+    const framedW = Math.min(w, isQuarterTurn ? drawH : drawW);
+    const framedH = Math.min(h, isQuarterTurn ? drawW : drawH);
+    const fx = cx - framedW / 2;
+    const fy = cy - framedH / 2;
     ctx.save();
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = Math.max(2, Math.round(w * 0.002));
-    ctx.strokeRect(x, y, w, h);
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = Math.max(2, Math.round(Math.min(w, h) * 0.0032));
+    ctx.strokeRect(fx, fy, framedW, framedH);
     ctx.restore();
   }
 }
@@ -380,10 +366,6 @@ export async function generateMultiPagePhotoPdf(
     dpiScale = 1,
   } = opts;
 
-  const geom = computeSheetGeometry(preset, customRows, customCols);
-  const totalPages = computeTotalPages(preset, images.length, customRows, customCols);
-  const isBw = colorMode === 'bw';
-
   // Preload unique referenced images once
   const loadedImgs = new Map<string, HTMLImageElement>();
   for (const item of images) {
@@ -391,6 +373,13 @@ export async function generateMultiPagePhotoPdf(
       loadedImgs.set(item.url, await loadHtmlImage(item.url));
     }
   }
+
+  const firstImg = images[0] ? loadedImgs.get(images[0].url) : undefined;
+  const firstAspect = firstImg ? firstImg.naturalWidth / Math.max(1, firstImg.naturalHeight) : undefined;
+
+  const geom = computeSheetGeometry(preset, customRows, customCols, firstAspect);
+  const totalPages = computeTotalPages(preset, images.length, customRows, customCols);
+  const isBw = colorMode === 'bw';
 
   const pdfDoc = await PDFDocument.create();
   const pageDataUrls: string[] = [];
@@ -432,7 +421,7 @@ export async function generateMultiPagePhotoPdf(
       if (imgIdx === null || !images[imgIdx]) {
         if (drawBorder) {
           ctx.save();
-          ctx.strokeStyle = '#e2e8f0';
+          ctx.strokeStyle = '#cbd5e1';
           ctx.lineWidth = Math.max(1.5, Math.round(scaledBox.w * 0.0015));
           ctx.strokeRect(scaledBox.x, scaledBox.y, scaledBox.w, scaledBox.h);
           ctx.restore();
@@ -443,7 +432,7 @@ export async function generateMultiPagePhotoPdf(
       const imgEl = loadedImgs.get(images[imgIdx].url);
       if (!imgEl) continue;
 
-      drawSlotOnCanvas(ctx, imgEl, scaledBox, cfg, drawBorder, isBw);
+      drawSlotOnCanvas(ctx, imgEl, scaledBox, cfg, drawBorder, isBw, preset === 'passport-8');
     }
 
     const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.93);
