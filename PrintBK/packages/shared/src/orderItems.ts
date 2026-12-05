@@ -61,9 +61,10 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
         const totalPhotoPrice = Math.round(pagesCount * copies * unitPageRate * 100) / 100;
         const totalSheets = pagesCount * copies;
 
+        const targetPaper = (paper === '4x6' || layoutKey.includes('4×6') || layoutKey.includes('4x6')) ? '4x6' : 'A4';
         const specs = {
-          size: 'A4',
-          paper: 'A4',
+          size: targetPaper,
+          paper: targetPaper,
           paperType: 'glossy',
           copies,
           sides: sided,
