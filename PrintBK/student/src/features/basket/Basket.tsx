@@ -1666,7 +1666,7 @@ function FileCard({
           <div style={{ fontSize: 11, color: '#475569', fontWeight: 600, marginTop: 1, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
             {isPhotoSheet ? (
               <span>
-                Photo · {isPerPagePhoto ? `${file.pages || 1} A4 pg${(file.pages || 1) > 1 ? 's' : ''} · ` : ''}{(file as any).photoLayout || '1'} · {s.colorMode === 'bw' ? 'B&W' : 'Colour'} · ×{s.copies}
+                Photo ({s.paper === '4x6' ? '4×6' : 'A4'}) · {isPerPagePhoto ? `${file.pages || 1} pg${(file.pages || 1) > 1 ? 's' : ''} · ` : ''}{(file as any).photoLayout || '1'} · {s.colorMode === 'bw' ? 'B&W' : 'Colour'} · ×{s.copies}
               </span>
             ) : isSinglePageDoc ? (
               <span>

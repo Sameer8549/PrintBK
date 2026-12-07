@@ -23,16 +23,16 @@ contextBridge.exposeInMainWorld('printbkCounter', {
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('counter:get-version'),
   getAgentStatus: (): Promise<string> => ipcRenderer.invoke('counter:get-agent-status'),
   getDiscoveredPrinters: (): Promise<any[]> => ipcRenderer.invoke('counter:get-printers'),
-  updatePrinters: (printers: { bw?: string; colour?: string; photo?: string }): Promise<{ ok: boolean }> =>
+  updatePrinters: (printers: { bw?: string; bw_small?: string; colour?: string; photo?: string }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:update-printers', printers),
-  addIpPrinter: (payload: { name: string; role?: 'bw' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }): Promise<{ ok: boolean; error?: string; name?: string; ip?: string; port?: number }> =>
+  addIpPrinter: (payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }): Promise<{ ok: boolean; error?: string; name?: string; ip?: string; port?: number }> =>
     ipcRenderer.invoke('counter:add-ip-printer', payload),
   wakeAgent: (): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:wake-agent'),
   openWindowsPrinterSettings: (): Promise<void> => ipcRenderer.invoke('counter:open-printer-settings'),
   openExternalDocument: (payload: { name?: string; base64?: string; filePath?: string; url?: string }): Promise<{ ok: boolean; error?: string; path?: string }> =>
     ipcRenderer.invoke('counter:open-external-document', payload),
-  triggerTestPrint: (role: 'bw' | 'colour' | 'photo', specificPrinter?: string): Promise<{ success: boolean; message?: string }> =>
+  triggerTestPrint: (role: 'bw' | 'bw_small' | 'colour' | 'photo', specificPrinter?: string): Promise<{ success: boolean; message?: string }> =>
     ipcRenderer.invoke('counter:test-print', role, specificPrinter),
   pairWorkstation: (setupCode: string, label?: string, serverUrl?: string): Promise<{ ok: boolean; error?: string; serverBase?: string }> =>
     ipcRenderer.invoke('counter:pair', { setupCode, label, serverUrl }),

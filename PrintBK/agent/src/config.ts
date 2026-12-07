@@ -57,6 +57,7 @@ const DEFAULT_CONFIG: AgentConfig = {
   libreOfficePath: process.env.LIBREOFFICE_PATH,
   printerProfiles: {
     bw: process.env.BW_PRINTER || '',
+    bw_small: process.env.BW_SMALL_PRINTER || '',
     colour: process.env.COLOUR_PRINTER || '',
     photo: process.env.PHOTO_PRINTER || ''
   }
@@ -101,6 +102,7 @@ export function loadConfig(cliArgs: string[] = process.argv.slice(2)): AgentConf
     ...fileConfig,
     printerProfiles: {
       bw: process.env.BW_PRINTER || fileConfig.printerProfiles?.bw || DEFAULT_CONFIG.printerProfiles.bw || '',
+      bw_small: process.env.BW_SMALL_PRINTER || fileConfig.printerProfiles?.bw_small || DEFAULT_CONFIG.printerProfiles.bw_small || '',
       colour: process.env.COLOUR_PRINTER || fileConfig.printerProfiles?.colour || DEFAULT_CONFIG.printerProfiles.colour || '',
       photo: process.env.PHOTO_PRINTER || fileConfig.printerProfiles?.photo || DEFAULT_CONFIG.printerProfiles.photo || ''
     },

@@ -50,22 +50,23 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
                     qty: copies,
                     unitPrice: Math.round((roundedTotal / copies) * 100) / 100,
                     total: roundedTotal,
-                    detail: `${physicalPages} A4 page${physicalPages > 1 ? 's' : ''} · ${colorMode === 'bw' ? 'Black & White' : 'Full Color'} · ${layout}`,
+                    detail: `${physicalPages} ${paper === '4x6' ? '4×6' : 'A4'} page${physicalPages > 1 ? 's' : ''} · ${colorMode === 'bw' ? 'Black & White' : 'Full Color'} · ${layout}`,
                     formula: formulaStr
                 });
                 subtotal += roundedTotal;
                 continue;
             }
             // Base layout rate resolution:
-            // 1. file.photoUnitPrice (explicit A4 photo unit price)
-            // 2. Unified A4 photo rate (config.rates.photoA4) when explicitly configured
-            // 3. Layout-specific legacy fallback (photoPassport, photo4x6, photoRates)
+            // 1. file.photoUnitPrice (explicit sheet price)
+            // 2. Passport 8-up dedicated rate (config.rates.photoPassport, default ₹40)
+            // 3. Unified A4 photo rate (config.rates.photoA4) when explicitly configured
+            // 4. Layout-specific legacy fallback (photo4x6, photoRates)
             let baseRate = (typeof file.photoUnitPrice === 'number' && file.photoUnitPrice > 0)
                 ? file.photoUnitPrice
-                : (typeof config.rates.photoA4 === 'number' && config.rates.photoA4 > 0)
-                    ? config.rates.photoA4
-                    : (layout === 'Passport 8-up' && config.rates.photoPassport)
-                        ? config.rates.photoPassport
+                : (layout === 'Passport 8-up' && typeof config.rates.photoPassport === 'number' && config.rates.photoPassport > 0)
+                    ? config.rates.photoPassport
+                    : (typeof config.rates.photoA4 === 'number' && config.rates.photoA4 > 0)
+                        ? config.rates.photoA4
                         : (layout === '4×6' && config.rates.photo4x6)
                             ? config.rates.photo4x6
                             : (config.rates.photoRates?.[layout] ?? exports.DEFAULT_PHOTO_LAYOUT_RATES[layout] ?? 20);

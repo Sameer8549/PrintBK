@@ -14,6 +14,7 @@ export interface CounterStoreData {
   agentToken?: string;
   agentDeviceId?: string;
   bwPrinter?: string;
+  bwSmallPrinter?: string;
   colourPrinter?: string;
   photoPrinter?: string;
   openAtLogin?: boolean;

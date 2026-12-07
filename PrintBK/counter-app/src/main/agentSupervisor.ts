@@ -23,6 +23,7 @@ export interface AgentSupervisorOptions {
   libreOfficePath?: string;
   dryRun?: boolean;
   bwPrinter?: string;
+  bwSmallPrinter?: string;
   colourPrinter?: string;
   photoPrinter?: string;
   fetchHandler?: (url: string, options?: any) => Promise<SupervisedFetchResponse>;
@@ -64,14 +65,15 @@ export class AgentSupervisor extends EventEmitter {
     return this.status;
   }
 
-  public updateCredentials(token: string, label?: string, apiBase?: string, printers?: { bw?: string; colour?: string; photo?: string }): void {
+  public updateCredentials(token: string, label?: string, apiBase?: string, printers?: { bw?: string; bw_small?: string; colour?: string; photo?: string }): void {
     this.options.agentToken = token;
     if (label) this.options.deviceLabel = label;
     if (apiBase) this.options.apiBase = apiBase;
     if (printers) {
-      if (printers.bw) this.options.bwPrinter = printers.bw;
-      if (printers.colour) this.options.colourPrinter = printers.colour;
-      if (printers.photo) this.options.photoPrinter = printers.photo;
+      if (printers.bw !== undefined) this.options.bwPrinter = printers.bw;
+      if (printers.bw_small !== undefined) this.options.bwSmallPrinter = printers.bw_small;
+      if (printers.colour !== undefined) this.options.colourPrinter = printers.colour;
+      if (printers.photo !== undefined) this.options.photoPrinter = printers.photo;
     }
     if (this.child) {
       this.restart();
@@ -79,13 +81,17 @@ export class AgentSupervisor extends EventEmitter {
   }
 
   public updatePrinters(
-    printers: { bw?: string; colour?: string; photo?: string },
+    printers: { bw?: string; bw_small?: string; colour?: string; photo?: string },
     ipPrinters?: Record<string, { ip: string; port: number; protocol: 'raw' | 'lpr' }>
   ): void {
     const partialProfiles: Record<string, string> = {};
     if (printers.bw !== undefined) {
       this.options.bwPrinter = printers.bw;
       partialProfiles.bw = printers.bw;
+    }
+    if (printers.bw_small !== undefined) {
+      this.options.bwSmallPrinter = printers.bw_small;
+      partialProfiles.bw_small = printers.bw_small;
     }
     if (printers.colour !== undefined) {
       this.options.colourPrinter = printers.colour;
@@ -200,6 +206,7 @@ export class AgentSupervisor extends EventEmitter {
     };
 
     if (this.options.bwPrinter) env.BW_PRINTER = this.options.bwPrinter;
+    if (this.options.bwSmallPrinter) env.BW_SMALL_PRINTER = this.options.bwSmallPrinter;
     if (this.options.colourPrinter) env.COLOUR_PRINTER = this.options.colourPrinter;
     if (this.options.photoPrinter) env.PHOTO_PRINTER = this.options.photoPrinter;
     if (this.options.sumatraPath) env.SUMATRA_PATH = this.options.sumatraPath;

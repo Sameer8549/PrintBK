@@ -314,9 +314,10 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
         const existingMem = memPrinters.get(pName);
         let pRole = p.role || 'both';
         if (pm.bw && pm.bw === pName) pRole = 'bw';
+        else if (pm.bw_small && pm.bw_small === pName) pRole = 'bw_small';
         else if (pm.colour && pm.colour === pName) pRole = 'colour';
         else if (pm.photo && pm.photo === pName) pRole = 'photo';
-        else if (existingMem?.role && ['bw', 'colour', 'photo', 'none'].includes(existingMem.role)) {
+        else if (existingMem?.role && ['bw', 'bw_small', 'colour', 'photo', 'none'].includes(existingMem.role)) {
           pRole = existingMem.role;
         }
 

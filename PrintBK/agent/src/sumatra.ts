@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import net from 'net';
 import { execFile } from 'child_process';
@@ -211,6 +212,124 @@ for ($i = 0; $i -lt 16; $i++) {
   } catch (_) {}
 }
 
+function getAgentModuleDir(): string {
+  try {
+    if (typeof __dirname !== 'undefined') return __dirname;
+  } catch (_) {}
+  try {
+    const getMetaUrl = new Function('try { return import.meta.url; } catch (_) { return null; }');
+    const metaUrl = getMetaUrl();
+    if (metaUrl) {
+      return path.dirname(new URL(metaUrl).pathname.replace(/^\/([a-zA-Z]:)/, '$1'));
+    }
+  } catch (_) {}
+  return process.cwd();
+}
+
+export function findPrintBKSpoolerBinary(explicitPath?: string): string | null {
+  if (explicitPath && fs.existsSync(explicitPath)) {
+    return explicitPath;
+  }
+  const resourcesDir = (process as any).resourcesPath;
+  const execDir = path.dirname(process.execPath || '');
+  const moduleDir = getAgentModuleDir();
+
+  const candidates = [
+    resourcesDir ? path.join(resourcesDir, 'bin', 'PrintBKSpooler.exe') : '',
+    resourcesDir ? path.join(resourcesDir, 'PrintBKSpooler.exe') : '',
+    execDir ? path.join(execDir, 'resources', 'bin', 'PrintBKSpooler.exe') : '',
+    path.resolve(process.cwd(), 'PrintBK/counter-app/bin/PrintBKSpooler.exe'),
+    path.resolve(process.cwd(), 'counter-app/bin/PrintBKSpooler.exe'),
+    path.resolve(process.cwd(), 'PrintBK/agent/bin/PrintBKSpooler.exe'),
+    path.resolve(process.cwd(), 'agent/bin/PrintBKSpooler.exe'),
+    path.resolve(moduleDir, '../../counter-app/bin/PrintBKSpooler.exe'),
+    path.resolve(moduleDir, '../../../counter-app/bin/PrintBKSpooler.exe'),
+    path.join(process.cwd(), 'bin', 'PrintBKSpooler.exe'),
+    path.resolve(moduleDir, '../bin/PrintBKSpooler.exe'),
+    path.resolve(moduleDir, '../../bin/PrintBKSpooler.exe'),
+    path.resolve(moduleDir, '../../../bin/PrintBKSpooler.exe')
+  ];
+
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) {
+      return c;
+    }
+  }
+  return null;
+}
+
+async function renderPdfPagesWithMupdf(filePath: string, outDir: string, dpi = 300): Promise<number> {
+  // Use Function wrapper so CommonJS TypeScript compilation preserves native ESM import() for mupdf
+  const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
+  const mupdf = await dynamicImport('mupdf');
+  const pdfBytes = fs.readFileSync(filePath);
+  const doc = mupdf.Document.openDocument(pdfBytes, 'application/pdf');
+  const count = doc.countPages();
+  const matrix = mupdf.Matrix.scale(dpi / 72, dpi / 72);
+  try {
+    for (let i = 0; i < count; i++) {
+      const page = doc.loadPage(i);
+      const pix = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, true);
+      try {
+        const png = pix.asPNG();
+        const outPng = path.join(outDir, `page_${String(i + 1).padStart(4, '0')}.png`);
+        fs.writeFileSync(outPng, png);
+      } finally {
+        pix.destroy();
+        page.destroy();
+      }
+    }
+  } finally {
+    doc.destroy();
+  }
+  return count;
+}
+
+async function executeNativeWindowsSpool(
+  filePath: string,
+  printerName: string,
+  settings: PrintSettings,
+  explicitSpoolerPath?: string
+): Promise<{ success: boolean; stdout: string; stderr: string } | null> {
+  if (process.platform !== 'win32' || process.env.PRINTBK_DISABLE_NATIVE_SPOOLER === '1') {
+    return null;
+  }
+  const spoolerBin = findPrintBKSpoolerBinary(explicitSpoolerPath);
+  if (!spoolerBin) {
+    return null;
+  }
+
+  const cleanDocTitle = (settings.docTitle || path.basename(filePath, path.extname(filePath)) || 'PrintBK Order')
+    .replace(/[\\/:*?"<>|\r\n]+/g, ' ')
+    .trim();
+
+  const tempPagesDir = path.join(os.tmpdir(), `pbk_pages_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+  fs.mkdirSync(tempPagesDir, { recursive: true });
+
+  try {
+    const pageCount = await renderPdfPagesWithMupdf(filePath, tempPagesDir, 300);
+    if (pageCount <= 0) {
+      return null;
+    }
+
+    const args = [
+      '--pages-dir', tempPagesDir,
+      '--printer', printerName,
+      '--title', cleanDocTitle,
+      '--copies', String(Math.max(1, Number(settings.copies || 1))),
+      '--duplex', settings.duplex || 'simplex',
+      '--color', settings.color || 'monochrome',
+      '--paper', settings.paper || 'A4'
+    ];
+    const { stdout, stderr } = await execFileAsync(spoolerBin, args, { timeout: 120000 });
+    return { success: true, stdout, stderr };
+  } finally {
+    try {
+      fs.rmSync(tempPagesDir, { recursive: true, force: true });
+    } catch (_) {}
+  }
+}
+
 export async function executeSumatraPrint(
   filePath: string,
   printerName: string,
@@ -218,6 +337,24 @@ export async function executeSumatraPrint(
   sumatraBinPath?: string,
   ipTarget?: { ip: string; port: number; protocol?: 'raw' | 'lpr' } | null
 ): Promise<{ success: boolean; stdout: string; stderr: string }> {
+  const cleanName = (printerName || '').trim();
+  const isGeneric = ['bw', 'colour', 'color', 'photo', 'both', 'default printer', 'b&w printer', 'colour printer', 'color printer', 'photo printer'].includes(cleanName.toLowerCase());
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanName);
+  const isDefaultTarget = !cleanName || cleanName === 'Default Printer' || isUuid || isGeneric;
+
+  // Primary Windows path: MuPDF rasterize + PrintBKSpooler.exe GDI+ spooling.
+  // Guarantees clean DOCINFO.lpszDocName ("Order #1088") at StartDocW time across ALL physical printers (Canon, HP, Epson, etc.).
+  if (process.platform === 'win32' && !ipTarget?.ip) {
+    try {
+      const nativeRes = await executeNativeWindowsSpool(filePath, isDefaultTarget ? '' : cleanName, settings);
+      if (nativeRes?.success) {
+        return nativeRes;
+      }
+    } catch (nativeErr: any) {
+      console.warn(`[Spooler] Native GDI+ spooler fell back to SumatraPDF: ${nativeErr?.message || nativeErr}`);
+    }
+  }
+
   const bin = findSumatraBinary(sumatraBinPath);
   if (!bin) {
     if (ipTarget?.ip) {
@@ -227,10 +364,6 @@ export async function executeSumatraPrint(
   }
 
   const printSettings = buildSumatraSettings(settings);
-  const cleanName = (printerName || '').trim();
-  const isGeneric = ['bw', 'colour', 'color', 'photo', 'both', 'default printer', 'b&w printer', 'colour printer', 'color printer', 'photo printer'].includes(cleanName.toLowerCase());
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanName);
-  const isDefaultTarget = !cleanName || cleanName === 'Default Printer' || isUuid || isGeneric;
   const targetArgs = isDefaultTarget ? ['-print-to-default'] : ['-print-to', cleanName];
   const renamePromise = (settings.docTitle && !isDefaultTarget && !ipTarget?.ip)
     ? tryRenameWindowsSpoolJob(cleanName, path.basename(filePath), settings.docTitle)

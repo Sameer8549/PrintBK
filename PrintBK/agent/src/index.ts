@@ -795,11 +795,17 @@ class PrintAgentDaemon {
           partIdx++;
           const jobPrinterClean = sanitizePrinterName(job.printer);
           const profileBw = sanitizePrinterName(mapping.bw || this.config.printerProfiles.bw);
+          const profileBwSmall = sanitizePrinterName(mapping.bw_small || this.config.printerProfiles.bw_small);
           const profileColour = sanitizePrinterName(mapping.colour || this.config.printerProfiles.colour);
           const profilePhoto = sanitizePrinterName(mapping.photo || this.config.printerProfiles.photo);
 
+          const totalPartPages = part.pageCount * Math.max(1, Number(part.copies || 1));
+          const isSmallBwPart = part.role === 'bw' && totalPartPages <= 10 && Boolean(profileBwSmall);
+
           let targetPrinter = '';
-          if (finalParts.length === 1 && jobPrinterClean) {
+          if (isSmallBwPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase())) {
+            targetPrinter = profileBwSmall;
+          } else if (finalParts.length === 1 && jobPrinterClean) {
             targetPrinter = jobPrinterClean;
           } else if (part.role === 'photo') {
             targetPrinter = profilePhoto || profileColour || jobPrinterClean;
@@ -825,7 +831,7 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
-            const profileName = part.role === 'colour' ? profileColour : (part.role === 'photo' ? profilePhoto : profileBw);
+            const profileName = part.role === 'colour' ? profileColour : (part.role === 'photo' ? profilePhoto : (isSmallBwPart ? profileBwSmall : profileBw));
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
                 || discoveredPrinters.find(p => p.name.toLowerCase().includes(profileName.toLowerCase()) || profileName.toLowerCase().includes(p.name.toLowerCase()));
@@ -856,8 +862,15 @@ class PrintAgentDaemon {
               : 'simplex'
           );
 
-          // Shop stocks unified A4 paper across printers (including glossy A4 photo sheets)
-          const effectivePaper = 'A4';
+          const requestedPaper = String(
+            (Array.isArray(item.payload?.files) && item.payload.files.find((f: any) => f?.settings?.paper || f?.paper)?.settings?.paper)
+            || (Array.isArray(item.payload?.files) && item.payload.files.find((f: any) => f?.paper)?.paper)
+            || baseSettings.paper
+            || item.payload?.paper
+            || 'A4'
+          );
+          const isPhotoOrderOrPart = part.role === 'photo' || String(item.kind || '').includes('photo') || String(baseSettings.kind || '').includes('photo');
+          const effectivePaper = (isPhotoOrderOrPart && requestedPaper.toLowerCase() === '4x6') ? '4x6' : 'A4';
           const docTitle = item.order_number
             ? `Order #${item.order_number}${finalParts.length > 1 ? ` (${part.role.toUpperCase()})` : ''}`
             : cleanDocName.replace(/\.pdf$/i, '');

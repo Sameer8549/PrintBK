@@ -430,12 +430,16 @@ function PrinterDropdownRow({
   onSelect,
   onTest,
   role = "both",
+  allowEmpty = false,
+  emptyLabel = "— Select printer —",
 }: {
   value: string
   printers?: LivePrinter[]
   onSelect?: (printerName: string) => void
   onTest: () => void
-  role?: "bw" | "colour" | "photo" | "both"
+  role?: "bw" | "bw_small" | "colour" | "photo" | "both"
+  allowEmpty?: boolean
+  emptyLabel?: string
 }) {
   const [mode, setMode] = useState<"idle" | "custom" | "ip">("idle")
   const [customName, setCustomName] = useState("")
@@ -505,10 +509,14 @@ function PrinterDropdownRow({
               setMode("idle")
               setIpStatus(null)
               onSelect?.(e.target.value)
+            } else if (allowEmpty) {
+              setMode("idle")
+              setIpStatus(null)
+              onSelect?.("")
             }
           }}
         >
-          <option value="">— Select printer —</option>
+          <option value="">{emptyLabel}</option>
           {printers.map((p) => (
             <option key={p.id || p.name} value={p.name}>
               {p.name} ({p.online ? "Online" : "Ready / Spooler"})
@@ -632,14 +640,19 @@ function Header({
 }) {
   const [sound, setSound] = useState(true)
   const mappedBwName = (shop as any)?.printer_mapping?.bw || (shop as any)?.shop_info?.printer_mapping?.bw || ""
+  const mappedBwSmallName = (shop as any)?.printer_mapping?.bw_small || (shop as any)?.shop_info?.printer_mapping?.bw_small || ""
   const mappedColourName = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
   const bwMatched = mappedBwName
     ? printers.find((p) => p.name.toLowerCase() === mappedBwName.toLowerCase()) || { id: mappedBwName, name: mappedBwName, role: "bw", online: online }
     : printers.find((p) => p.role === "bw") || printers[0]
+  const bwSmallMatched = mappedBwSmallName
+    ? printers.find((p) => p.name.toLowerCase() === mappedBwSmallName.toLowerCase()) || { id: mappedBwSmallName, name: mappedBwSmallName, role: "bw_small", online: online }
+    : null
   const colourMatched = mappedColourName
     ? printers.find((p) => p.name.toLowerCase() === mappedColourName.toLowerCase()) || { id: mappedColourName, name: mappedColourName, role: "colour", online: online }
     : printers.find((p) => p.role === "colour") || printers.find((p) => p.name !== bwMatched?.name) || bwMatched
   const bwPrinter = bwMatched
+  const bwSmallPrinter = bwSmallMatched
   const colourPrinter = colourMatched
 
   const closedText = closedSince
@@ -658,6 +671,7 @@ function Header({
       <LiveIndicator offline={!online} />
       <div className="printer-pills">
         {bwPrinter && <PrinterPill role="B&W" name={bwPrinter.name} online={bwPrinter.online} />}
+        {bwSmallPrinter && <PrinterPill role="≤10P" name={bwSmallPrinter.name} online={bwSmallPrinter.online} />}
         {colourPrinter && <PrinterPill role="COLOUR" name={colourPrinter.name} online={colourPrinter.online} />}
       </div>
       <nav className="nav-actions">
@@ -1012,7 +1026,7 @@ function PrinterSettingsPanel({
     photoA4: String(shop.rates?.photoA4 ?? shop.rates?.photo4x6 ?? "30.00"),
     photo4x6: String(shop.rates?.photoA4 ?? shop.rates?.photo4x6 ?? "30.00"),
     photo8x10: String(shop.rates?.photoA4 ?? shop.rates?.photo8x10 ?? "30.00"),
-    photoPassport: String(shop.rates?.photoA4 ?? shop.rates?.photoPassport ?? "30.00"),
+    photoPassport: String(shop.rates?.photoPassport ?? "40.00"),
     bindingSpiral: String(shop.rates?.bindingSpiral ?? "35.00"),
     bindingComb: String(shop.rates?.bindingComb ?? shop.rates?.comb ?? "25.00"),
     bindingStaple: String(shop.rates?.bindingStaple ?? shop.rates?.staple ?? "5.00"),
@@ -1137,7 +1151,9 @@ function PrinterSettingsPanel({
             next.photoA4 = unifiedA4
             next.photo4x6 = unifiedA4
             next.photo8x10 = unifiedA4
-            next.photoPassport = unifiedA4
+          }
+          if (s.rates.photoPassport !== undefined) {
+            next.photoPassport = String(s.rates.photoPassport)
           }
           return next
         })
@@ -1200,10 +1216,12 @@ function PrinterSettingsPanel({
   }, [shop.version])
 
   const configuredBw = (shop as any)?.printer_mapping?.bw || (shop as any)?.shop_info?.printer_mapping?.bw || ""
+  const configuredBwSmall = (shop as any)?.printer_mapping?.bw_small || (shop as any)?.shop_info?.printer_mapping?.bw_small || ""
   const configuredColour = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
   const configuredPhoto = (shop as any)?.printer_mapping?.photo || (shop as any)?.shop_info?.printer_mapping?.photo || ""
 
   const [selectedBw, setSelectedBw] = useState<string>(configuredBw)
+  const [selectedBwSmall, setSelectedBwSmall] = useState<string>(configuredBwSmall)
   const [selectedColour, setSelectedColour] = useState<string>(configuredColour)
   const [selectedPhoto, setSelectedPhoto] = useState<string>(configuredPhoto)
   const [localSystemPrinters, setLocalSystemPrinters] = useState<LivePrinter[]>([])
@@ -1253,6 +1271,9 @@ function PrinterSettingsPanel({
     if (configuredBw !== undefined) setSelectedBw(configuredBw)
   }, [configuredBw])
   useEffect(() => {
+    if (configuredBwSmall !== undefined) setSelectedBwSmall(configuredBwSmall)
+  }, [configuredBwSmall])
+  useEffect(() => {
     if (configuredColour !== undefined) setSelectedColour(configuredColour)
   }, [configuredColour])
   useEffect(() => {
@@ -1260,20 +1281,24 @@ function PrinterSettingsPanel({
   }, [configuredPhoto])
 
   const bwPrinter = selectedBw ? (allPrinters.find((p) => p.name === selectedBw) || { id: selectedBw, name: selectedBw, role: "bw", online: true }) : allPrinters.find((p) => p.role === "bw")
+  const bwSmallPrinter = selectedBwSmall ? (allPrinters.find((p) => p.name === selectedBwSmall) || { id: selectedBwSmall, name: selectedBwSmall, role: "bw_small", online: true }) : null
   const colourPrinter = selectedColour ? (allPrinters.find((p) => p.name === selectedColour) || { id: selectedColour, name: selectedColour, role: "colour", online: true }) : allPrinters.find((p) => p.role === "colour")
   const photoPrinter = selectedPhoto ? (allPrinters.find((p) => p.name === selectedPhoto) || { id: selectedPhoto, name: selectedPhoto, role: "photo", online: true }) : allPrinters.find((p) => p.role === "photo")
 
-  const handleAssignPrinter = async (role: "bw" | "colour" | "photo", name: string) => {
+  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "photo", name: string) => {
     const cleanName = String(name || "").trim()
-    if (!cleanName) return
+    if (!cleanName && role !== "bw_small") return
     if (role === "bw") setSelectedBw(cleanName)
+    if (role === "bw_small") setSelectedBwSmall(cleanName)
     if (role === "colour") setSelectedColour(cleanName)
     if (role === "photo") setSelectedPhoto(cleanName)
 
-    const partialUpdate: { bw?: string; colour?: string; photo?: string } = { [role]: cleanName }
+    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; photo?: string } = { [role]: cleanName }
     const nextMapping: Record<string, string> = {}
     if (role === "bw") nextMapping.bw = cleanName
     else if (selectedBw || configuredBw) nextMapping.bw = selectedBw || configuredBw
+    if (role === "bw_small") nextMapping.bw_small = cleanName
+    else if (selectedBwSmall || configuredBwSmall) nextMapping.bw_small = selectedBwSmall || configuredBwSmall
     if (role === "colour") nextMapping.colour = cleanName
     else if (selectedColour || configuredColour) nextMapping.colour = selectedColour || configuredColour
     if (role === "photo") nextMapping.photo = cleanName
@@ -1281,7 +1306,9 @@ function PrinterSettingsPanel({
 
     try {
       await updateShopSettings({ printer_mapping: nextMapping })
-      await addStaffPrinter(cleanName, role)
+      if (cleanName) {
+        await addStaffPrinter(cleanName, role)
+      }
       await (window as any).printbkCounter?.updatePrinters?.(partialUpdate)
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
@@ -1291,7 +1318,7 @@ function PrinterSettingsPanel({
     }
   }
 
-  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "colour" | "photo" = "bw") => {
+  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "photo" = "bw") => {
     const target = printerIdOrName || (allPrinters[0]?.name || allPrinters[0]?.id)
     if (!target) {
       alert("No printer available to test. Please add or connect a printer first.")
@@ -1391,13 +1418,13 @@ function PrinterSettingsPanel({
           photoA4: Number(r.photoA4 || r.photo4x6 || 30),
           photo4x6: Number(r.photoA4 || r.photo4x6 || 30),
           photo8x10: Number(r.photoA4 || r.photo8x10 || 30),
-          photoPassport: Number(r.photoA4 || r.photoPassport || 30),
+          photoPassport: Number(r.photoPassport || 40),
           photoRates: {
-            '1': Number(r.photoA4 || 30),
-            '2': Number(r.photoA4 || 30),
-            '4': Number(r.photoA4 || 30),
-            'Custom': Number(r.photoA4 || 30),
-            'Passport 8-up': Number(r.photoA4 || 30),
+            '1': Number(r.colour || 8),
+            '2': Number(r.colour || 8),
+            '4': Number(r.colour || 8),
+            'Custom': Number(r.colour || 8),
+            'Passport 8-up': Number(r.photoPassport || 40),
             'ID card': Number(r.photoA4 || 30),
             'Aadhaar': Number(r.photoA4 || 30),
             'Resume': Number(r.photoA4 || 30),
@@ -1445,6 +1472,7 @@ function PrinterSettingsPanel({
           upi: r.upiVpa,
           printer_mapping: {
             bw: selectedBw || configuredBw || bwPrinter?.name || "",
+            bw_small: selectedBwSmall ?? configuredBwSmall ?? "",
             colour: selectedColour || configuredColour || colourPrinter?.name || "",
             photo: selectedPhoto || configuredPhoto || photoPrinter?.name || "",
           },
@@ -1554,6 +1582,30 @@ function PrinterSettingsPanel({
                 />
                 {(selectedBw || bwPrinter?.name || bwPrinter?.id) && testStatus[selectedBw || bwPrinter?.name || bwPrinter?.id || ""] && (
                   <div className="test-result success"><Icon name="check" />{testStatus[selectedBw || bwPrinter?.name || bwPrinter?.id || ""]}</div>
+                )}
+              </section>
+
+              <section className="setting-card printer-choice">
+                <div className="setting-card-title">
+                  <div>
+                    <span>Black &amp; White (≤10 Pages) printer</span>
+                    <strong>
+                      <i className="status-dot" /> {bwSmallPrinter ? (bwSmallPrinter.online ? "Online · ≤10 pg auto-route" : "Ready / Spooler · ≤10 pg") : "Optional (uses main B&W printer)"}
+                    </strong>
+                  </div>
+                  <Icon name="printer" size={28} />
+                </div>
+                <PrinterDropdownRow
+                  value={selectedBwSmall || ""}
+                  printers={allPrinters}
+                  role="bw_small"
+                  allowEmpty={true}
+                  emptyLabel="— None (use main B&W printer) —"
+                  onSelect={(name) => handleAssignPrinter("bw_small", name)}
+                  onTest={() => handleTestPrint(selectedBwSmall || bwPrinter?.name, "bw_small")}
+                />
+                {selectedBwSmall && testStatus[selectedBwSmall] && (
+                  <div className="test-result success"><Icon name="check" />{testStatus[selectedBwSmall]}</div>
                 )}
               </section>
 
@@ -1690,9 +1742,9 @@ function PrinterSettingsPanel({
               </section>
 
               <section className="setting-card">
-                <div className="setting-card-title"><div><span>2. PHOTO PRINTS</span><strong>Unified A4 photo sheet pricing (50% off for B&amp;W)</strong></div></div>
+                <div className="setting-card-title"><div><span>2. PHOTO PRINTS</span><strong>Passport 8-up sheet (default ₹40.00; B&amp;W 50% off) · Other grids bill ₹{rates.colour}/pg Color &amp; ₹{rates.bw}/pg B&amp;W</strong></div></div>
                 <div className="field-grid">
-                  <SettingsField label="A4 Photo Sheet rate" value={rates.photoA4} type="number" suffix="₹" onChange={(v) => handleRateChange('photoA4', v)} />
+                  <SettingsField label="Passport Photo (8 Photos)" value={rates.photoPassport} type="number" suffix="₹" onChange={(v) => handleRateChange('photoPassport', v)} />
                 </div>
               </section>
 
@@ -3458,9 +3510,11 @@ export default function App() {
     const mappedNames = new Set<string>(
       [
         (liveShop as any)?.printer_mapping?.bw,
+        (liveShop as any)?.printer_mapping?.bw_small,
         (liveShop as any)?.printer_mapping?.colour,
         (liveShop as any)?.printer_mapping?.photo,
         (liveShop as any)?.shop_info?.printer_mapping?.bw,
+        (liveShop as any)?.shop_info?.printer_mapping?.bw_small,
         (liveShop as any)?.shop_info?.printer_mapping?.colour,
         (liveShop as any)?.shop_info?.printer_mapping?.photo,
       ]

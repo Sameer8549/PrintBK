@@ -618,9 +618,9 @@ ipcMain.handle('counter:get-printers', async () => {
   return lastDiscoveredPrinters;
 });
 
-ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'colour' | 'photo', specificPrinter?: string) => {
+ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'bw_small' | 'colour' | 'photo', specificPrinter?: string) => {
   if (supervisor) {
-    const ok = await supervisor.sendTestPrint(role || 'bw', specificPrinter);
+    const ok = await supervisor.sendTestPrint((role === 'bw_small' ? 'bw' : role) || 'bw', specificPrinter);
     if (ok) {
       return { success: true, message: 'Sent to printer queue' };
     }
@@ -728,6 +728,7 @@ ipcMain.handle('counter:pair', async (_event, { setupCode, label, serverUrl }: {
               agentToken: data.agentCredentials.token,
               agentDeviceId: data.agentCredentials.deviceId,
               bwPrinter: currentStore.bwPrinter || defaultBw,
+              bwSmallPrinter: currentStore.bwSmallPrinter || '',
               colourPrinter: currentStore.colourPrinter || defaultColour,
               photoPrinter: currentStore.photoPrinter || defaultColour
             });
@@ -805,14 +806,16 @@ ipcMain.handle('counter:repair', async () => {
   return { ok: true, message: 'Repaired auto-start registration and restarted supervisor.' };
 });
 
-ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; colour?: string; photo?: string }) => {
+ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; bw_small?: string; colour?: string; photo?: string }) => {
   const existing = store.get();
   const nextBw = printers?.bw !== undefined ? printers.bw : (existing.bwPrinter || '');
+  const nextBwSmall = printers?.bw_small !== undefined ? printers.bw_small : (existing.bwSmallPrinter || '');
   const nextColour = printers?.colour !== undefined ? printers.colour : (existing.colourPrinter || '');
   const nextPhoto = printers?.photo !== undefined ? printers.photo : (existing.photoPrinter || '');
 
   store.set({
     bwPrinter: nextBw,
+    bwSmallPrinter: nextBwSmall,
     colourPrinter: nextColour,
     photoPrinter: nextPhoto
   });
@@ -830,14 +833,16 @@ ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string
       printerProfiles: {
         ...(existingCfg.printerProfiles || {}),
         ...(printers?.bw !== undefined ? { bw: printers.bw } : {}),
+        ...(printers?.bw_small !== undefined ? { bw_small: printers.bw_small } : {}),
         ...(printers?.colour !== undefined ? { colour: printers.colour } : {}),
         ...(printers?.photo !== undefined ? { photo: printers.photo } : {})
       }
     }, null, 2), 'utf8');
   } catch (_) {}
 
-  const partial: { bw?: string; colour?: string; photo?: string } = {};
+  const partial: { bw?: string; bw_small?: string; colour?: string; photo?: string } = {};
   if (printers?.bw !== undefined) partial.bw = printers.bw;
+  if (printers?.bw_small !== undefined) partial.bw_small = printers.bw_small;
   if (printers?.colour !== undefined) partial.colour = printers.colour;
   if (printers?.photo !== undefined) partial.photo = printers.photo;
   supervisor?.updatePrinters(partial);
@@ -845,7 +850,7 @@ ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string
   return { ok: true };
 });
 
-ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
+ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
   const ip = String(payload?.ip || '').trim();
   const port = Number(payload?.port) || (payload?.protocol === 'lpr' ? 515 : 9100);
   const protocol: 'raw' | 'lpr' = payload?.protocol === 'lpr' ? 'lpr' : 'raw';
@@ -892,8 +897,8 @@ ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string;
 
   // 3. Persist IP printer mapping + role profile into store & agent-config.json
   const ipEntry = { [name]: { ip, port, protocol } };
-  if (role === 'bw' || role === 'colour' || role === 'photo') {
-    const storeKey = role === 'bw' ? 'bwPrinter' : (role === 'colour' ? 'colourPrinter' : 'photoPrinter');
+  if (role === 'bw' || role === 'bw_small' || role === 'colour' || role === 'photo') {
+    const storeKey = role === 'bw' ? 'bwPrinter' : (role === 'bw_small' ? 'bwSmallPrinter' : (role === 'colour' ? 'colourPrinter' : 'photoPrinter'));
     store.set({ [storeKey]: name } as any);
   }
   try {
@@ -909,12 +914,12 @@ ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string;
       ipPrinters: { ...(existingCfg.ipPrinters || {}), ...ipEntry },
       printerProfiles: {
         ...(existingCfg.printerProfiles || {}),
-        ...(role === 'bw' || role === 'colour' || role === 'photo' ? { [role]: name } : {})
+        ...(role === 'bw' || role === 'bw_small' || role === 'colour' || role === 'photo' ? { [role]: name } : {})
       }
     }, null, 2), 'utf8');
   } catch (_) {}
 
-  const partial = (role === 'bw' || role === 'colour' || role === 'photo') ? { [role]: name } : {};
+  const partial = (role === 'bw' || role === 'bw_small' || role === 'colour' || role === 'photo') ? { [role]: name } : {};
   supervisor?.updatePrinters(partial, ipEntry);
   lastDiscoveredPrinters = await discoverPrinters(false, undefined, true).catch(() => lastDiscoveredPrinters);
 
@@ -1007,6 +1012,7 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
     store.set({
       paired: true,
       bwPrinter: config.bwPrinter,
+      bwSmallPrinter: config.bwSmallPrinter || '',
       colourPrinter: config.colourPrinter,
       photoPrinter: config.photoPrinter || config.colourPrinter,
       openAtLogin: config.openAtLogin !== false
@@ -1020,6 +1026,7 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
       fs.writeFileSync(agentConfigPath, JSON.stringify({
         printerProfiles: {
           bw: config.bwPrinter || '',
+          bw_small: config.bwSmallPrinter || '',
           colour: config.colourPrinter || '',
           photo: config.photoPrinter || config.colourPrinter || ''
         }
@@ -1040,6 +1047,7 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
           body: JSON.stringify({
             printer_mapping: {
               bw: config.bwPrinter || '',
+              bw_small: config.bwSmallPrinter || '',
               colour: config.colourPrinter || '',
               photo: config.photoPrinter || config.colourPrinter || ''
             }
@@ -1083,6 +1091,7 @@ function startAgentSupervisor() {
   if (supervisor) {
     supervisor.updateCredentials(creds.agentToken, creds.deviceLabel, targetApiBase, {
       bw: creds.bwPrinter,
+      bw_small: creds.bwSmallPrinter,
       colour: creds.colourPrinter,
       photo: creds.photoPrinter
     });
@@ -1098,6 +1107,7 @@ function startAgentSupervisor() {
     libreOfficePath: resolvedConverter || undefined,
     dryRun: process.env.DRY_RUN === 'true',
     bwPrinter: creds.bwPrinter,
+    bwSmallPrinter: creds.bwSmallPrinter,
     colourPrinter: creds.colourPrinter,
     photoPrinter: creds.photoPrinter,
     fetchHandler: async (url: string, options: any = {}) => {

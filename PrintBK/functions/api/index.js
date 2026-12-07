@@ -525,7 +525,7 @@ const DEFAULT_SHOP_SETTINGS = {
     paperMultipliers: { A4: 1.0, A3: 2.0, Legal: 1.25, Glossy: 2.0 },
     photo4x6: 20.00,
     photo8x10: 50.00,
-    photoPassport: 60.00,
+    photoPassport: 40.00,
     bindingSpiral: 35.00,
     bindingComb: 25.00,
     bindingStaple: 5.00,

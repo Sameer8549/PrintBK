@@ -1115,10 +1115,32 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         const authoritativeMapping = (memUpdated > dbUpdated && memInfo.printer_mapping)
           ? memInfo.printer_mapping
           : (dbInfo.printer_mapping || memInfo.printer_mapping || {});
+        let bwPagesCount = 11;
+        try {
+          const itemPayload = typeof itemToPrint.payload === 'string' ? JSON.parse(itemToPrint.payload || '{}') : (itemToPrint.payload || {});
+          const s = itemPayload.settings || itemPayload;
+          const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
+          const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
+          let docPages = Number(s.bwPagesCount || s.pagesTotal || s.pagesCount || s.pages || itemPayload.pages || 0);
+          if (!docPages && filesArr.length > 0) {
+            docPages = filesArr.reduce((acc, f) => {
+              const fc = Math.max(1, Number(f?.settings?.copies || f?.copies || 1));
+              const fp = Number(f?.settings?.pagesCount || f?.pagesCount || f?.pages || 1);
+              return acc + fp * fc;
+            }, 0);
+            docPages = docPages > 0 ? docPages : 1;
+            bwPagesCount = filesArr.some(f => f?.settings?.copies) ? docPages : (docPages * copies);
+          } else if (docPages > 0) {
+            bwPagesCount = docPages * copies;
+          }
+        } catch (_) {}
+        const useSmallBw = !isPhoto && !isColour && bwPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
         itemTargetPrinter = cleanPrinter(
           isPhoto
             ? (authoritativeMapping.photo || authoritativeMapping.colour)
-            : (isColour ? authoritativeMapping.colour : authoritativeMapping.bw)
+            : (isColour
+                ? authoritativeMapping.colour
+                : (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw))
         );
       }
       if (!itemTargetPrinter && zcql) {
@@ -1549,8 +1571,8 @@ router.post('/printers/add', async (req, res) => {
       });
     }
 
-    // Keep authoritative shop_info.printer_mapping in sync when assigning bw/colour/photo role
-    if (['bw', 'colour', 'photo'].includes(role)) {
+    // Keep authoritative shop_info.printer_mapping in sync when assigning bw/bw_small/colour/photo role
+    if (['bw', 'bw_small', 'colour', 'photo'].includes(role)) {
       const memShop = global.__printbk_shop_settings || (global.__printbk_shop_settings = {});
       let currentInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
       if (zcql) {

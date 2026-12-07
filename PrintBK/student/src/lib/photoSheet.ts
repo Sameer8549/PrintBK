@@ -1,15 +1,16 @@
 /**
- * Multi-page 300 DPI Fixed A4 Photo Sheet & PDF Generator.
- * Renders uploaded photos with per-slot Fit/Fill/Stretch, Rotate, Crop, Zoom (50%-300%),
- * Clear Slot, and auto-pagination onto crisp Fixed A4 PDF sheets ready for Virtual/Physical Printers.
+ * Multi-page 300 DPI Photo Sheet & PDF Generator (4×6 Default & A4).
+ * Supports Passport 4×2 (per-row / 4+4 mixed photos), 1 Photo, Multi-Page, 2-Split, 4-Grid, Custom Grid,
+ * Fit/Fill/Stretch, Rotate, Direct Pan/Crop (offsetX/offsetY), Zoom (50%-300%), Clear Slot, and crisp cutting keylines.
  */
 import { PDFDocument } from 'pdf-lib';
+
+export type PhotoPaperSize = '4x6' | 'A4';
 
 export type PhotoPresetId =
   | '1-photo-1-page'
   | 'passport-8'
   | 'multi-1-per-page'
-  | 'full-sheet'
   | '2-top-bottom'
   | '2-left-right'
   | '4-grid'
@@ -29,6 +30,8 @@ export interface PhotoSlotConfig {
   rotation: number; // degrees: 0, 90, 180, 270
   zoom: number; // percentage: 50..300 (100 = base 1.0x)
   crop: NormalizedCropRect;
+  offsetX?: number; // -1..1 horizontal pan/crop inside slot
+  offsetY?: number; // -1..1 vertical pan/crop inside slot
   cleared?: boolean;
 }
 
@@ -39,14 +42,13 @@ export interface PhotoPresetInfo {
 }
 
 export const PHOTO_LAYOUT_PRESETS: PhotoPresetInfo[] = [
-  { id: '1-photo-1-page', label: '1 Photo / 1 Page', shortDesc: 'Single photo centered on 1 A4 page' },
-  { id: 'passport-8', label: 'Passport Size (8 Photos)', shortDesc: '8-photo 35×45mm grid on A4' },
-  { id: 'multi-1-per-page', label: '1 Photo / Page (Multi)', shortDesc: 'Each uploaded photo on its own A4 page' },
-  { id: 'full-sheet', label: '1 Image (Full Sheet)', shortDesc: 'Covers entire A4 sheet edge-to-edge' },
-  { id: '2-top-bottom', label: '2 Images (Top/Bottom)', shortDesc: 'Horizontal split · 2 slots/page' },
-  { id: '2-left-right', label: '2 Images (Left/Right)', shortDesc: 'Side-by-side split · 2 slots/page' },
-  { id: '4-grid', label: '4 Images (2x2 Grid)', shortDesc: '4 slots on sheet · auto multi-page' },
-  { id: 'custom-grid', label: 'Custom Grid', shortDesc: 'Custom rows × columns on A4' },
+  { id: '1-photo-1-page', label: '1 Photo / 1 Page', shortDesc: 'Single photo centered on 1 sheet' },
+  { id: 'passport-8', label: 'Passport 4×2 (8 Photos)', shortDesc: '8 passport photos (mix rows on 1 sheet)' },
+  { id: 'multi-1-per-page', label: '1 Photo / Page (Multi)', shortDesc: 'Each uploaded photo on its own sheet' },
+  { id: '2-top-bottom', label: '2 Images (Top/Bottom)', shortDesc: 'Horizontal split · 2 slots/sheet' },
+  { id: '2-left-right', label: '2 Images (Left/Right)', shortDesc: 'Side-by-side split · 2 slots/sheet' },
+  { id: '4-grid', label: '4 Images (2×2 Grid)', shortDesc: '4 slots on sheet · auto multi-page' },
+  { id: 'custom-grid', label: 'Custom Grid', shortDesc: 'Custom rows × columns on sheet' },
 ];
 
 export const DEFAULT_SLOT_CONFIG: PhotoSlotConfig = {
@@ -54,19 +56,22 @@ export const DEFAULT_SLOT_CONFIG: PhotoSlotConfig = {
   rotation: 0,
   zoom: 100,
   crop: { x: 0, y: 0, w: 1, h: 1 },
+  offsetX: 0,
+  offsetY: 0,
   cleared: false,
 };
 
 export interface SheetGeometry {
   preset: PhotoPresetId;
+  paperSize: PhotoPaperSize;
   cols: number;
   rows: number;
   slotsPerPage: number;
   landscape: boolean;
-  /** Physical A4 pixels at 300 DPI */
+  /** Physical sheet pixels at 300 DPI */
   canvasWidth: number;
   canvasHeight: number;
-  /** PDF A4 size in points */
+  /** PDF sheet size in points */
   pdfWidthPt: number;
   pdfHeightPt: number;
   /** Safe printable margins & grid gap in 300 DPI pixels */
@@ -74,7 +79,7 @@ export interface SheetGeometry {
   marginY: number;
   gapX: number;
   gapY: number;
-  /** Exact normalized boxes for each slot on one A4 sheet (xPct, yPct, wPct, hPct in 0..1) */
+  /** Exact normalized boxes for each slot on one sheet (xPct, yPct, wPct, hPct in 0..1) */
   slotBoxes: Array<{
     x: number;
     y: number;
@@ -91,22 +96,30 @@ const A4_SHORT_PX = 2480; // 210mm @ 300 DPI
 const A4_LONG_PX = 3508;  // 297mm @ 300 DPI
 const A4_SHORT_PT = 595.28;
 const A4_LONG_PT = 841.89;
+
+const P4X6_SHORT_PX = 1200; // 4 in (101.6mm) @ 300 DPI
+const P4X6_LONG_PX = 1800;  // 6 in (152.4mm) @ 300 DPI
+const P4X6_SHORT_PT = 288;  // 4 * 72 pt
+const P4X6_LONG_PT = 432;   // 6 * 72 pt
+
 const MM_TO_PX = 300 / 25.4;
 
 export function computeSheetGeometry(
   preset: PhotoPresetId,
   customRows = 2,
   customCols = 2,
-  firstImageAspect?: number
+  firstImageAspect?: number,
+  paperSize: PhotoPaperSize = '4x6'
 ): SheetGeometry {
   const safeRows = Math.max(1, Math.min(8, Math.floor(customRows || 2)));
   const safeCols = Math.max(1, Math.min(8, Math.floor(customCols || 2)));
+  const is4x6 = paperSize === '4x6';
 
   let cols = 1;
   let rows = 1;
   let landscape = false;
-  let marginMm = 8;
-  let gapMm = 4;
+  let marginMm = is4x6 ? 4 : 8;
+  let gapMm = is4x6 ? 2.5 : 4;
 
   switch (preset) {
     case '1-photo-1-page':
@@ -114,57 +127,55 @@ export function computeSheetGeometry(
       cols = 1;
       rows = 1;
       landscape = Boolean(firstImageAspect && firstImageAspect > 1.05);
-      marginMm = 8;
-      gapMm = 0;
-      break;
-    case 'full-sheet':
-      cols = 1;
-      rows = 1;
-      landscape = Boolean(firstImageAspect && firstImageAspect > 1.05);
-      marginMm = 0;
+      marginMm = is4x6 ? 4 : 8;
       gapMm = 0;
       break;
     case 'passport-8':
       cols = 2;
       rows = 4;
       landscape = false;
-      marginMm = 8;
-      gapMm = 4;
+      marginMm = is4x6 ? 4 : 8;
+      gapMm = is4x6 ? 2.5 : 4;
       break;
     case '2-top-bottom':
       cols = 1;
       rows = 2;
       landscape = false;
-      marginMm = 8;
-      gapMm = 4;
+      marginMm = is4x6 ? 4 : 8;
+      gapMm = is4x6 ? 2.5 : 4;
       break;
     case '2-left-right':
       cols = 2;
       rows = 1;
       landscape = true;
-      marginMm = 8;
-      gapMm = 4;
+      marginMm = is4x6 ? 4 : 8;
+      gapMm = is4x6 ? 2.5 : 4;
       break;
     case '4-grid':
       cols = 2;
       rows = 2;
       landscape = Boolean(firstImageAspect && firstImageAspect > 1.15);
-      marginMm = 8;
-      gapMm = 4;
+      marginMm = is4x6 ? 4 : 8;
+      gapMm = is4x6 ? 2.5 : 4;
       break;
     case 'custom-grid':
       cols = safeCols;
       rows = safeRows;
       landscape = cols > rows && rows <= 2;
-      marginMm = 8;
-      gapMm = 4;
+      marginMm = is4x6 ? 4 : 8;
+      gapMm = is4x6 ? 2.5 : 4;
       break;
   }
 
-  const canvasWidth = landscape ? A4_LONG_PX : A4_SHORT_PX;
-  const canvasHeight = landscape ? A4_SHORT_PX : A4_LONG_PX;
-  const pdfWidthPt = landscape ? A4_LONG_PT : A4_SHORT_PT;
-  const pdfHeightPt = landscape ? A4_SHORT_PT : A4_LONG_PT;
+  const shortPx = is4x6 ? P4X6_SHORT_PX : A4_SHORT_PX;
+  const longPx = is4x6 ? P4X6_LONG_PX : A4_LONG_PX;
+  const shortPt = is4x6 ? P4X6_SHORT_PT : A4_SHORT_PT;
+  const longPt = is4x6 ? P4X6_LONG_PT : A4_LONG_PT;
+
+  const canvasWidth = landscape ? longPx : shortPx;
+  const canvasHeight = landscape ? shortPx : longPx;
+  const pdfWidthPt = landscape ? longPt : shortPt;
+  const pdfHeightPt = landscape ? shortPt : longPt;
 
   const marginX = Math.round(marginMm * MM_TO_PX);
   const marginY = Math.round(marginMm * MM_TO_PX);
@@ -196,6 +207,7 @@ export function computeSheetGeometry(
 
   return {
     preset,
+    paperSize,
     cols,
     rows,
     slotsPerPage: cols * rows,
@@ -216,12 +228,13 @@ export function computeTotalPages(
   preset: PhotoPresetId,
   imageCount: number,
   customRows = 2,
-  customCols = 2
+  customCols = 2,
+  paperSize: PhotoPaperSize = '4x6'
 ): number {
   const count = Math.max(0, imageCount);
   if (count === 0) return 1;
-  const geom = computeSheetGeometry(preset, customRows, customCols);
-  if (preset === '1-photo-1-page' || preset === 'passport-8' || preset === 'full-sheet') {
+  const geom = computeSheetGeometry(preset, customRows, customCols, undefined, paperSize);
+  if (preset === '1-photo-1-page' || preset === 'passport-8') {
     return 1;
   }
   return Math.max(1, Math.ceil(count / geom.slotsPerPage));
@@ -231,11 +244,20 @@ export function resolveSlotImageIndex(
   preset: PhotoPresetId,
   globalSlotIdx: number,
   imageCount: number,
-  cleared?: boolean
+  cleared?: boolean,
+  passportSlotImages?: Record<number, number>
 ): number | null {
   if (cleared || imageCount <= 0) return null;
-  if (preset === 'passport-8' || preset === '1-photo-1-page' || preset === 'full-sheet') {
+  if (preset === '1-photo-1-page') {
     return 0;
+  }
+  if (preset === 'passport-8') {
+    if (passportSlotImages && typeof passportSlotImages[globalSlotIdx] === 'number') {
+      return Math.min(imageCount - 1, Math.max(0, passportSlotImages[globalSlotIdx]));
+    }
+    if (imageCount === 1) return 0;
+    if (imageCount === 2) return globalSlotIdx < 4 ? 0 : 1; // Top 4 / Bottom 4 split automatically
+    return Math.floor(globalSlotIdx / 2) % imageCount; // Mix across rows 1..4
   }
   if (globalSlotIdx < imageCount) return globalSlotIdx;
   return null;
@@ -244,6 +266,8 @@ export function resolveSlotImageIndex(
 export interface MultiPagePhotoPdfOptions {
   images: Array<{ id: string; name: string; url: string }>;
   preset: PhotoPresetId;
+  paperSize?: PhotoPaperSize;
+  passportSlotImages?: Record<number, number>;
   customRows?: number;
   customCols?: number;
   colorMode: 'bw' | 'colour';
@@ -308,7 +332,6 @@ export function drawSlotOnCanvas(
   const isQuarterTurn = Math.abs(deg % 180) === 90;
   const zoomFactor = Math.max(0.25, Math.min(3.5, (cfg.zoom ?? 100) / 100));
 
-  // Natural aspect ratio after rotation
   const effW = isQuarterTurn ? sh : sw;
   const effH = isQuarterTurn ? sw : sh;
 
@@ -323,14 +346,20 @@ export function drawSlotOnCanvas(
     drawW = sw * coverScale;
     drawH = sh * coverScale;
   } else {
-    // 'Fit' (whole image fitted cleanly inside paper slot without cutting any edge)
     const containScale = Math.min(w / effW, h / effH) * zoomFactor;
     drawW = sw * containScale;
     drawH = sh * containScale;
   }
 
-  const cx = x + w / 2;
-  const cy = y + h / 2;
+  const effDrawW = isQuarterTurn ? drawH : drawW;
+  const effDrawH = isQuarterTurn ? drawW : drawH;
+  const maxShiftX = Math.max(w * 0.45, Math.abs(effDrawW - w) / 2 + w * 0.2);
+  const maxShiftY = Math.max(h * 0.45, Math.abs(effDrawH - h) / 2 + h * 0.2);
+  const panX = Math.max(-1, Math.min(1, cfg.offsetX ?? 0)) * maxShiftX;
+  const panY = Math.max(-1, Math.min(1, cfg.offsetY ?? 0)) * maxShiftY;
+
+  const cx = x + w / 2 + panX;
+  const cy = y + h / 2 + panY;
   ctx.translate(cx, cy);
   if (rotRad !== 0) {
     ctx.rotate(rotRad);
@@ -341,18 +370,27 @@ export function drawSlotOnCanvas(
   ctx.restore();
 
   if (drawBorder) {
-    const framedW = Math.min(w, isQuarterTurn ? drawH : drawW);
-    const framedH = Math.min(h, isQuarterTurn ? drawW : drawH);
-    // Crisp 1.5px-2px solid black cutting-guide keyline in preview, proportionally thin (~0.3mm) at 300 DPI
-    const minSide = Math.min(w, h);
-    const lw = minSide < 450 ? 1.5 : Math.max(3, Math.round(minSide * 0.0035));
-    const fx = cx - framedW / 2 + lw / 2;
-    const fy = cy - framedH / 2 + lw / 2;
-    ctx.save();
-    ctx.strokeStyle = '#000000';
-    ctx.lineWidth = lw;
-    ctx.strokeRect(fx, fy, Math.max(1, framedW - lw), Math.max(1, framedH - lw));
-    ctx.restore();
+    // Clamp cutting-guide keyline cleanly to visible intersection inside the cell
+    const leftEdge = Math.max(x, cx - effDrawW / 2);
+    const rightEdge = Math.min(x + w, cx + effDrawW / 2);
+    const topEdge = Math.max(y, cy - effDrawH / 2);
+    const bottomEdge = Math.min(y + h, cy + effDrawH / 2);
+    const framedW = rightEdge - leftEdge;
+    const framedH = bottomEdge - topEdge;
+    if (framedW > 2 && framedH > 2) {
+      const minSide = Math.min(w, h);
+      const lw = minSide < 450 ? 1.5 : Math.max(2.5, Math.round(minSide * 0.0035));
+      ctx.save();
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = lw;
+      ctx.strokeRect(
+        leftEdge + lw / 2,
+        topEdge + lw / 2,
+        Math.max(1, framedW - lw),
+        Math.max(1, framedH - lw)
+      );
+      ctx.restore();
+    }
   }
 }
 
@@ -362,6 +400,8 @@ export async function generateMultiPagePhotoPdf(
   const {
     images,
     preset,
+    paperSize = '4x6',
+    passportSlotImages,
     customRows = 2,
     customCols = 2,
     colorMode,
@@ -369,7 +409,6 @@ export async function generateMultiPagePhotoPdf(
     dpiScale = 1,
   } = opts;
 
-  // Preload unique referenced images once
   const loadedImgs = new Map<string, HTMLImageElement>();
   for (const item of images) {
     if (!loadedImgs.has(item.url)) {
@@ -377,8 +416,8 @@ export async function generateMultiPagePhotoPdf(
     }
   }
 
-  const baseGeom = computeSheetGeometry(preset, customRows, customCols);
-  const totalPages = computeTotalPages(preset, images.length, customRows, customCols);
+  const baseGeom = computeSheetGeometry(preset, customRows, customCols, undefined, paperSize);
+  const totalPages = computeTotalPages(preset, images.length, customRows, customCols, paperSize);
   const isBw = colorMode === 'bw';
 
   const pdfDoc = await PDFDocument.create();
@@ -388,12 +427,11 @@ export async function generateMultiPagePhotoPdf(
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-  const drawBorder = preset !== 'full-sheet';
+  const drawBorder = true;
 
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
-    // Resolve per-page image aspect (respecting per-photo rotation!) so mixed portrait/landscape images each fit cleanly
     const leadGlobalSlot = pageIdx * baseGeom.slotsPerPage;
-    const leadImgIdx = resolveSlotImageIndex(preset, leadGlobalSlot, images.length);
+    const leadImgIdx = resolveSlotImageIndex(preset, leadGlobalSlot, images.length, false, passportSlotImages);
     const leadImg = leadImgIdx !== null && images[leadImgIdx] ? loadedImgs.get(images[leadImgIdx].url) : undefined;
     let leadEffAspect: number | undefined = undefined;
     if (leadImg) {
@@ -403,7 +441,7 @@ export async function generateMultiPagePhotoPdf(
         : leadImg.naturalWidth / Math.max(1, leadImg.naturalHeight);
     }
 
-    const pageGeom = computeSheetGeometry(preset, customRows, customCols, leadEffAspect);
+    const pageGeom = computeSheetGeometry(preset, customRows, customCols, leadEffAspect, paperSize);
     const targetW = Math.round(pageGeom.canvasWidth * dpiScale);
     const targetH = Math.round(pageGeom.canvasHeight * dpiScale);
     canvas.width = targetW;
@@ -430,9 +468,8 @@ export async function generateMultiPagePhotoPdf(
         ...(slotConfigs[globalSlotIdx] || {}),
       };
 
-      const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length, cfg.cleared);
+      const imgIdx = resolveSlotImageIndex(preset, globalSlotIdx, images.length, cfg.cleared, passportSlotImages);
       if (imgIdx === null || !images[imgIdx]) {
-        // Leave empty page-2 slots clean white on printed paper
         continue;
       }
 
@@ -461,17 +498,18 @@ export async function generateMultiPagePhotoPdf(
   }
 
   const geom = baseGeom;
-
   const pdfBytes = await pdfDoc.save();
   const presetInfo = PHOTO_LAYOUT_PRESETS.find((p) => p.id === preset);
   const layoutLabel =
-    preset === 'custom-grid'
-      ? `Custom Grid (${geom.rows}×${geom.cols})`
-      : presetInfo?.label || 'A4 Photo Sheet';
+    preset === 'passport-8'
+      ? 'Passport 8-up'
+      : preset === 'custom-grid'
+        ? `Custom Grid (${geom.rows}×${geom.cols})`
+        : presetInfo?.label || `${paperSize} Photo Sheet`;
 
   const safeSlug = layoutLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
   const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
-  const file = new File([blob], `Photo_A4_${safeSlug}.pdf`, {
+  const file = new File([blob], `Photo_${paperSize}_${safeSlug}.pdf`, {
     type: 'application/pdf',
     lastModified: Date.now(),
   });
@@ -486,7 +524,6 @@ export async function generateMultiPagePhotoPdf(
   };
 }
 
-/** Backwards-compatible helper interface kept so no legacy callers break */
 export interface PhotoSheetOptions {
   imageSrc?: string;
   imageSources?: string[];
@@ -517,6 +554,7 @@ export async function generateUltraHdPhotoSheet(
     : (opts.imageSrc ? [opts.imageSrc] : []);
   const images = urls.map((url, idx) => ({ id: `img-${idx}`, name: `Photo ${idx + 1}`, url }));
   const preset: PhotoPresetId = opts.preset || '1-photo-1-page';
+  const paperSize: PhotoPaperSize = opts.paperSize === 'A4' ? 'A4' : '4x6';
   const fit: SlotFitMode = opts.fitMode === 'stretch'
     ? 'Stretch'
     : (opts.fitMode === 'fill' || opts.fitMode === 'cover')
@@ -529,17 +567,20 @@ export async function generateUltraHdPhotoSheet(
       rotation: opts.rotations?.[i] ?? 0,
       zoom: typeof opts.zooms?.[i] === 'number' ? Math.max(50, Math.min(300, 100 + opts.zooms[i])) : 100,
       crop: { x: 0, y: 0, w: 1, h: 1 },
+      offsetX: opts.offsets?.[i]?.x ?? 0,
+      offsetY: opts.offsets?.[i]?.y ?? 0,
     };
   }
   const res = await generateMultiPagePhotoPdf({
     images,
     preset,
+    paperSize,
     customCols: opts.customCols,
     customRows: opts.customRows,
     colorMode: opts.colorMode,
     slotConfigs,
   });
-  const geom = computeSheetGeometry(preset, opts.customRows, opts.customCols);
+  const geom = computeSheetGeometry(preset, opts.customRows, opts.customCols, undefined, paperSize);
   return {
     file: res.file,
     previewDataUrl: res.previewDataUrl,

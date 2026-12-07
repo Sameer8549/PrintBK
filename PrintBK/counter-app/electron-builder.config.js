@@ -29,6 +29,10 @@ module.exports = {
       to: 'bin/SumatraPDF.exe'
     },
     {
+      from: 'bin/PrintBKSpooler.exe',
+      to: 'bin/PrintBKSpooler.exe'
+    },
+    {
       from: 'bin/LICENSE.SumatraPDF.txt',
       to: 'bin/LICENSE.SumatraPDF.txt'
     },
