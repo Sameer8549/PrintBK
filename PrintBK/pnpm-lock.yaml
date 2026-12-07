@@ -78,6 +78,9 @@ importers:
       form-data:
         specifier: ^4.0.0
         version: 4.0.6
+      mupdf:
+        specifier: ^1.28.6
+        version: 1.28.6
       node-fetch:
         specifier: ^2.7.0
         version: 2.7.0(encoding@0.1.13)
