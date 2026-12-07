@@ -44,9 +44,10 @@ function basketToOrderItems(basket, cfg) {
                     : colourRate;
                 const totalPhotoPrice = Math.round(pagesCount * copies * unitPageRate * 100) / 100;
                 const totalSheets = pagesCount * copies;
+                const perPagePaper = (s.paper === '4x6' || layoutKey.includes('4×6') || layoutKey.includes('4x6') || layoutKey.toLowerCase().includes('passport')) ? '4x6' : 'A4';
                 const specs = {
-                    size: 'A4',
-                    paper: 'A4',
+                    size: perPagePaper,
+                    paper: perPagePaper,
                     paperType: 'glossy',
                     copies,
                     sides: sided,
@@ -66,7 +67,7 @@ function basketToOrderItems(basket, cfg) {
                     sheetLayout: `Photo Print · ${layoutKey}`,
                     colourMode: colorMode === 'bw' ? 'Monochrome B&W' : 'Full Color',
                     colorMode: colorMode === 'bw' ? 'bw' : 'colour',
-                    printInstructions: `Photo Print · ${layoutKey} · ${pagesCount} A4 pg${pagesCount > 1 ? 's' : ''} · ${colorMode === 'bw' ? 'B&W' : 'Full Color'} · ${copies} ${copies > 1 ? 'copies' : 'copy'}`
+                    printInstructions: `Photo Print · ${layoutKey} · ${pagesCount} ${perPagePaper} pg${pagesCount > 1 ? 's' : ''} · ${colorMode === 'bw' ? 'B&W' : 'Full Color'} · ${copies} ${copies > 1 ? 'copies' : 'copy'}`
                 };
                 const item = {
                     id: `photo-${file.id}`,
@@ -87,10 +88,11 @@ function basketToOrderItems(basket, cfg) {
                 processedPhotoFileIds.add(file.id);
                 continue;
             }
-            const size = (layoutKey.includes('4x6') || layoutKey.includes('4×6') || s.photoSize === '4x6')
-                ? '4x6'
-                : layoutKey.includes('passport')
-                    ? 'passport'
+            const layoutLower = String(layoutKey || '').toLowerCase();
+            const size = (layoutLower.includes('passport') || String(s.photoSize || '').toLowerCase() === 'passport')
+                ? 'passport'
+                : (layoutLower.includes('4x6') || layoutLower.includes('4×6') || s.photoSize === '4x6' || s.paper === '4x6')
+                    ? '4x6'
                     : 'A4';
             const photoRate = (typeof file.photoUnitPrice === 'number' && file.photoUnitPrice > 0)
                 ? file.photoUnitPrice
@@ -104,9 +106,10 @@ function basketToOrderItems(basket, cfg) {
                 ? 1
                 : (config.rates.paperMultipliers?.[s.paper] ?? ((s.paper === 'A3' || s.paper === 'Glossy' || s.paper === 'Legal') ? 2 : 1));
             const totalPhotoPrice = photoPrice * paperMult * copies;
+            const resolvedNonPerPagePaper = (size === '4x6' || size === 'passport' || s.paper === '4x6') ? '4x6' : 'A4';
             const specs = {
                 size,
-                paper: size === '4x6' ? '4x6' : 'A4',
+                paper: resolvedNonPerPagePaper,
                 paperType: 'glossy',
                 copies,
                 fileId: file.id,

@@ -77,9 +77,11 @@ class PrintBKSpooler
             else pd.PrinterSettings.Duplex = Duplex.Simplex;
 
             bool isColor = (colorStr ?? "color").ToLowerInvariant() != "monochrome";
+            PaperSize targetPaper = ResolvePaperSize(pd.PrinterSettings, paperStr);
             pd.DefaultPageSettings.Color = isColor;
             pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
-            pd.DefaultPageSettings.PaperSize = ResolvePaperSize(pd.PrinterSettings, paperStr);
+            pd.DefaultPageSettings.PaperSize = targetPaper;
+            pd.PrinterSettings.DefaultPageSettings.PaperSize = targetPaper;
 
             // Preload page images once for fast collated multi-copy streaming (avoids N * file I/O per copy)
             bool[] isLandscapeCache = new bool[files.Length];
@@ -100,6 +102,7 @@ class PrintBKSpooler
                 if (pageIdx < totalPrints)
                 {
                     int srcIdx = pageIdx % files.Length;
+                    qe.PageSettings.PaperSize = targetPaper;
                     qe.PageSettings.Landscape = isLandscapeCache[srcIdx];
                     qe.PageSettings.Color = isColor;
                     qe.PageSettings.Margins = new Margins(0, 0, 0, 0);
@@ -155,9 +158,11 @@ class PrintBKSpooler
         {
             foreach (PaperSize ps in settings.PaperSizes)
             {
-                if (ps.Width == 400 && ps.Height == 600) return ps;
+                if ((ps.Width >= 390 && ps.Width <= 410 && ps.Height >= 585 && ps.Height <= 615) ||
+                    (ps.Height >= 390 && ps.Height <= 410 && ps.Width >= 585 && ps.Width <= 615))
+                    return ps;
                 string n = (ps.PaperName ?? "").ToLowerInvariant();
-                if (n.Contains("4x6") || n.Contains("4 x 6") || n.Contains("10x15") || n.Contains("hagaki"))
+                if (n.Contains("4x6") || n.Contains("4 x 6") || n.Contains("4\"x6\"") || n.Contains("10x15") || n.Contains("10 x 15") || n.Contains("100x150") || n.Contains("hagaki") || n.Contains("postcard"))
                     return ps;
             }
             return new PaperSize("4x6", 400, 600);

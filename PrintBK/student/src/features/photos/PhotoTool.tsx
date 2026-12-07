@@ -184,6 +184,12 @@ function PhotoTool({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
+    if (preset === 'passport-8' && paperSize !== '4x6') {
+      setPaperSize('4x6');
+    }
+  }, [preset, paperSize]);
+
+  useEffect(() => {
     if (!isColourAvail && colorMode === 'colour' && isBwAvail) {
       setColorMode('bw');
     } else if (!isBwAvail && colorMode === 'bw' && isColourAvail) {
@@ -401,10 +407,11 @@ function PhotoTool({
 
     setIsSubmitting(true);
     try {
+      const finalPaper: PhotoPaperSize = isPassport ? '4x6' : paperSize;
       const result = await generateMultiPagePhotoPdf({
         images,
         preset,
-        paperSize,
+        paperSize: finalPaper,
         passportSlotImages,
         customRows,
         customCols: customColumns,
@@ -419,7 +426,8 @@ function PhotoTool({
       pFile.settings.copies = copies;
       pFile.settings.colorMode = colorMode;
       pFile.settings.sided = 'single';
-      pFile.settings.paper = paperSize;
+      pFile.settings.paper = finalPaper;
+      (pFile.settings as any).photoSize = isPassport ? 'passport' : finalPaper;
       pFile.settings.range = 'all';
       (pFile as any).isPhotoSheet = true;
       (pFile as any).perPagePhotoPricing = !isPassport;
@@ -431,7 +439,7 @@ function PhotoTool({
       saveFileBlob(pFile.id, result.file).catch(() => {});
 
       addFile(pFile);
-      const paperText = paperSize === '4x6' ? '4×6' : 'A4';
+      const paperText = finalPaper === '4x6' ? '10×15 cm (4×6")' : 'A4';
       notify(`${result.totalPages} ${paperText} page${result.totalPages > 1 ? 's' : ''} added to basket`);
       go('basket');
     } catch (err: any) {
@@ -441,7 +449,8 @@ function PhotoTool({
     }
   };
 
-  const paperLabel = paperSize === '4x6' ? '4×6 Photo' : 'A4 Sheet';
+  const effectiveUiPaper: PhotoPaperSize = isPassport ? '4x6' : paperSize;
+  const paperLabel = effectiveUiPaper === '4x6' ? '10×15 cm (4×6")' : 'A4 Sheet';
 
   return (
     <div className="page photo-studio-simple">
@@ -451,11 +460,11 @@ function PhotoTool({
           <Brand />
           <div>
             <h1 style={{ fontSize: 18, fontWeight: 900, margin: 0, color: '#0b1020' }}>
-              {paperSize === '4x6' ? '4×6 Photos' : 'A4 Photos'}
+              {isPassport ? 'Passport 10×15 cm (4×6")' : effectiveUiPaper === '4x6' ? '4×6 Photos' : 'A4 Photos'}
             </h1>
             <small style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>
               {isPassport
-                ? `Passport (4×2): Color ₹${passportRate.toFixed(2)} · B&W ₹${passportBwRate.toFixed(2)}`
+                ? `Passport 4×2 (8 on 4×6"): Color ₹${passportRate.toFixed(2)} · B&W ₹${passportBwRate.toFixed(2)}`
                 : `Color ₹${colourRate.toFixed(2)}/pg · B&W ₹${bwRate.toFixed(2)}/pg`}
             </small>
           </div>
@@ -471,21 +480,24 @@ function PhotoTool({
         </button>
       </header>
 
-      {/* ── 1ST: UPLOAD, PAPER SIZE (4x6 | A4) & LAYOUT PICKER ────────────────── */}
+      {/* ── 1ST: UPLOAD, PAPER SIZE (4x6 | A4 — locked to 4x6 / 10x15cm for Passport) & LAYOUT PICKER ────────────────── */}
       <section className="ps-card">
         <div className="pss-paper-bar" role="radiogroup" aria-label="Paper Size">
           <span style={{ fontSize: 11, fontWeight: 800, color: '#475569' }}>Paper Size</span>
           <div style={{ display: 'flex', gap: 6 }}>
-            {([
-              { id: '4x6' as PhotoPaperSize, label: '4×6 Photo' },
-              { id: 'A4' as PhotoPaperSize, label: 'A4 Sheet' },
-            ]).map((p) => (
+            {(isPassport
+              ? [{ id: '4x6' as PhotoPaperSize, label: '10×15 cm (4×6") Passport' }]
+              : [
+                  { id: '4x6' as PhotoPaperSize, label: '4×6 Photo (10×15 cm)' },
+                  { id: 'A4' as PhotoPaperSize, label: 'A4 Sheet' },
+                ]
+            ).map((p) => (
               <button
                 key={p.id}
                 type="button"
                 role="radio"
-                aria-checked={paperSize === p.id}
-                className={`pss-paper-chip ${paperSize === p.id ? 'active' : ''}`}
+                aria-checked={effectiveUiPaper === p.id}
+                className={`pss-paper-chip ${effectiveUiPaper === p.id ? 'active' : ''}`}
                 onClick={() => setPaperSize(p.id)}
               >
                 {p.label}
@@ -630,6 +642,7 @@ function PhotoTool({
                 className={`pss-layout-chip ${active ? 'active' : ''}`}
                 onClick={() => {
                   setPreset(p.id);
+                  if (p.id === 'passport-8') setPaperSize('4x6');
                   setCurrentPage(1);
                   setSelectedSlotOnPage(0);
                 }}
@@ -713,7 +726,7 @@ function PhotoTool({
         <div className="ps-card-head" style={{ marginBottom: 10 }}>
           <h2>{paperLabel} Preview</h2>
           <span className="ps-pill ps-pill-dark">
-            {totalPages > 1 ? `Page ${currentPage} of ${totalPages}` : `${geom.slotsPerPage} ${geom.slotsPerPage === 1 ? 'Slot' : 'Slots'} · ${paperSize === '4x6' ? '4×6' : 'A4'}`}
+            {totalPages > 1 ? `Page ${currentPage} of ${totalPages}` : `${geom.slotsPerPage} ${geom.slotsPerPage === 1 ? 'Slot' : 'Slots'} · ${effectiveUiPaper === '4x6' ? '10×15 cm (4×6")' : 'A4'}`}
           </span>
         </div>
 
@@ -801,7 +814,7 @@ function PhotoTool({
                       slotCfg={sCfg}
                       drawBorder={true}
                       isBw={colorMode === 'bw'}
-                      autoRotateToCell={isPassport}
+                      autoRotateToCell={false}
                     />
                   ) : (
                     <span className="ps-slot-placeholder" style={{ fontSize: 10 }}>

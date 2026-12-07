@@ -827,12 +827,12 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
         margin: '0 auto',
         maxWidth: (isPhotoSheet && ((file as any).photoLayout?.includes('Square') || (file as any).photoLayout?.includes('8x8') || (file as any).photoLayout?.includes('8×8') || (s as any).photoSize === '8x8'))
           ? 280
-          : (isPhotoSheet && ((file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6'))
+          : (isPhotoSheet && (s.paper === '4x6' || (file as any).photoLayout?.toLowerCase().includes('passport') || (file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6' || (s as any).photoSize === 'passport'))
           ? (isSheetWide ? 330 : 220)
           : isSheetWide ? (s.paper === 'A3' ? 350 : 320) : (s.paper === 'A3' ? 270 : 240),
         aspectRatio: (isPhotoSheet && ((file as any).photoLayout?.includes('Square') || (file as any).photoLayout?.includes('8x8') || (file as any).photoLayout?.includes('8×8') || (s as any).photoSize === '8x8'))
           ? '1 / 1'
-          : (isPhotoSheet && ((file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6'))
+          : (isPhotoSheet && (s.paper === '4x6' || (file as any).photoLayout?.toLowerCase().includes('passport') || (file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6' || (s as any).photoSize === 'passport'))
           ? (isSheetWide ? '1.5 / 1' : '1 / 1.5')
           : isSheetWide ? '297 / 210' : '210 / 297',
         background: '#fff',

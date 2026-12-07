@@ -133,8 +133,35 @@ export async function processDocumentLayout(
     const effW = isSwapped ? height : width;
     const effH = isSwapped ? width : height;
 
-    // Preserve upright content fitted inside chosen orientation (ideal for PPT portrait/landscape toggle)
-    if (options.orientation === 'portrait' && effW > effH) {
+    const isPhoto4x6Target =
+      String(options.paper || '').toLowerCase() === '4x6' ||
+      String((options as any).photoLayout || '').toLowerCase().includes('passport') ||
+      String((options as any).photoSize || '').toLowerCase() === 'passport' ||
+      String((options as any).photoSize || '').toLowerCase() === '4x6';
+
+    if (isPhoto4x6Target) {
+      // Strictly enforce 4x6 inch (10x15 cm: 288x432 pt portrait / 432x288 pt landscape) — NEVER A4!
+      const isPassport = String((options as any).photoLayout || '').toLowerCase().includes('passport') || String((options as any).photoSize || '').toLowerCase() === 'passport';
+      const targetLand = isPassport ? true : effW > effH;
+      const targetW = targetLand ? 432 : 288;
+      const targetH = targetLand ? 288 : 432;
+      const already4x6 = Math.abs(effW - targetW) <= 8 && Math.abs(effH - targetH) <= 8 && effRot === 0;
+      if (already4x6) {
+        processedDoc.addPage(page);
+      } else {
+        const embedded = await processedDoc.embedPage(page);
+        const scale = Math.min(targetW / embedded.width, targetH / embedded.height);
+        const drawW = embedded.width * scale;
+        const drawH = embedded.height * scale;
+        const outPage = processedDoc.addPage([targetW, targetH]);
+        outPage.drawPage(embedded, {
+          x: (targetW - drawW) / 2,
+          y: (targetH - drawH) / 2,
+          width: drawW,
+          height: drawH,
+        });
+      }
+    } else if (options.orientation === 'portrait' && effW > effH) {
       const targetW = 595.28;
       const targetH = 841.89;
       const margin = 18;

@@ -54,8 +54,9 @@ export function priceOrder(basket: Basket, config: ShopConfig = defaultShopConfi
       const copies = s.copies ?? 1;
       const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
       const sided = s.sided ?? 'single';
-      const paper = s.paper ?? 'A4';
       const layout = (file as any).photoLayout || 'Passport 8-up';
+      const isPassportLayout = String(layout).toLowerCase().includes('passport');
+      const paper = isPassportLayout ? '4x6' : (s.paper ?? '4x6');
 
       if ((file as any).perPagePhotoPricing) {
         const bwRate = config.rates.bw ?? 1.50;

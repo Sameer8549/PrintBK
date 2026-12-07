@@ -32,8 +32,9 @@ function priceOrder(basket, config = defaultConfig_1.defaultShopConfig, now = ne
             const copies = s.copies ?? 1;
             const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
             const sided = s.sided ?? 'single';
-            const paper = s.paper ?? 'A4';
             const layout = file.photoLayout || 'Passport 8-up';
+            const isPassportLayout = String(layout).toLowerCase().includes('passport');
+            const paper = isPassportLayout ? '4x6' : (s.paper ?? '4x6');
             if (file.perPagePhotoPricing) {
                 const bwRate = config.rates.bw ?? 1.50;
                 const duplexRate = config.rates.duplex ?? (config.rates.doubleSideDiscount ? Number((bwRate * (1 - config.rates.doubleSideDiscount)).toFixed(2)) : 0.85);

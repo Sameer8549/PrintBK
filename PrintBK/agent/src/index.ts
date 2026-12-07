@@ -776,6 +776,9 @@ class PrintAgentDaemon {
           sided: effectiveSided,
           sides: effectiveSided,
           kind: resolvedKind,
+          photoLayout: specSettings?.photoLayout || baseSettings.photoLayout || (item.payload as any)?.photoLayout,
+          photoSize: specSettings?.photoSize || baseSettings.photoSize || (item.payload as any)?.photoSize,
+          paper: specSettings?.paper || baseSettings.paper || (item.payload as any)?.paper,
           separatorPages: specSettings?.separatorPages || baseSettings.separatorPages,
         };
 
@@ -927,7 +930,7 @@ class PrintAgentDaemon {
             || 'A4'
           );
           const isPhotoOrderOrPart = part.role === 'photo' || String(item.kind || '').includes('photo') || String(baseSettings.kind || '').includes('photo');
-          const effectivePaper = (isPhotoOrderOrPart && requestedPaper.toLowerCase() === '4x6') ? '4x6' : 'A4';
+          const effectivePaper = (isPassportPhotoOrder || (isPhotoOrderOrPart && requestedPaper.toLowerCase() === '4x6')) ? '4x6' : 'A4';
           const docTitle = item.order_number
             ? `Order #${item.order_number}${finalParts.length > 1 ? ` (${part.role.toUpperCase()})` : ''}`
             : cleanDocName.replace(/\.pdf$/i, '');

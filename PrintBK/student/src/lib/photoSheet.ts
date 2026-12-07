@@ -113,7 +113,9 @@ export function computeSheetGeometry(
 ): SheetGeometry {
   const safeRows = Math.max(1, Math.min(8, Math.floor(customRows || 2)));
   const safeCols = Math.max(1, Math.min(8, Math.floor(customCols || 2)));
-  const is4x6 = paperSize === '4x6';
+  // Passport photos strictly belong on 10x15 cm (4x6 inch) photo paper, NEVER A4
+  const effectivePaperSize: PhotoPaperSize = preset === 'passport-8' ? '4x6' : paperSize;
+  const is4x6 = effectivePaperSize === '4x6';
 
   let cols = 1;
   let rows = 1;
@@ -131,11 +133,12 @@ export function computeSheetGeometry(
       gapMm = 0;
       break;
     case 'passport-8':
-      cols = 2;
-      rows = 4;
-      landscape = false;
-      marginMm = is4x6 ? 4 : 8;
-      gapMm = is4x6 ? 2.5 : 4;
+      // Standard 4x2 (8 upright ~35x45mm passport photos) fitted cleanly on 6x4" (15x10 cm) landscape photo paper
+      cols = 4;
+      rows = 2;
+      landscape = true;
+      marginMm = 4;
+      gapMm = 2.5;
       break;
     case '2-top-bottom':
       cols = 1;
@@ -409,6 +412,8 @@ export async function generateMultiPagePhotoPdf(
     dpiScale = 1,
   } = opts;
 
+  const effectivePaperSize: PhotoPaperSize = preset === 'passport-8' ? '4x6' : paperSize;
+
   const loadedImgs = new Map<string, HTMLImageElement>();
   for (const item of images) {
     if (!loadedImgs.has(item.url)) {
@@ -416,8 +421,8 @@ export async function generateMultiPagePhotoPdf(
     }
   }
 
-  const baseGeom = computeSheetGeometry(preset, customRows, customCols, undefined, paperSize);
-  const totalPages = computeTotalPages(preset, images.length, customRows, customCols, paperSize);
+  const baseGeom = computeSheetGeometry(preset, customRows, customCols, undefined, effectivePaperSize);
+  const totalPages = computeTotalPages(preset, images.length, customRows, customCols, effectivePaperSize);
   const isBw = colorMode === 'bw';
 
   const pdfDoc = await PDFDocument.create();
@@ -441,7 +446,7 @@ export async function generateMultiPagePhotoPdf(
         : leadImg.naturalWidth / Math.max(1, leadImg.naturalHeight);
     }
 
-    const pageGeom = computeSheetGeometry(preset, customRows, customCols, leadEffAspect, paperSize);
+    const pageGeom = computeSheetGeometry(preset, customRows, customCols, leadEffAspect, effectivePaperSize);
     const targetW = Math.round(pageGeom.canvasWidth * dpiScale);
     const targetH = Math.round(pageGeom.canvasHeight * dpiScale);
     canvas.width = targetW;
@@ -476,7 +481,7 @@ export async function generateMultiPagePhotoPdf(
       const imgEl = loadedImgs.get(images[imgIdx].url);
       if (!imgEl) continue;
 
-      drawSlotOnCanvas(ctx, imgEl, scaledBox, cfg, drawBorder, isBw, preset === 'passport-8');
+      drawSlotOnCanvas(ctx, imgEl, scaledBox, cfg, drawBorder, isBw, false);
     }
 
     const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.94);
@@ -505,11 +510,11 @@ export async function generateMultiPagePhotoPdf(
       ? 'Passport 8-up'
       : preset === 'custom-grid'
         ? `Custom Grid (${geom.rows}×${geom.cols})`
-        : presetInfo?.label || `${paperSize} Photo Sheet`;
+        : presetInfo?.label || `${effectivePaperSize} Photo Sheet`;
 
   const safeSlug = layoutLabel.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
   const blob = new Blob([new Uint8Array(pdfBytes)], { type: 'application/pdf' });
-  const file = new File([blob], `Photo_${paperSize}_${safeSlug}.pdf`, {
+  const file = new File([blob], `Photo_${effectivePaperSize}_${safeSlug}.pdf`, {
     type: 'application/pdf',
     lastModified: Date.now(),
   });
