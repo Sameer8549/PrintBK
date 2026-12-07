@@ -1,6 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
 
 const args = process.argv.slice(2);
 const envArg = args.find(a => a.startsWith('--env='));
@@ -24,12 +27,14 @@ const configDist = path.join(distDir, 'config');
 const publicDist = path.join(distDir, 'public');
 const binDist = path.join(distDir, 'bin');
 
-// Clean temporary win-unpacked folder inside installer if it exists
+// Clean temporary win-unpacked folder and stale setup installers inside dist/installer if present
 const installerDist = path.join(distDir, 'installer');
 if (fs.existsSync(installerDist)) {
-  const winUnpacked = path.join(installerDist, 'win-unpacked');
-  if (fs.existsSync(winUnpacked)) {
-    try { fs.rmSync(winUnpacked, { recursive: true, force: true }); } catch (_) {}
+  for (const entry of fs.readdirSync(installerDist)) {
+    const full = path.join(installerDist, entry);
+    if (entry === 'win-unpacked' || entry.startsWith('PrintBK-Counter-Setup-')) {
+      try { fs.rmSync(full, { recursive: true, force: true }); } catch (_) {}
+    }
   }
 }
 
@@ -70,13 +75,32 @@ if (fs.existsSync(publicSrc)) {
   });
 }
 
-// 6. Copy Binaries (SumatraPDF)
-console.log('[Build] Step 5: Bundling SumatraPDF portable binary...');
+// 6. Copy Binaries (SumatraPDF & PrintBKSpooler)
+console.log('[Build] Step 5: Bundling SumatraPDF and PrintBKSpooler binaries...');
 const binSrc = path.resolve('bin');
 if (fs.existsSync(binSrc)) {
   fs.readdirSync(binSrc).forEach(f => {
     fs.copyFileSync(path.join(binSrc, f), path.join(binDist, f));
   });
+}
+
+// 6b. Bundle dereferenced mupdf ESM + WASM outside app.asar so native ESM import works in packaged builds
+console.log('[Build] Step 5b: Bundling mupdf WASM renderer into dist/mupdf...');
+const mupdfLinkCandidates = [
+  path.resolve('node_modules/mupdf'),
+  path.resolve('../agent/node_modules/mupdf'),
+  path.resolve('../node_modules/mupdf')
+];
+const mupdfSrcRaw = mupdfLinkCandidates.find(p => fs.existsSync(p));
+if (!mupdfSrcRaw) {
+  throw new Error('Could not locate mupdf package for desktop bundle');
+}
+const mupdfSrcDir = fs.realpathSync(mupdfSrcRaw);
+const mupdfTargetDir = path.join(distDir, 'mupdf');
+if (fs.existsSync(mupdfTargetDir)) fs.rmSync(mupdfTargetDir, { recursive: true, force: true });
+fs.cpSync(mupdfSrcDir, mupdfTargetDir, { recursive: true, dereference: true });
+if (!fs.existsSync(path.join(mupdfTargetDir, 'dist', 'mupdf.js'))) {
+  throw new Error(`mupdf bundle missing dist/mupdf.js inside ${mupdfTargetDir}`);
 }
 
 // 7. Copy agent daemon bundle into dist/bundled-agent

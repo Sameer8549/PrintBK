@@ -58,8 +58,10 @@ if (!fs.existsSync(distInstallerDir)) {
 
 // Step 4: Discover Installer Files & Compute Hashes
 console.log('\n🔐 Step 4: Computing Cryptographic Hashes for Release Assets...');
+const pkgVer = JSON.parse(fs.readFileSync(path.join(counterAppDir, 'package.json'), 'utf8')).version || '1.0.1';
 const files = fs.readdirSync(distInstallerDir);
-const versionedInstaller = files.find(f => f.startsWith('PrintBK-Counter-Setup-') && f.endsWith('.exe') && !f.includes('blockmap'));
+const versionedInstaller = files.find(f => f === `PrintBK-Counter-Setup-${pkgVer}.exe`)
+  || files.find(f => f.startsWith('PrintBK-Counter-Setup-') && f.endsWith('.exe') && !f.includes('blockmap'));
 
 if (!versionedInstaller) {
   throw new Error('Could not find versioned installer executable in dist/installer');

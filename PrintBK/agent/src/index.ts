@@ -5,12 +5,20 @@ import crypto from 'crypto';
 function getCleanSpoolDir(fallbackWorkDir: string): string {
   if (process.platform === 'win32') {
     const baseProgData = process.env.ProgramData || 'C:\\ProgramData';
-    const candidate = path.join(baseProgData, 'PrintBK', 'Spool');
-    try {
-      fs.mkdirSync(candidate, { recursive: true });
-      fs.accessSync(candidate, fs.constants.W_OK);
-      return candidate;
-    } catch (_) {}
+    const basePublic = process.env.PUBLIC || 'C:\\Users\\Public';
+    const candidates = [
+      path.join(baseProgData, 'PrintBK', 'Spool'),
+      path.join(basePublic, 'PrintBK', 'Spool')
+    ];
+    for (const candidate of candidates) {
+      try {
+        fs.mkdirSync(candidate, { recursive: true });
+        const probe = path.join(candidate, `.probe_${process.pid}_${Date.now()}`);
+        fs.writeFileSync(probe, 'ok');
+        fs.unlinkSync(probe);
+        return candidate;
+      } catch (_) {}
+    }
   }
   return fallbackWorkDir;
 }
@@ -274,6 +282,7 @@ class PrintAgentDaemon {
           const pp = msg.printerProfiles;
           this.lastLocalPrinterUpdateAt = Date.now();
           if (pp.bw !== undefined) this.config.printerProfiles.bw = sanitizePrinterName(pp.bw);
+          if (pp.bw_small !== undefined) this.config.printerProfiles.bw_small = sanitizePrinterName(pp.bw_small);
           if (pp.colour !== undefined) this.config.printerProfiles.colour = sanitizePrinterName(pp.colour);
           if (pp.photo !== undefined) this.config.printerProfiles.photo = sanitizePrinterName(pp.photo);
           if (msg.ipPrinters && typeof msg.ipPrinters === 'object') {
@@ -283,7 +292,7 @@ class PrintAgentDaemon {
             printerProfiles: this.config.printerProfiles,
             ...(this.config.ipPrinters ? { ipPrinters: this.config.ipPrinters } : {})
           });
-          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
+          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
           await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
           await this.sendHeartbeat().catch(() => {});
         } else if (msg?.type === 'poll_now') {
@@ -418,11 +427,16 @@ class PrintAgentDaemon {
           if (body.shop_settings.printer_mapping && (Date.now() - this.lastLocalPrinterUpdateAt > 8000)) {
             const pm = body.shop_settings.printer_mapping;
             const nextBw = sanitizePrinterName(pm.bw);
+            const nextBwSmall = sanitizePrinterName(pm.bw_small);
             const nextColour = sanitizePrinterName(pm.colour);
             const nextPhoto = sanitizePrinterName(pm.photo);
             let changed = false;
             if (nextBw && this.config.printerProfiles.bw !== nextBw) {
               this.config.printerProfiles.bw = nextBw;
+              changed = true;
+            }
+            if (pm.bw_small !== undefined && this.config.printerProfiles.bw_small !== nextBwSmall) {
+              this.config.printerProfiles.bw_small = nextBwSmall;
               changed = true;
             }
             if (nextColour && this.config.printerProfiles.colour !== nextColour) {
@@ -435,7 +449,7 @@ class PrintAgentDaemon {
             }
             if (changed) {
               saveConfig({ printerProfiles: this.config.printerProfiles });
-              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
+              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
               discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => {});
             }
           }
@@ -610,7 +624,7 @@ class PrintAgentDaemon {
         await executeSumatraPrint(
           tempPdf,
           printerName,
-          { copies: 1, paper: 'A4' },
+          { copies: 1, paper: 'A4', docTitle: 'PrintBK Test Page' },
           this.config.sumatraPath,
           this.resolveIpTarget(printerName)
         );
@@ -660,7 +674,7 @@ class PrintAgentDaemon {
         this.activeJobTempFiles.push(tempPdf);
 
         await this.reportProgress(job.id, 1, 1);
-        await executeSumatraPrint(tempPdf, printerName, { copies: 1, paper: 'A4' }, this.config.sumatraPath);
+        await executeSumatraPrint(tempPdf, printerName, { copies: 1, paper: 'A4', docTitle: 'PrintBK QR Poster' }, this.config.sumatraPath);
         cleanJobFiles([tempPdf]);
       }
 
@@ -801,10 +815,13 @@ class PrintAgentDaemon {
 
           const totalPartPages = part.pageCount * Math.max(1, Number(part.copies || 1));
           const isSmallBwPart = part.role === 'bw' && totalPartPages <= 10 && Boolean(profileBwSmall);
+          const isLargeBwPart = part.role === 'bw' && totalPartPages > 10;
 
           let targetPrinter = '';
           if (isSmallBwPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase())) {
             targetPrinter = profileBwSmall;
+          } else if (isLargeBwPart && profileBw && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase() || jobPrinterClean.toLowerCase() === profileBw.toLowerCase())) {
+            targetPrinter = profileBw;
           } else if (finalParts.length === 1 && jobPrinterClean) {
             targetPrinter = jobPrinterClean;
           } else if (part.role === 'photo') {
@@ -1073,7 +1090,7 @@ class PrintAgentDaemon {
       } else {
         const tempPdf = path.join(this.config.workDir, `local_test_${Date.now()}.pdf`);
         fs.writeFileSync(tempPdf, pdfBytes);
-        await executeSumatraPrint(tempPdf, target, { copies: 1, paper: 'A4' }, this.config.sumatraPath);
+        await executeSumatraPrint(tempPdf, target, { copies: 1, paper: 'A4', docTitle: 'PrintBK Test Page' }, this.config.sumatraPath);
         cleanJobFiles([tempPdf]);
       }
       logger.info(`[Agent] Local test print completed on: ${target}`);

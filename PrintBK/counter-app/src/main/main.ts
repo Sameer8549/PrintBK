@@ -567,6 +567,12 @@ async function checkForAppUpdates(manual = false) {
 
       if (latestVer > currentVer) {
         if (appConfig.autoUpdate) {
+          try {
+            autoUpdater.setFeedURL({
+              provider: 'generic',
+              url: data.updateFeedUrl || appConfig.updateFeedUrl || defaultUpdateFeedUrl
+            });
+          } catch (_) {}
           autoUpdater.checkForUpdatesAndNotify();
         } else if (manual) {
           dialog.showMessageBox({

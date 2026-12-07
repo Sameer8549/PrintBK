@@ -251,7 +251,7 @@ router.get('/version', (req, res) => {
     return res.json(versionCache.data);
   }
 
-  const latestVersion = process.env.COUNTER_LATEST_VERSION || '1.0.0';
+  const latestVersion = process.env.COUNTER_LATEST_VERSION || '1.0.1';
   const minSupportedVersion = process.env.COUNTER_MIN_VERSION || '1.0.0';
   let fileSize = process.env.COUNTER_FILE_SIZE || '100.5 MB';
   let fileSizeBytes = Number(process.env.COUNTER_FILE_SIZE_BYTES) || 105404787;
@@ -268,10 +268,10 @@ router.get('/version', (req, res) => {
   const releasesRepo = process.env.GITHUB_RELEASES_REPO || 'PrintBK-releases';
   const defaultReleaseBase = `https://github.com/${releasesOwner}/${releasesRepo}/releases/latest/download`;
 
-  const downloadUrl = process.env.COUNTER_DOWNLOAD_URL || `${defaultReleaseBase}/PrintBK-Counter-Setup-1.0.0.exe`;
+  const downloadUrl = process.env.COUNTER_DOWNLOAD_URL || `${defaultReleaseBase}/PrintBK-Counter-Setup-${latestVersion}.exe`;
   const stableDownloadUrl = process.env.COUNTER_STABLE_DOWNLOAD_URL || `${defaultReleaseBase}/PrintBK-Counter-Setup.exe`;
   const updateFeedUrl = process.env.COUNTER_UPDATE_URL || defaultReleaseBase;
-  const releaseNotes = process.env.COUNTER_RELEASE_NOTES || 'PrintBK Counter v1.0.0 Production Release (November 26, 2026): Unified All-In-One Windows Agent Runner, zero-delay instant checkout, direct UPI QR payment flow, B/W, Colour, Custom Split, and Photo physical print routing.';
+  const releaseNotes = process.env.COUNTER_RELEASE_NOTES || 'PrintBK Counter v1.0.1 Production Release: Native GDI+ PrintBKSpooler displaying exact Order # file names on all physical printers, <=10 pages B&W printer auto-routing, 4x6 Photo Studio with Passport 4x2 mixed rows (Rs 40 default), and per-grid zoom/crop.';
 
   const data = {
     ok: true,

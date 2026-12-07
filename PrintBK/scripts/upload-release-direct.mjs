@@ -27,23 +27,48 @@ if (!token) {
   process.exit(1);
 }
 
+const counterPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'counter-app', 'package.json'), 'utf8'));
+const APP_VERSION = counterPkg.version || '1.0.1';
 const OWNER = 'Sameer8549';
 const REPO = 'PrintBK-releases';
-const TAG = 'v1.0.0';
+const TAG = `v${APP_VERSION}`;
 
 async function uploadAll() {
-  console.log('Fetching release info...');
-  const relRes = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${TAG}`, {
+  console.log(`Fetching/creating release ${TAG}...`);
+  let relRes = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${TAG}`, {
     headers: {
       'Authorization': `Bearer ${token}`,
       'Accept': 'application/vnd.github+json',
       'User-Agent': 'PrintBK-Uploader'
     }
   });
-  if (!relRes.ok) throw new Error(`Fetch release failed: ${relRes.status}`);
-  const release = await relRes.json();
+  let release;
+  if (relRes.status === 404) {
+    const createRes = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'PrintBK-Uploader'
+      },
+      body: JSON.stringify({
+        tag_name: TAG,
+        name: `PrintBK Counter ${TAG}`,
+        body: `PrintBK Counter ${TAG}: Native GDI+ PrintBKSpooler displaying exact Order # file name on physical printers, <=10 pages printer routing, 4x6 Photo Studio with Passport 4x2 mixed rows (Rs 40 default), and per-grid zoom/crop.`,
+        draft: false,
+        prerelease: false,
+        make_latest: 'true'
+      })
+    });
+    if (!createRes.ok) throw new Error(`Create release failed: ${createRes.status} ${await createRes.text()}`);
+    release = await createRes.json();
+  } else {
+    if (!relRes.ok) throw new Error(`Fetch release failed: ${relRes.status}`);
+    release = await relRes.json();
+  }
   const releaseId = release.id;
-  console.log(`Release ${TAG} found (ID: ${releaseId})`);
+  console.log(`Release ${TAG} ready (ID: ${releaseId})`);
 
   // Delete existing assets on GitHub to ensure clean overwrite
   for (const a of (release.assets || [])) {
@@ -65,11 +90,11 @@ async function uploadAll() {
 
   // Assets to upload
   const filesToUpload = [
-    'PrintBK-Counter-Setup-1.0.0.exe',
+    `PrintBK-Counter-Setup-${APP_VERSION}.exe`,
     'PrintBK-Counter-Setup.exe',
     'latest.yml',
     'checksums.txt',
-    'PrintBK-Counter-Setup-1.0.0.exe.blockmap'
+    `PrintBK-Counter-Setup-${APP_VERSION}.exe.blockmap`
   ].filter(f => fs.existsSync(path.join(installerDir, f)));
 
   for (const f of filesToUpload) {

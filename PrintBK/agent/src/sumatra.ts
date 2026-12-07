@@ -3,6 +3,7 @@ import os from 'os';
 import path from 'path';
 import net from 'net';
 import { execFile } from 'child_process';
+import { pathToFileURL } from 'url';
 import util from 'util';
 
 const execFileAsync = util.promisify(execFile);
@@ -258,10 +259,33 @@ export function findPrintBKSpoolerBinary(explicitPath?: string): string | null {
   return null;
 }
 
+function resolveMupdfModuleSpec(): string {
+  const resourcesDir = (process as any).resourcesPath;
+  const execDir = path.dirname(process.execPath || '');
+  const moduleDir = getAgentModuleDir();
+
+  const candidates = [
+    resourcesDir ? path.join(resourcesDir, 'mupdf', 'dist', 'mupdf.js') : '',
+    execDir ? path.join(execDir, 'resources', 'mupdf', 'dist', 'mupdf.js') : '',
+    path.resolve(process.cwd(), 'node_modules', 'mupdf', 'dist', 'mupdf.js'),
+    path.resolve(process.cwd(), 'PrintBK', 'agent', 'node_modules', 'mupdf', 'dist', 'mupdf.js'),
+    path.resolve(moduleDir, '../node_modules/mupdf/dist/mupdf.js'),
+    path.resolve(moduleDir, '../../node_modules/mupdf/dist/mupdf.js'),
+    path.resolve(moduleDir, '../../../node_modules/mupdf/dist/mupdf.js'),
+    path.resolve(moduleDir, '../../mupdf/dist/mupdf.js'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) {
+      return pathToFileURL(c).href;
+    }
+  }
+  return 'mupdf';
+}
+
 async function renderPdfPagesWithMupdf(filePath: string, outDir: string, dpi = 300): Promise<number> {
   // Use Function wrapper so CommonJS TypeScript compilation preserves native ESM import() for mupdf
   const dynamicImport = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
-  const mupdf = await dynamicImport('mupdf');
+  const mupdf = await dynamicImport(resolveMupdfModuleSpec());
   const pdfBytes = fs.readFileSync(filePath);
   const doc = mupdf.Document.openDocument(pdfBytes, 'application/pdf');
   const count = doc.countPages();

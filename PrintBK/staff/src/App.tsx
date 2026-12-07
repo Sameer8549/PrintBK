@@ -1296,17 +1296,17 @@ function PrinterSettingsPanel({
     const partialUpdate: { bw?: string; bw_small?: string; colour?: string; photo?: string } = { [role]: cleanName }
     const nextMapping: Record<string, string> = {}
     if (role === "bw") nextMapping.bw = cleanName
-    else if (selectedBw || configuredBw) nextMapping.bw = selectedBw || configuredBw
+    else if (selectedBw || configuredBw || bwPrinter?.name) nextMapping.bw = selectedBw || configuredBw || bwPrinter?.name || ""
     if (role === "bw_small") nextMapping.bw_small = cleanName
     else if (selectedBwSmall || configuredBwSmall) nextMapping.bw_small = selectedBwSmall || configuredBwSmall
     if (role === "colour") nextMapping.colour = cleanName
-    else if (selectedColour || configuredColour) nextMapping.colour = selectedColour || configuredColour
+    else if (selectedColour || configuredColour || colourPrinter?.name) nextMapping.colour = selectedColour || configuredColour || colourPrinter?.name || ""
     if (role === "photo") nextMapping.photo = cleanName
-    else if (selectedPhoto || configuredPhoto) nextMapping.photo = selectedPhoto || configuredPhoto
+    else if (selectedPhoto || configuredPhoto || photoPrinter?.name) nextMapping.photo = selectedPhoto || configuredPhoto || photoPrinter?.name || ""
 
     try {
       await updateShopSettings({ printer_mapping: nextMapping })
-      if (cleanName) {
+      if (cleanName && role !== "bw_small") {
         await addStaffPrinter(cleanName, role)
       }
       await (window as any).printbkCounter?.updatePrinters?.(partialUpdate)

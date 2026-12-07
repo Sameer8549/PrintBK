@@ -1121,11 +1121,11 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           const s = itemPayload.settings || itemPayload;
           const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
           const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
-          let docPages = Number(s.bwPagesCount || s.pagesTotal || s.pagesCount || s.pages || itemPayload.pages || 0);
+          let docPages = Number(s.selectedPagesCount || s.billablePages || s.bwPagesCount || s.pagesTotal || s.pagesCount || s.pages || itemPayload.selectedPagesCount || itemPayload.pages || 0);
           if (!docPages && filesArr.length > 0) {
             docPages = filesArr.reduce((acc, f) => {
               const fc = Math.max(1, Number(f?.settings?.copies || f?.copies || 1));
-              const fp = Number(f?.settings?.pagesCount || f?.pagesCount || f?.pages || 1);
+              const fp = Number(f?.settings?.selectedPagesCount || f?.settings?.pagesCount || f?.pagesCount || f?.pages || 1);
               return acc + fp * fc;
             }, 0);
             docPages = docPages > 0 ? docPages : 1;
@@ -1546,22 +1546,26 @@ router.post('/printers/add', async (req, res) => {
     const now = nowSec();
     const printerId = crypto.randomUUID();
 
+    const dbPrinterRole = role === 'bw_small' ? 'bw' : role;
     if (zcql) {
       try {
         const existing = await zcql.executeZCQLQuery(`SELECT id FROM printers WHERE name = '${esc(printerName)}' LIMIT 1`);
         if (existing && existing.length > 0) {
-          await zcql.executeZCQLQuery(`UPDATE printers SET role = '${esc(role)}', online = ${!!online}, last_seen = ${now} WHERE id = '${existing[0].printers.id}'`);
+          if (role !== 'bw_small') {
+            await zcql.executeZCQLQuery(`UPDATE printers SET role = '${esc(dbPrinterRole)}', online = ${!!online}, last_seen = ${now} WHERE id = '${existing[0].printers.id}'`);
+          }
         } else {
-          await zcql.executeZCQLQuery(`INSERT INTO printers (id, name, role, online, status, last_seen) VALUES ('${printerId}', '${esc(printerName)}', '${esc(role)}', ${!!online}, 'ready', ${now})`);
+          await zcql.executeZCQLQuery(`INSERT INTO printers (id, name, role, online, status, last_seen) VALUES ('${printerId}', '${esc(printerName)}', '${esc(dbPrinterRole)}', ${!!online}, 'ready', ${now})`);
         }
       } catch (_) {}
     }
 
     if (global.__printbk_printers) {
+      const prevMem = global.__printbk_printers.get(printerName);
       global.__printbk_printers.set(printerName, {
         id: printerId,
         name: printerName,
-        role,
+        role: (role === 'bw_small' && prevMem?.role) ? prevMem.role : dbPrinterRole,
         online: !!online,
         status: 'ready',
         last_seen: now,

@@ -49,6 +49,10 @@ module.exports = {
       to: 'agent'
     },
     {
+      from: 'dist/mupdf',
+      to: 'mupdf'
+    },
+    {
       from: 'agent.js',
       to: 'agent.js'
     }
