@@ -37,11 +37,19 @@ class PrintBKSpooler
             return 2;
         }
 
-        string[] files = Directory.GetFiles(pagesDir, "*.png");
+        string[] rawFiles = Directory.GetFiles(pagesDir);
+        var filesList = new System.Collections.Generic.List<string>();
+        foreach (string f in rawFiles)
+        {
+            string ext = Path.GetExtension(f).ToLowerInvariant();
+            if (ext == ".bmp" || ext == ".png" || ext == ".jpg" || ext == ".jpeg")
+                filesList.Add(f);
+        }
+        string[] files = filesList.ToArray();
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
         if (files.Length == 0)
         {
-            Console.Error.WriteLine("No PNG pages found in: " + pagesDir);
+            Console.Error.WriteLine("No BMP/PNG pages found in: " + pagesDir);
             return 3;
         }
 
@@ -59,7 +67,9 @@ class PrintBKSpooler
                 pd.PrinterSettings.PrintToFile = true;
                 pd.PrinterSettings.PrintFileName = outFile;
             }
-            pd.PrinterSettings.Copies = (short)Math.Max(1, Math.Min(short.MaxValue, copies));
+            // Collate copies in PrintPage loop directly so every Windows driver prints exact N copies in ONE fast spool job
+            int copyCount = Math.Max(1, Math.Min(999, copies));
+            pd.PrinterSettings.Copies = 1;
 
             string dLower = (duplexStr ?? "simplex").ToLowerInvariant();
             if (dLower == "duplexlong") pd.PrinterSettings.Duplex = Duplex.Vertical;
@@ -71,22 +81,26 @@ class PrintBKSpooler
             pd.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
             pd.DefaultPageSettings.PaperSize = ResolvePaperSize(pd.PrinterSettings, paperStr);
 
-            using (var firstImg = Image.FromFile(files[0]))
+            // Preload page images once for fast collated multi-copy streaming (avoids N * file I/O per copy)
+            bool[] isLandscapeCache = new bool[files.Length];
+            Image[] cachedImages = new Image[files.Length];
+            for (int fi = 0; fi < files.Length; fi++)
             {
-                pd.DefaultPageSettings.Landscape = firstImg.Width > firstImg.Height;
+                cachedImages[fi] = Image.FromFile(files[fi]);
+                isLandscapeCache[fi] = cachedImages[fi].Width > cachedImages[fi].Height;
             }
+            pd.DefaultPageSettings.Landscape = isLandscapeCache[0];
             pd.PrintController = new StandardPrintController();
 
+            int totalPrints = files.Length * copyCount;
             int pageIdx = 0;
 
             pd.QueryPageSettings += (sender, qe) =>
             {
-                if (pageIdx < files.Length)
+                if (pageIdx < totalPrints)
                 {
-                    using (var p = Image.FromFile(files[pageIdx]))
-                    {
-                        qe.PageSettings.Landscape = p.Width > p.Height;
-                    }
+                    int srcIdx = pageIdx % files.Length;
+                    qe.PageSettings.Landscape = isLandscapeCache[srcIdx];
                     qe.PageSettings.Color = isColor;
                     qe.PageSettings.Margins = new Margins(0, 0, 0, 0);
                 }
@@ -94,28 +108,37 @@ class PrintBKSpooler
 
             pd.PrintPage += (sender, ev) =>
             {
-                if (pageIdx >= files.Length)
+                if (pageIdx >= totalPrints)
                 {
                     ev.HasMorePages = false;
                     return;
                 }
-                using (var img = Image.FromFile(files[pageIdx]))
-                {
-                    Rectangle bounds = ev.PageBounds;
-                    float scale = Math.Min((float)bounds.Width / img.Width, (float)bounds.Height / img.Height);
-                    float dw = img.Width * scale;
-                    float dh = img.Height * scale;
-                    float dx = bounds.X + (bounds.Width - dw) / 2f;
-                    float dy = bounds.Y + (bounds.Height - dh) / 2f;
-                    ev.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    ev.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    ev.Graphics.DrawImage(img, dx, dy, dw, dh);
-                }
+                int srcIdx = pageIdx % files.Length;
+                var img = cachedImages[srcIdx];
+                Rectangle bounds = ev.PageBounds;
+                float scale = Math.Min((float)bounds.Width / img.Width, (float)bounds.Height / img.Height);
+                float dw = img.Width * scale;
+                float dh = img.Height * scale;
+                float dx = bounds.X + (bounds.Width - dw) / 2f;
+                float dy = bounds.Y + (bounds.Height - dh) / 2f;
+                ev.Graphics.InterpolationMode = isColor ? InterpolationMode.HighQualityBicubic : InterpolationMode.HighQualityBilinear;
+                ev.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                ev.Graphics.DrawImage(img, dx, dy, dw, dh);
                 pageIdx++;
-                ev.HasMorePages = pageIdx < files.Length;
+                ev.HasMorePages = pageIdx < totalPrints;
             };
 
-            pd.Print();
+            try
+            {
+                pd.Print();
+            }
+            finally
+            {
+                for (int fi = 0; fi < cachedImages.Length; fi++)
+                {
+                    if (cachedImages[fi] != null) cachedImages[fi].Dispose();
+                }
+            }
             return 0;
         }
         catch (Exception ex)

@@ -167,16 +167,6 @@ export async function processDocumentLayout(
     } else {
       processedDoc.addPage(page);
     }
-
-    // Back-to-Back separator boundary: if this blank separator landed on a FRONT sheet side (odd total now)
-    // and more pages follow, add 1 blank pad page on the BACK so the NEXT file NEVER prints on the back of the separator!
-    if (effectiveSidesPre === 'double' && separatorSet.has(pageNum) && i < copiedPages.length - 1) {
-      if (processedDoc.getPageCount() % 2 !== 0) {
-        const lastP = processedDoc.getPage(processedDoc.getPageCount() - 1);
-        const { width: lpW, height: lpH } = lastP.getSize();
-        processedDoc.addPage([lpW, lpH]);
-      }
-    }
   }
 
   const finalPageCount = processedDoc.getPageCount();
@@ -409,13 +399,6 @@ export async function expandAndMergePdfParts(
       const doc = await PDFDocument.load(part.pdfBytes);
       const copied = await mergedDoc.copyPages(doc, doc.getPageIndices());
       copied.forEach(p => mergedDoc.addPage(p));
-
-      // For separate-setting reports merged on counter, insert a clean blank separator page between distinct report parts
-      if (options?.insertSeparatorBetweenParts && idx < bucket.length - 1 && mergedDoc.getPageCount() > 0) {
-        const lastP = mergedDoc.getPage(mergedDoc.getPageCount() - 1);
-        const { width, height } = lastP.getSize();
-        mergedDoc.addPage([width, height]);
-      }
 
       if (duplex !== 'simplex' && mergedDoc.getPageCount() % 2 !== 0) {
         const lastP = mergedDoc.getPage(mergedDoc.getPageCount() - 1);

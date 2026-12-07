@@ -25,7 +25,9 @@ export interface AgentSupervisorOptions {
   bwPrinter?: string;
   bwSmallPrinter?: string;
   colourPrinter?: string;
+  colourSmallPrinter?: string;
   photoPrinter?: string;
+  passportPhotoPrinter?: string;
   fetchHandler?: (url: string, options?: any) => Promise<SupervisedFetchResponse>;
 }
 
@@ -65,7 +67,7 @@ export class AgentSupervisor extends EventEmitter {
     return this.status;
   }
 
-  public updateCredentials(token: string, label?: string, apiBase?: string, printers?: { bw?: string; bw_small?: string; colour?: string; photo?: string }): void {
+  public updateCredentials(token: string, label?: string, apiBase?: string, printers?: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string }): void {
     this.options.agentToken = token;
     if (label) this.options.deviceLabel = label;
     if (apiBase) this.options.apiBase = apiBase;
@@ -73,7 +75,9 @@ export class AgentSupervisor extends EventEmitter {
       if (printers.bw !== undefined) this.options.bwPrinter = printers.bw;
       if (printers.bw_small !== undefined) this.options.bwSmallPrinter = printers.bw_small;
       if (printers.colour !== undefined) this.options.colourPrinter = printers.colour;
+      if (printers.colour_small !== undefined) this.options.colourSmallPrinter = printers.colour_small;
       if (printers.photo !== undefined) this.options.photoPrinter = printers.photo;
+      if (printers.passport_photo !== undefined) this.options.passportPhotoPrinter = printers.passport_photo;
     }
     if (this.child) {
       this.restart();
@@ -81,7 +85,7 @@ export class AgentSupervisor extends EventEmitter {
   }
 
   public updatePrinters(
-    printers: { bw?: string; bw_small?: string; colour?: string; photo?: string },
+    printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string },
     ipPrinters?: Record<string, { ip: string; port: number; protocol: 'raw' | 'lpr' }>
   ): void {
     const partialProfiles: Record<string, string> = {};
@@ -97,9 +101,17 @@ export class AgentSupervisor extends EventEmitter {
       this.options.colourPrinter = printers.colour;
       partialProfiles.colour = printers.colour;
     }
+    if (printers.colour_small !== undefined) {
+      this.options.colourSmallPrinter = printers.colour_small;
+      partialProfiles.colour_small = printers.colour_small;
+    }
     if (printers.photo !== undefined) {
       this.options.photoPrinter = printers.photo;
       partialProfiles.photo = printers.photo;
+    }
+    if (printers.passport_photo !== undefined) {
+      this.options.passportPhotoPrinter = printers.passport_photo;
+      partialProfiles.passport_photo = printers.passport_photo;
     }
 
     if (this.child && this.child.connected) {
@@ -208,7 +220,9 @@ export class AgentSupervisor extends EventEmitter {
     if (this.options.bwPrinter) env.BW_PRINTER = this.options.bwPrinter;
     if (this.options.bwSmallPrinter) env.BW_SMALL_PRINTER = this.options.bwSmallPrinter;
     if (this.options.colourPrinter) env.COLOUR_PRINTER = this.options.colourPrinter;
+    if (this.options.colourSmallPrinter) env.COLOUR_SMALL_PRINTER = this.options.colourSmallPrinter;
     if (this.options.photoPrinter) env.PHOTO_PRINTER = this.options.photoPrinter;
+    if (this.options.passportPhotoPrinter) env.PASSPORT_PHOTO_PRINTER = this.options.passportPhotoPrinter;
     if (this.options.sumatraPath) env.SUMATRA_PATH = this.options.sumatraPath;
     if (this.options.libreOfficePath) env.LIBREOFFICE_PATH = this.options.libreOfficePath;
     if (this.options.dryRun) env.DRY_RUN = 'true';
@@ -310,7 +324,7 @@ export class AgentSupervisor extends EventEmitter {
     }
   }
 
-  public sendTestPrint(role: 'bw' | 'colour' | 'photo', specificPrinter?: string): Promise<boolean> {
+  public sendTestPrint(role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo', specificPrinter?: string): Promise<boolean> {
     return new Promise((resolve) => {
       if (!this.child || !this.child.connected) {
         return resolve(false);

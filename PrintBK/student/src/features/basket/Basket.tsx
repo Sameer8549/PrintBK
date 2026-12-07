@@ -824,31 +824,28 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
         position: 'relative',
         cursor: go ? 'pointer' : 'default',
         width: '100%',
+        margin: '0 auto',
         maxWidth: (isPhotoSheet && ((file as any).photoLayout?.includes('Square') || (file as any).photoLayout?.includes('8x8') || (file as any).photoLayout?.includes('8×8') || (s as any).photoSize === '8x8'))
           ? 280
           : (isPhotoSheet && ((file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6'))
           ? (isSheetWide ? 330 : 220)
-          : isSheetWide ? (s.paper === 'A3' ? 360 : 330) : (s.paper === 'A3' ? 275 : 245),
+          : isSheetWide ? (s.paper === 'A3' ? 350 : 320) : (s.paper === 'A3' ? 270 : 240),
         aspectRatio: (isPhotoSheet && ((file as any).photoLayout?.includes('Square') || (file as any).photoLayout?.includes('8x8') || (file as any).photoLayout?.includes('8×8') || (s as any).photoSize === '8x8'))
           ? '1 / 1'
           : (isPhotoSheet && ((file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6'))
           ? (isSheetWide ? '1.5 / 1' : '1 / 1.5')
-          : isSheetWide ? '1.414 / 1' : '1 / 1.414',
-        minHeight: (isPhotoSheet && ((file as any).photoLayout?.includes('Square') || (file as any).photoLayout?.includes('8x8') || (file as any).photoLayout?.includes('8×8') || (s as any).photoSize === '8x8'))
-          ? 280
-          : (isPhotoSheet && ((file as any).photoLayout?.includes('4x6') || (file as any).photoLayout?.includes('4×6') || (s as any).photoSize === '4x6'))
-          ? (isSheetWide ? 220 : 330)
-          : isSheetWide ? (s.paper === 'A3' ? 245 : 220) : (s.paper === 'A3' ? 350 : 310),
+          : isSheetWide ? '297 / 210' : '210 / 297',
         background: '#fff',
-        borderRadius: 8,
-        border: s.paper === 'A3' ? '2.5px solid #0f172a' : '2px solid #0f172a',
+        borderRadius: 6,
+        border: s.paper === 'A3' ? '2px solid #ca8a04' : '1.5px solid #cbd5e1',
         boxShadow: isDouble
-          ? (s.paper === 'A3' ? '5px 5px 0 #ca8a04, 9px 9px 0 #0f172a' : '4px 4px 0 #cbd5e1, 8px 8px 0 #94a3b8')
-          : (s.paper === 'A3' ? '5px 5px 0 #eab308' : '4px 4px 0 #cbd5e1'),
+          ? '0 6px 18px rgba(15, 23, 42, 0.10)'
+          : '0 4px 14px rgba(15, 23, 42, 0.08)',
         overflow: 'hidden',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        padding: isPhotoSheet ? 0 : 10,
         transition: 'all 0.25s ease',
         boxSizing: 'border-box'
       }}>
@@ -1037,8 +1034,9 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
                 style={{
                   maxWidth: '100%',
                   maxHeight: '100%',
-                  width: '100%',
+                  width: 'auto',
                   height: 'auto',
+                  margin: 'auto',
                   display: rendered ? 'block' : 'none',
                   objectFit: 'contain',
                   imageRendering: 'auto',
@@ -1050,11 +1048,11 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
             )}
             {isPdf && !rendered && (
               <div style={{
-                width: '88%',
-                height: '88%',
+                width: '100%',
+                height: '100%',
                 background: isBW ? '#f8fafc' : 'linear-gradient(135deg, #f0fdf4 0%, #dbeafe 100%)',
-                borderRadius: 6,
-                border: '1px solid #cbd5e1',
+                borderRadius: 4,
+                border: '1px solid #e2e8f0',
                 padding: '12px',
                 boxSizing: 'border-box',
                 display: 'flex',
@@ -1073,25 +1071,6 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
                   <span style={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>Loading preview…</span>
                 </div>
                 <div style={{ fontSize: 8, color: '#94a3b8', textAlign: 'right' }}>{file.name}</div>
-              </div>
-            )}
-            {isCurrentPageBlankSeparator && (
-              <div style={{
-                position: 'absolute',
-                bottom: 8,
-                left: 8,
-                right: 8,
-                background: 'rgba(15, 23, 42, 0.78)',
-                color: '#f8fafc',
-                fontSize: 10,
-                fontWeight: 700,
-                padding: '4px 8px',
-                borderRadius: 6,
-                textAlign: 'center',
-                pointerEvents: 'none',
-                zIndex: 12
-              }}>
-                Blank Separator Page · Prevents files mixing
               </div>
             )}
 
@@ -1196,12 +1175,12 @@ function DocumentPreview({ file, go }: { file: PrintFile; go?: (screen: Screen) 
             {/* 4. Real DOCX Document Preview */}
             {isDoc && (
               <div style={{
-                width: '92%',
-                minHeight: 220,
+                width: '100%',
+                height: '100%',
                 background: '#ffffff',
-                border: '1.5px solid #cbd5e1',
-                borderRadius: 6,
-                padding: '14px 16px',
+                border: '1px solid #e2e8f0',
+                borderRadius: 4,
+                padding: '12px 14px',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: 'space-between',
@@ -1690,11 +1669,6 @@ function FileCard({
           {line && open && (
             <div style={{ fontSize: 10.5, color: '#64748b', fontWeight: 600, marginTop: 2, lineHeight: 1.25 }}>
               <span>{line.formula}</span>
-              {separatorSet.size > 0 && (
-                <span style={{ marginLeft: 6, color: '#0369a1' }}>
-                  ({separatorSet.size} free blank separator{separatorSet.size > 1 ? 's' : ''})
-                </span>
-              )}
             </div>
           )}
 
@@ -2146,7 +2120,6 @@ function FileCard({
                               </div>
                               <div style={{ fontSize: 10, color: '#64748b' }}>
                                 p.{seg.startPage}–{seg.endPage} ({seg.contentPages} pg{seg.contentPages !== 1 ? 's' : ''})
-                                {seg.separatorPage ? ` · Blank sep p.${seg.separatorPage}` : ''}
                               </div>
                             </div>
                             {isColourAvail && isBwAvail && (
@@ -2468,7 +2441,7 @@ function Basket({ go, setSheet }: { go: (screen: Screen) => void; setSheet: (she
                 fontWeight: 700,
                 lineHeight: 1.4
               }}>
-                Separate per-file Report settings · Blank separator page automatically inserted between reports in the same order (B&amp;W &amp; Colour grouped separately on Counter).
+                Separate per-file Report settings · B&amp;W &amp; Colour reports are grouped and routed automatically on Counter.
               </div>
             )}
             {files.map((f, idx) => {

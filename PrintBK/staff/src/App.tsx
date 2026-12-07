@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react"
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import QRCode from "qrcode"
 import {
   isStaffPaired,
@@ -437,7 +437,7 @@ function PrinterDropdownRow({
   printers?: LivePrinter[]
   onSelect?: (printerName: string) => void
   onTest: () => void
-  role?: "bw" | "bw_small" | "colour" | "photo" | "both"
+  role?: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo" | "both"
   allowEmpty?: boolean
   emptyLabel?: string
 }) {
@@ -642,6 +642,7 @@ function Header({
   const mappedBwName = (shop as any)?.printer_mapping?.bw || (shop as any)?.shop_info?.printer_mapping?.bw || ""
   const mappedBwSmallName = (shop as any)?.printer_mapping?.bw_small || (shop as any)?.shop_info?.printer_mapping?.bw_small || ""
   const mappedColourName = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
+  const mappedColourSmallName = (shop as any)?.printer_mapping?.colour_small || (shop as any)?.shop_info?.printer_mapping?.colour_small || ""
   const bwMatched = mappedBwName
     ? printers.find((p) => p.name.toLowerCase() === mappedBwName.toLowerCase()) || { id: mappedBwName, name: mappedBwName, role: "bw", online: online }
     : printers.find((p) => p.role === "bw") || printers[0]
@@ -651,9 +652,13 @@ function Header({
   const colourMatched = mappedColourName
     ? printers.find((p) => p.name.toLowerCase() === mappedColourName.toLowerCase()) || { id: mappedColourName, name: mappedColourName, role: "colour", online: online }
     : printers.find((p) => p.role === "colour") || printers.find((p) => p.name !== bwMatched?.name) || bwMatched
+  const colourSmallMatched = mappedColourSmallName
+    ? printers.find((p) => p.name.toLowerCase() === mappedColourSmallName.toLowerCase()) || { id: mappedColourSmallName, name: mappedColourSmallName, role: "colour_small", online: online }
+    : null
   const bwPrinter = bwMatched
   const bwSmallPrinter = bwSmallMatched
   const colourPrinter = colourMatched
+  const colourSmallPrinter = colourSmallMatched
 
   const closedText = closedSince
     ? `CLOSED SINCE ${new Date(closedSince * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
@@ -673,6 +678,7 @@ function Header({
         {bwPrinter && <PrinterPill role="B&W" name={bwPrinter.name} online={bwPrinter.online} />}
         {bwSmallPrinter && <PrinterPill role="≤10P" name={bwSmallPrinter.name} online={bwSmallPrinter.online} />}
         {colourPrinter && <PrinterPill role="COLOUR" name={colourPrinter.name} online={colourPrinter.online} />}
+        {colourSmallPrinter && <PrinterPill role="CLR≤10" name={colourSmallPrinter.name} online={colourSmallPrinter.online} />}
       </div>
       <nav className="nav-actions">
         {onRefresh && (
@@ -1000,6 +1006,7 @@ function PrinterSettingsPanel({
   onClose: () => void
   onOpenQrModal: () => void
   onRefreshLive: () => void
+  onLocalPrintersUpdated?: () => void
 }) {
   const [tab, setTab] = useState(0)
   const [saved, setSaved] = useState(false)
@@ -1218,12 +1225,16 @@ function PrinterSettingsPanel({
   const configuredBw = (shop as any)?.printer_mapping?.bw || (shop as any)?.shop_info?.printer_mapping?.bw || ""
   const configuredBwSmall = (shop as any)?.printer_mapping?.bw_small || (shop as any)?.shop_info?.printer_mapping?.bw_small || ""
   const configuredColour = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
+  const configuredColourSmall = (shop as any)?.printer_mapping?.colour_small || (shop as any)?.shop_info?.printer_mapping?.colour_small || ""
   const configuredPhoto = (shop as any)?.printer_mapping?.photo || (shop as any)?.shop_info?.printer_mapping?.photo || ""
+  const configuredPassportPhoto = (shop as any)?.printer_mapping?.passport_photo || (shop as any)?.shop_info?.printer_mapping?.passport_photo || ""
 
   const [selectedBw, setSelectedBw] = useState<string>(configuredBw)
   const [selectedBwSmall, setSelectedBwSmall] = useState<string>(configuredBwSmall)
   const [selectedColour, setSelectedColour] = useState<string>(configuredColour)
+  const [selectedColourSmall, setSelectedColourSmall] = useState<string>(configuredColourSmall)
   const [selectedPhoto, setSelectedPhoto] = useState<string>(configuredPhoto)
+  const [selectedPassportPhoto, setSelectedPassportPhoto] = useState<string>(configuredPassportPhoto)
   const [localSystemPrinters, setLocalSystemPrinters] = useState<LivePrinter[]>([])
   const [scanningSystem, setScanningSystem] = useState(false)
 
@@ -1277,23 +1288,34 @@ function PrinterSettingsPanel({
     if (configuredColour !== undefined) setSelectedColour(configuredColour)
   }, [configuredColour])
   useEffect(() => {
+    if (configuredColourSmall !== undefined) setSelectedColourSmall(configuredColourSmall)
+  }, [configuredColourSmall])
+  useEffect(() => {
     if (configuredPhoto !== undefined) setSelectedPhoto(configuredPhoto)
   }, [configuredPhoto])
+  useEffect(() => {
+    if (configuredPassportPhoto !== undefined) setSelectedPassportPhoto(configuredPassportPhoto)
+  }, [configuredPassportPhoto])
 
   const bwPrinter = selectedBw ? (allPrinters.find((p) => p.name === selectedBw) || { id: selectedBw, name: selectedBw, role: "bw", online: true }) : allPrinters.find((p) => p.role === "bw")
   const bwSmallPrinter = selectedBwSmall ? (allPrinters.find((p) => p.name === selectedBwSmall) || { id: selectedBwSmall, name: selectedBwSmall, role: "bw_small", online: true }) : null
   const colourPrinter = selectedColour ? (allPrinters.find((p) => p.name === selectedColour) || { id: selectedColour, name: selectedColour, role: "colour", online: true }) : allPrinters.find((p) => p.role === "colour")
+  const colourSmallPrinter = selectedColourSmall ? (allPrinters.find((p) => p.name === selectedColourSmall) || { id: selectedColourSmall, name: selectedColourSmall, role: "colour_small", online: true }) : null
   const photoPrinter = selectedPhoto ? (allPrinters.find((p) => p.name === selectedPhoto) || { id: selectedPhoto, name: selectedPhoto, role: "photo", online: true }) : allPrinters.find((p) => p.role === "photo")
+  const passportPhotoPrinter = selectedPassportPhoto ? (allPrinters.find((p) => p.name === selectedPassportPhoto) || { id: selectedPassportPhoto, name: selectedPassportPhoto, role: "passport_photo", online: true }) : null
 
-  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "photo", name: string) => {
+  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo", name: string) => {
     const cleanName = String(name || "").trim()
-    if (!cleanName && role !== "bw_small") return
+    const isOptionalRole = role === "bw_small" || role === "colour_small" || role === "passport_photo"
+    if (!cleanName && !isOptionalRole) return
     if (role === "bw") setSelectedBw(cleanName)
     if (role === "bw_small") setSelectedBwSmall(cleanName)
     if (role === "colour") setSelectedColour(cleanName)
+    if (role === "colour_small") setSelectedColourSmall(cleanName)
     if (role === "photo") setSelectedPhoto(cleanName)
+    if (role === "passport_photo") setSelectedPassportPhoto(cleanName)
 
-    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; photo?: string } = { [role]: cleanName }
+    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string } = { [role]: cleanName }
     const nextMapping: Record<string, string> = {}
     if (role === "bw") nextMapping.bw = cleanName
     else if (selectedBw || configuredBw || bwPrinter?.name) nextMapping.bw = selectedBw || configuredBw || bwPrinter?.name || ""
@@ -1301,15 +1323,24 @@ function PrinterSettingsPanel({
     else if (selectedBwSmall || configuredBwSmall) nextMapping.bw_small = selectedBwSmall || configuredBwSmall
     if (role === "colour") nextMapping.colour = cleanName
     else if (selectedColour || configuredColour || colourPrinter?.name) nextMapping.colour = selectedColour || configuredColour || colourPrinter?.name || ""
+    if (role === "colour_small") nextMapping.colour_small = cleanName
+    else if (selectedColourSmall || configuredColourSmall) nextMapping.colour_small = selectedColourSmall || configuredColourSmall
     if (role === "photo") nextMapping.photo = cleanName
     else if (selectedPhoto || configuredPhoto || photoPrinter?.name) nextMapping.photo = selectedPhoto || configuredPhoto || photoPrinter?.name || ""
+    if (role === "passport_photo") nextMapping.passport_photo = cleanName
+    else if (selectedPassportPhoto || configuredPassportPhoto) nextMapping.passport_photo = selectedPassportPhoto || configuredPassportPhoto
 
     try {
-      await updateShopSettings({ printer_mapping: nextMapping })
-      if (cleanName && role !== "bw_small") {
-        await addStaffPrinter(cleanName, role)
-      }
+      const localCfg = await (window as any).printbkCounter?.getLocalPrintersConfig?.().catch?.(() => null)
+      const deviceId = localCfg?.staffDeviceId || (typeof localStorage !== "undefined" ? localStorage.getItem("printbk_staff_device_id") : null) || undefined
       await (window as any).printbkCounter?.updatePrinters?.(partialUpdate)
+      onLocalPrintersUpdated?.()
+      await updateShopSettings({
+        ...(deviceId ? { device_id: deviceId, device_printer_mapping: nextMapping } : { printer_mapping: nextMapping })
+      })
+      if (cleanName && !isOptionalRole) {
+        await addStaffPrinter(cleanName, role, undefined, undefined, undefined, deviceId)
+      }
       setSaved(true)
       setTimeout(() => setSaved(false), 3000)
       onRefreshLive()
@@ -1318,7 +1349,7 @@ function PrinterSettingsPanel({
     }
   }
 
-  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "photo" = "bw") => {
+  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo" = "bw") => {
     const target = printerIdOrName || (allPrinters[0]?.name || allPrinters[0]?.id)
     if (!target) {
       alert("No printer available to test. Please add or connect a printer first.")
@@ -1400,8 +1431,19 @@ function PrinterSettingsPanel({
     pendingSaveCountRef.current += 1
     lastLocalMutationAtRef.current = Date.now()
     try {
+      const localCfg = await (window as any).printbkCounter?.getLocalPrintersConfig?.().catch?.(() => null)
+      const deviceId = localCfg?.staffDeviceId || (typeof localStorage !== "undefined" ? localStorage.getItem("printbk_staff_device_id") : null) || undefined
+      const currentPcMapping = {
+        bw: selectedBw || configuredBw || bwPrinter?.name || "",
+        bw_small: selectedBwSmall ?? configuredBwSmall ?? "",
+        colour: selectedColour || configuredColour || colourPrinter?.name || "",
+        colour_small: selectedColourSmall ?? configuredColourSmall ?? "",
+        photo: selectedPhoto || configuredPhoto || photoPrinter?.name || "",
+        passport_photo: selectedPassportPhoto ?? configuredPassportPhoto ?? "",
+      }
       const payload: any = {
         expected_version: latestVersionRef.current,
+        ...(deviceId ? { device_id: deviceId, device_printer_mapping: currentPcMapping } : {}),
         rates: {
           bw: Number(r.bw),
           colour: Number(r.colour),
@@ -1470,12 +1512,7 @@ function PrinterSettingsPanel({
           hours: sd.hours,
           payee: r.upiName,
           upi: r.upiVpa,
-          printer_mapping: {
-            bw: selectedBw || configuredBw || bwPrinter?.name || "",
-            bw_small: selectedBwSmall ?? configuredBwSmall ?? "",
-            colour: selectedColour || configuredColour || colourPrinter?.name || "",
-            photo: selectedPhoto || configuredPhoto || photoPrinter?.name || "",
-          },
+          ...(deviceId ? {} : { printer_mapping: currentPcMapping }),
         },
         announcement: sd.announcement,
         mixed_colour_mode: mixedMode,
@@ -1624,6 +1661,30 @@ function PrinterSettingsPanel({
               </section>
 
               <section className="setting-card printer-choice">
+                <div className="setting-card-title">
+                  <div>
+                    <span>Colour (≤10 Pages) printer</span>
+                    <strong>
+                      <i className="status-dot" /> {colourSmallPrinter ? (colourSmallPrinter.online ? "Online · ≤10 pg auto-route" : "Ready / Spooler · ≤10 pg") : "Optional (uses main Colour printer)"}
+                    </strong>
+                  </div>
+                  <Icon name="colour" size={28} />
+                </div>
+                <PrinterDropdownRow
+                  value={selectedColourSmall || ""}
+                  printers={allPrinters}
+                  role="colour_small"
+                  allowEmpty={true}
+                  emptyLabel="— None (use main Colour printer) —"
+                  onSelect={(name) => handleAssignPrinter("colour_small", name)}
+                  onTest={() => handleTestPrint(selectedColourSmall || colourPrinter?.name, "colour_small")}
+                />
+                {selectedColourSmall && testStatus[selectedColourSmall] && (
+                  <div className="test-result success"><Icon name="check" />{testStatus[selectedColourSmall]}</div>
+                )}
+              </section>
+
+              <section className="setting-card printer-choice">
                 <div className="setting-card-title"><div><span>Photo printer</span><strong><i className="status-dot" /> {photoPrinter ? (photoPrinter.online ? "Online" : "Ready / Spooler") : selectedPhoto ? "Configured" : "None"}</strong></div><Icon name="photo" size={28} /></div>
                 <PrinterDropdownRow
                   value={selectedPhoto || photoPrinter?.name || ""}
@@ -1634,6 +1695,30 @@ function PrinterSettingsPanel({
                 />
                 {(selectedPhoto || photoPrinter?.name || photoPrinter?.id) && testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""] && (
                   <div className="test-result success"><Icon name="check" />{testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""]}</div>
+                )}
+              </section>
+
+              <section className="setting-card printer-choice">
+                <div className="setting-card-title">
+                  <div>
+                    <span>Passport Photo printer</span>
+                    <strong>
+                      <i className="status-dot" /> {passportPhotoPrinter ? (passportPhotoPrinter.online ? "Online · 8-up passport sheet" : "Ready / Spooler · Passport") : "Optional (uses Photo printer)"}
+                    </strong>
+                  </div>
+                  <Icon name="photo" size={28} />
+                </div>
+                <PrinterDropdownRow
+                  value={selectedPassportPhoto || ""}
+                  printers={allPrinters}
+                  role="passport_photo"
+                  allowEmpty={true}
+                  emptyLabel="— None (use main Photo printer) —"
+                  onSelect={(name) => handleAssignPrinter("passport_photo", name)}
+                  onTest={() => handleTestPrint(selectedPassportPhoto || photoPrinter?.name || colourPrinter?.name, "passport_photo")}
+                />
+                {selectedPassportPhoto && testStatus[selectedPassportPhoto] && (
+                  <div className="test-result success"><Icon name="check" />{testStatus[selectedPassportPhoto]}</div>
                 )}
               </section>
 
@@ -2919,7 +3004,7 @@ function OrderDetailPanel({
               {Array.isArray(pld.mergedSegments) && pld.mergedSegments.length > 0 ? (
                 <div style={{ margin: "8px 0" }}>
                   <div style={{ fontSize: 11, fontWeight: 700, color: "#64748b", textTransform: "uppercase", marginBottom: 6 }}>
-                    Merged Documents ({pld.mergedSegments.length} files · Blank separators between):
+                    Merged Documents ({pld.mergedSegments.length} files):
                   </div>
                   {pld.mergedSegments.map((seg: any, idx: number) => {
                     const segPages = Number(seg.contentPages || 1)
@@ -2931,7 +3016,7 @@ function OrderDetailPanel({
                           <span style={{ color: "#0f172a" }}>{segPages} pg{segPages !== 1 ? "s" : ""}</span>
                         </div>
                         <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#64748b", marginTop: 4 }}>
-                          <span>{segSheets} sheet{segSheets !== 1 ? "s" : ""}{seg.separatorPage ? ` · Blank sep p.${seg.separatorPage}` : ""}</span>
+                          <span>{segSheets} sheet{segSheets !== 1 ? "s" : ""}</span>
                           <b style={{ color: "#065f46" }}>STAPLE {segSheets} SHEETS</b>
                         </div>
                       </div>
@@ -3503,20 +3588,67 @@ export default function App() {
     return () => { unmounted = true; clearInterval(interval) }
   }, [])
 
+  const [localPrinterConfig, setLocalPrinterConfig] = useState<Record<string, string> | null>(null)
+  const refreshLocalPrinterConfig = useCallback(async () => {
+    try {
+      if (typeof window !== "undefined" && (window as any).printbkCounter?.getLocalPrintersConfig) {
+        const cfg = await (window as any).printbkCounter.getLocalPrintersConfig()
+        if (cfg && typeof cfg === "object") {
+          setLocalPrinterConfig({
+            bw: cfg.bw || "",
+            bw_small: cfg.bw_small || "",
+            colour: cfg.colour || "",
+            colour_small: cfg.colour_small || "",
+            photo: cfg.photo || "",
+            passport_photo: cfg.passport_photo || "",
+          })
+        }
+      }
+    } catch (_) {}
+  }, [])
+
+  useEffect(() => {
+    refreshLocalPrinterConfig()
+  }, [refreshLocalPrinterConfig, settingsOpen])
+
+  const scopedShop: LiveShop = useMemo(() => {
+    const serverMap = (liveShop as any)?.printer_mapping || (liveShop as any)?.shop_info?.printer_mapping || {}
+    if (!localPrinterConfig) return liveShop
+    const hasAnyLocal = Object.values(localPrinterConfig).some((v) => Boolean(String(v || "").trim()))
+    const mergedMapping = hasAnyLocal
+      ? {
+          bw: localPrinterConfig.bw || serverMap.bw || "",
+          bw_small: localPrinterConfig.bw_small !== undefined ? localPrinterConfig.bw_small : (serverMap.bw_small || ""),
+          colour: localPrinterConfig.colour || serverMap.colour || "",
+          colour_small: localPrinterConfig.colour_small !== undefined ? localPrinterConfig.colour_small : (serverMap.colour_small || ""),
+          photo: localPrinterConfig.photo || serverMap.photo || "",
+          passport_photo: localPrinterConfig.passport_photo !== undefined ? localPrinterConfig.passport_photo : (serverMap.passport_photo || ""),
+        }
+      : serverMap
+    return {
+      ...liveShop,
+      printer_mapping: mergedMapping,
+    } as LiveShop
+  }, [liveShop, localPrinterConfig])
+
   // Unified printers: when local desktop Windows spooler printers exist, treat them as authoritative
   // (plus any explicitly mapped or active network printers) so stale ghost DB names never appear
   const activePrinters: LivePrinter[] = useMemo(() => {
     const map = new Map<string, LivePrinter>()
     const mappedNames = new Set<string>(
       [
-        (liveShop as any)?.printer_mapping?.bw,
-        (liveShop as any)?.printer_mapping?.bw_small,
-        (liveShop as any)?.printer_mapping?.colour,
-        (liveShop as any)?.printer_mapping?.photo,
-        (liveShop as any)?.shop_info?.printer_mapping?.bw,
-        (liveShop as any)?.shop_info?.printer_mapping?.bw_small,
-        (liveShop as any)?.shop_info?.printer_mapping?.colour,
-        (liveShop as any)?.shop_info?.printer_mapping?.photo,
+        (scopedShop as any)?.printer_mapping?.bw,
+        (scopedShop as any)?.printer_mapping?.bw_small,
+        (scopedShop as any)?.printer_mapping?.colour,
+        (scopedShop as any)?.printer_mapping?.colour_small,
+        (scopedShop as any)?.printer_mapping?.photo,
+        (scopedShop as any)?.printer_mapping?.passport_photo,
+        (scopedShop as any)?.shop_info?.printer_mapping?.bw,
+        (scopedShop as any)?.shop_info?.printer_mapping?.bw_small,
+        (scopedShop as any)?.shop_info?.printer_mapping?.colour,
+        (scopedShop as any)?.shop_info?.printer_mapping?.colour_small,
+        (scopedShop as any)?.shop_info?.printer_mapping?.photo,
+        (scopedShop as any)?.shop_info?.printer_mapping?.passport_photo,
       ]
         .map((n) => String(n || "").trim().toLowerCase())
         .filter(Boolean)
@@ -3538,7 +3670,7 @@ export default function App() {
       }
     }
     return Array.from(map.values())
-  }, [livePrinters, localPrinters, liveShop])
+  }, [livePrinters, localPrinters, scopedShop])
 
   const shopToggleLockUntilRef = useRef<number>(0)
 
@@ -3700,7 +3832,7 @@ export default function App() {
         } else {
           // Instant millisecond optimistic deletion from active counter queue
           setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
-          await approvePrintItem(job.key, job.orderId || job.order)
+          await approvePrintItem(job.key, job.orderId || job.order, undefined, (scopedShop as any)?.printer_mapping)
         }
       } else {
         // Instant optimistic deletion for completed physical service items
@@ -3828,7 +3960,7 @@ export default function App() {
         setOpen={handleToggleShopOpen}
         closedSince={closedSince}
         printers={activePrinters}
-        shop={liveShop}
+        shop={scopedShop}
         online={isLiveOnline || activePrinters.some((p) => p.online)}
         refreshing={isRefreshingLive}
         onRefresh={() => { refreshLive() }}
@@ -3916,11 +4048,12 @@ export default function App() {
       {settingsOpen && (
         <PrinterSettingsPanel
           printers={activePrinters}
-          shop={liveShop}
+          shop={scopedShop}
           studentUrl={studentUrl}
           onClose={() => setSettingsOpen(false)}
           onOpenQrModal={() => setQrModalOpen(true)}
           onRefreshLive={refreshLive}
+          onLocalPrintersUpdated={refreshLocalPrinterConfig}
         />
       )}
       <QrPosterModal

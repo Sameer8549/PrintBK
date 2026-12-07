@@ -19,20 +19,31 @@ try {
 // Minimal, whitelisted IPC interface exposed to the renderer
 contextBridge.exposeInMainWorld('printbkCounter', {
   isCounterApp: true,
-  version: '1.0.1',
+  version: '1.0.2',
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('counter:get-version'),
   getAgentStatus: (): Promise<string> => ipcRenderer.invoke('counter:get-agent-status'),
   getDiscoveredPrinters: (): Promise<any[]> => ipcRenderer.invoke('counter:get-printers'),
-  updatePrinters: (printers: { bw?: string; bw_small?: string; colour?: string; photo?: string }): Promise<{ ok: boolean }> =>
+  getLocalPrintersConfig: (): Promise<{
+    bw: string;
+    bw_small: string;
+    colour: string;
+    colour_small: string;
+    photo: string;
+    passport_photo: string;
+    staffDeviceId: string;
+    agentDeviceId: string;
+    deviceLabel: string;
+  }> => ipcRenderer.invoke('counter:get-local-printers'),
+  updatePrinters: (printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:update-printers', printers),
-  addIpPrinter: (payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }): Promise<{ ok: boolean; error?: string; name?: string; ip?: string; port?: number }> =>
+  addIpPrinter: (payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }): Promise<{ ok: boolean; error?: string; name?: string; ip?: string; port?: number }> =>
     ipcRenderer.invoke('counter:add-ip-printer', payload),
   wakeAgent: (): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:wake-agent'),
   openWindowsPrinterSettings: (): Promise<void> => ipcRenderer.invoke('counter:open-printer-settings'),
   openExternalDocument: (payload: { name?: string; base64?: string; filePath?: string; url?: string }): Promise<{ ok: boolean; error?: string; path?: string }> =>
     ipcRenderer.invoke('counter:open-external-document', payload),
-  triggerTestPrint: (role: 'bw' | 'bw_small' | 'colour' | 'photo', specificPrinter?: string): Promise<{ success: boolean; message?: string }> =>
+  triggerTestPrint: (role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo', specificPrinter?: string): Promise<{ success: boolean; message?: string }> =>
     ipcRenderer.invoke('counter:test-print', role, specificPrinter),
   pairWorkstation: (setupCode: string, label?: string, serverUrl?: string): Promise<{ ok: boolean; error?: string; serverBase?: string }> =>
     ipcRenderer.invoke('counter:pair', { setupCode, label, serverUrl }),

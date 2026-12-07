@@ -307,18 +307,23 @@ router.get('/live', async (req, res) => {
     // 0. Zero-DB RAM/Cache Routing + Instant ETag 304 Short-Circuit
     const forceRefresh = req.query.refresh === 'true' || req.headers['x-refresh'] === 'true';
     const includeTest = req.headers['x-include-test'] === 'true' || req.headers['x-test-suite'] === 'true' || req.query.include_test === 'true';
+    const reqDevKey = String(req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
     if (!forceRefresh && !includeTest && global.__printbk_getCachedQueue) {
       const cached = await global.__printbk_getCachedQueue(catalystApp);
       if (cached && Array.isArray(cached.orders)) {
-        if (cached.etag && req.headers['if-none-match'] === cached.etag) {
+        const byDev = cached.shop?.shop_info?.printer_mappings_by_device || global.__printbk_shop_settings?.shop_info?.printer_mappings_by_device || {};
+        const scopedMapping = (reqDevKey && byDev[reqDevKey]) ? byDev[reqDevKey] : (cached.shop?.printer_mapping || {});
+        const scopedEtag = cached.etag ? `${cached.etag}:${reqDevKey || 'global'}:${JSON.stringify(scopedMapping)}` : undefined;
+        if (scopedEtag && req.headers['if-none-match'] === scopedEtag) {
           return res.status(304).end();
         }
-        if (cached.etag) {
-          res.setHeader('ETag', cached.etag);
+        if (scopedEtag) {
+          res.setHeader('ETag', scopedEtag);
           res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         }
         return res.json({
           ...cached,
+          shop: cached.shop ? { ...cached.shop, printer_mapping: scopedMapping } : cached.shop,
           cached: true,
           serverTime: Date.now()
         });
@@ -340,7 +345,11 @@ router.get('/live', async (req, res) => {
       services: mem.services || {},
       payments: mem.payments || { cash: true, upi: true },
       shop_info: mem.shop_info || { name: 'HKBK Student Point', address: 'HKBK College Campus, Bengaluru' },
-      printer_mapping: mem.shop_info?.printer_mapping || {}
+      printer_mapping: (() => {
+        const devKey = String(req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+        const byDev = mem.shop_info?.printer_mappings_by_device || {};
+        return (devKey && byDev[devKey]) ? byDev[devKey] : (mem.shop_info?.printer_mapping || {});
+      })()
     };
     if (zcql) {
       try {
@@ -351,6 +360,8 @@ router.get('/live', async (req, res) => {
           const memVersion = Number(mem.version || 0);
           if (!memVersion || dbVersion >= memVersion) {
             const sInfo = typeof s.shop_info === 'string' ? JSON.parse(s.shop_info || '{}') : (s.shop_info || {});
+            const devKey = String(req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+            const byDev = sInfo.printer_mappings_by_device || {};
             rawShop = {
               version: Number(s.version || mem.version || 1),
               open: s.open !== false && String(s.open) !== 'false',
@@ -365,7 +376,7 @@ router.get('/live', async (req, res) => {
               services: typeof s.services === 'string' ? JSON.parse(s.services || '{}') : s.services || {},
               payments: typeof s.payments === 'string' ? JSON.parse(s.payments || '{}') : s.payments || rawShop.payments,
               shop_info: sInfo,
-              printer_mapping: sInfo.printer_mapping || {}
+              printer_mapping: (devKey && byDev[devKey]) ? byDev[devKey] : (sInfo.printer_mapping || {})
             };
           }
         }
@@ -755,6 +766,7 @@ router.get('/live', async (req, res) => {
       open: shop.open,
       announcement: shop.announcement,
       rates: shop.rates,
+      printer_mapping: shop.printer_mapping,
       printers,
       orders,
       items,
@@ -1112,16 +1124,31 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           } catch (_) {}
         }
         const memUpdated = Number(memShop.updated_at || 0);
-        const authoritativeMapping = (memUpdated > dbUpdated && memInfo.printer_mapping)
-          ? memInfo.printer_mapping
-          : (dbInfo.printer_mapping || memInfo.printer_mapping || {});
-        let bwPagesCount = 11;
+        const authoritativeInfo = (memUpdated > dbUpdated) ? memInfo : (Object.keys(dbInfo).length > 0 ? dbInfo : memInfo);
+        const staffDeviceKey = String(req.body?.device_id || req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+        const perDeviceMap = (staffDeviceKey && authoritativeInfo.printer_mappings_by_device?.[staffDeviceKey]) || {};
+        const reqMapping = (req.body?.printerMapping && typeof req.body.printerMapping === 'object') ? req.body.printerMapping : {};
+        const authoritativeMapping = {
+          ...(authoritativeInfo.printer_mapping || {}),
+          ...perDeviceMap,
+          ...reqMapping
+        };
+        let totalPagesCount = 11;
+        let isPassportPhoto = false;
         try {
           const itemPayload = typeof itemToPrint.payload === 'string' ? JSON.parse(itemToPrint.payload || '{}') : (itemToPrint.payload || {});
           const s = itemPayload.settings || itemPayload;
           const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
           const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
-          let docPages = Number(s.selectedPagesCount || s.billablePages || s.bwPagesCount || s.pagesTotal || s.pagesCount || s.pages || itemPayload.selectedPagesCount || itemPayload.pages || 0);
+          isPassportPhoto = isPhoto && (
+            String(s.photoLayout || s.layout || '').toLowerCase().includes('passport') ||
+            String(s.photoSize || '').toLowerCase() === 'passport' ||
+            filesArr.some((f) => String(f?.settings?.photoLayout || f?.photoLayout || f?.cropMeta?.layout || '').toLowerCase().includes('passport'))
+          );
+          let docPages = Number(
+            s.selectedPagesCount || s.billablePages || s.colourPagesCount || s.colorPagesCount ||
+            s.bwPagesCount || s.pagesTotal || s.pagesCount || s.pages || itemPayload.selectedPagesCount || itemPayload.pages || 0
+          );
           if (!docPages && filesArr.length > 0) {
             docPages = filesArr.reduce((acc, f) => {
               const fc = Math.max(1, Number(f?.settings?.copies || f?.copies || 1));
@@ -1129,18 +1156,21 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
               return acc + fp * fc;
             }, 0);
             docPages = docPages > 0 ? docPages : 1;
-            bwPagesCount = filesArr.some(f => f?.settings?.copies) ? docPages : (docPages * copies);
+            totalPagesCount = filesArr.some(f => f?.settings?.copies) ? docPages : (docPages * copies);
           } else if (docPages > 0) {
-            bwPagesCount = docPages * copies;
+            totalPagesCount = docPages * copies;
           }
         } catch (_) {}
-        const useSmallBw = !isPhoto && !isColour && bwPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
+        const useSmallBw = !isPhoto && !isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
+        const useSmallColour = !isPhoto && isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.colour_small));
         itemTargetPrinter = cleanPrinter(
-          isPhoto
-            ? (authoritativeMapping.photo || authoritativeMapping.colour)
-            : (isColour
-                ? authoritativeMapping.colour
-                : (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw))
+          isPassportPhoto
+            ? (authoritativeMapping.passport_photo || authoritativeMapping.photo || authoritativeMapping.colour)
+            : isPhoto
+              ? (authoritativeMapping.photo || authoritativeMapping.colour)
+              : isColour
+                ? (useSmallColour ? authoritativeMapping.colour_small : authoritativeMapping.colour)
+                : (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
         );
       }
       if (!itemTargetPrinter && zcql) {
@@ -1538,20 +1568,22 @@ router.post('/printers/add', async (req, res) => {
   try {
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
-    const { name, role = 'both', online = true, ip, port, protocol } = req.body || {};
+    const { name, role = 'both', online = true, ip, port, protocol, device_id } = req.body || {};
     if (!name || typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Printer name is required' });
     }
     const printerName = name.trim();
     const now = nowSec();
     const printerId = crypto.randomUUID();
+    const deviceKey = String(device_id || req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+    const isSubRole = role === 'bw_small' || role === 'colour_small' || role === 'passport_photo';
 
-    const dbPrinterRole = role === 'bw_small' ? 'bw' : role;
+    const dbPrinterRole = (role === 'bw_small') ? 'bw' : (role === 'colour_small' ? 'colour' : (role === 'passport_photo' ? 'photo' : role));
     if (zcql) {
       try {
         const existing = await zcql.executeZCQLQuery(`SELECT id FROM printers WHERE name = '${esc(printerName)}' LIMIT 1`);
         if (existing && existing.length > 0) {
-          if (role !== 'bw_small') {
+          if (!isSubRole) {
             await zcql.executeZCQLQuery(`UPDATE printers SET role = '${esc(dbPrinterRole)}', online = ${!!online}, last_seen = ${now} WHERE id = '${existing[0].printers.id}'`);
           }
         } else {
@@ -1563,9 +1595,10 @@ router.post('/printers/add', async (req, res) => {
     if (global.__printbk_printers) {
       const prevMem = global.__printbk_printers.get(printerName);
       global.__printbk_printers.set(printerName, {
+        ...(prevMem || {}),
         id: printerId,
         name: printerName,
-        role: (role === 'bw_small' && prevMem?.role) ? prevMem.role : dbPrinterRole,
+        role: (isSubRole && prevMem?.role) ? prevMem.role : dbPrinterRole,
         online: !!online,
         status: 'ready',
         last_seen: now,
@@ -1575,8 +1608,8 @@ router.post('/printers/add', async (req, res) => {
       });
     }
 
-    // Keep authoritative shop_info.printer_mapping in sync when assigning bw/bw_small/colour/photo role
-    if (['bw', 'bw_small', 'colour', 'photo'].includes(role)) {
+    // Keep authoritative printer mapping scoped to THIS PC when deviceKey is provided (never clobber other PCs)
+    if (['bw', 'bw_small', 'colour', 'colour_small', 'photo', 'passport_photo'].includes(role)) {
       const memShop = global.__printbk_shop_settings || (global.__printbk_shop_settings = {});
       let currentInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
       if (zcql) {
@@ -1591,11 +1624,29 @@ router.post('/printers/add', async (req, res) => {
         } catch (_) {}
       }
 
-      const nextMapping = {
-        ...(currentInfo.printer_mapping || {}),
-        [role]: printerName
-      };
-      const nextShopInfo = { ...currentInfo, printer_mapping: nextMapping };
+      const existingByDev = currentInfo.printer_mappings_by_device || {};
+      let nextShopInfo;
+      if (deviceKey) {
+        const nextDeviceMapping = {
+          ...(existingByDev[deviceKey] || currentInfo.printer_mapping || {}),
+          [role]: printerName
+        };
+        const isFirstDevice = !currentInfo.printer_mapping?.bw && Object.keys(existingByDev).filter((k) => k !== deviceKey).length === 0;
+        nextShopInfo = {
+          ...currentInfo,
+          printer_mappings_by_device: {
+            ...existingByDev,
+            [deviceKey]: nextDeviceMapping
+          },
+          ...(isFirstDevice ? { printer_mapping: nextDeviceMapping } : {})
+        };
+      } else {
+        const nextMapping = {
+          ...(currentInfo.printer_mapping || {}),
+          [role]: printerName
+        };
+        nextShopInfo = { ...currentInfo, printer_mapping: nextMapping };
+      }
 
       Object.assign(memShop, {
         shop_info: nextShopInfo,
@@ -1685,7 +1736,11 @@ router.get('/settings', authenticateStaff, async (req, res) => {
       shop_info,
       delete_delay_minutes: Number(s?.delete_delay_minutes || mem?.delete_delay_minutes || 5),
       mixed_colour_mode: s?.mixed_colour_mode || mem?.mixed_colour_mode || 'split',
-      printer_mapping: shop_info.printer_mapping || {},
+      printer_mapping: (() => {
+        const devKey = String(req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+        const byDev = shop_info.printer_mappings_by_device || {};
+        return (devKey && byDev[devKey]) ? byDev[devKey] : (shop_info.printer_mapping || {});
+      })(),
       printers,
       updated_at: Number(s?.updated_at || mem?.updated_at || now),
       upilerify_configured: true,
@@ -1701,7 +1756,7 @@ router.get('/settings', authenticateStaff, async (req, res) => {
 });
 
 // H. Update Shop Settings (Validated, Versioned & Audited - accepts PUT, PATCH, POST)
-router.all(['/settings', '/settings/update'], authenticateStaff, async (req, res, next) => {
+router.all(['/settings', '/settings/update', '/shop-settings'], authenticateStaff, async (req, res, next) => {
   if (req.method === 'GET') return next();
   try {
     const catalystApp = getCatalystApp(req);
@@ -1794,11 +1849,45 @@ router.all(['/settings', '/settings/update'], authenticateStaff, async (req, res
       hours_enabled: hoursEnabled,
       paused: isPaused
     };
-    if (req.body.printer_mapping) {
-      shopInfoMerged.printer_mapping = {
-        ...(existingShopInfo.printer_mapping || {}),
-        ...req.body.printer_mapping
+    const settingsDeviceKey = String(req.body.device_id || req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+    if (req.body.device_printer_mapping && settingsDeviceKey) {
+      const existingByDev = existingShopInfo.printer_mappings_by_device || {};
+      const nextDevMap = {
+        ...(existingByDev[settingsDeviceKey] || existingShopInfo.printer_mapping || {}),
+        ...req.body.device_printer_mapping
       };
+      shopInfoMerged.printer_mappings_by_device = {
+        ...existingByDev,
+        [settingsDeviceKey]: nextDevMap
+      };
+      const otherDevicesCount = Object.keys(existingByDev).filter((k) => k !== settingsDeviceKey).length;
+      if (!existingShopInfo.printer_mapping?.bw && otherDevicesCount === 0) {
+        shopInfoMerged.printer_mapping = nextDevMap;
+      }
+    }
+    if (req.body.printer_mapping) {
+      if (settingsDeviceKey && req.body.scope !== 'global') {
+        const existingByDev = existingShopInfo.printer_mappings_by_device || {};
+        shopInfoMerged.printer_mappings_by_device = {
+          ...existingByDev,
+          [settingsDeviceKey]: {
+            ...(existingByDev[settingsDeviceKey] || {}),
+            ...req.body.printer_mapping
+          }
+        };
+        const otherDevicesCount = Object.keys(existingByDev).filter((k) => k !== settingsDeviceKey).length;
+        if (!existingShopInfo.printer_mapping?.bw && otherDevicesCount === 0) {
+          shopInfoMerged.printer_mapping = {
+            ...(existingShopInfo.printer_mapping || {}),
+            ...req.body.printer_mapping
+          };
+        }
+      } else {
+        shopInfoMerged.printer_mapping = {
+          ...(existingShopInfo.printer_mapping || {}),
+          ...req.body.printer_mapping
+        };
+      }
     }
 
     // Merge rates

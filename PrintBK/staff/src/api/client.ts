@@ -109,6 +109,12 @@ async function staffFetch(endpoint: string, options: RequestInit = {}): Promise<
   if (token && !headers.has("X-Staff-Device-Token")) {
     headers.set("X-Staff-Device-Token", token)
   }
+  try {
+    const devId = typeof localStorage !== "undefined" ? localStorage.getItem(DEVICE_ID_KEY) : null
+    if (devId && !headers.has("X-Staff-Device-Id")) {
+      headers.set("X-Staff-Device-Id", devId)
+    }
+  } catch (_) {}
   if (typeof localStorage !== 'undefined' && localStorage.getItem("printbk_include_test") === "true") {
     headers.set("X-Include-Test", "true")
   }
@@ -209,10 +215,18 @@ export async function collectCash(orderId: number | string) {
   return data
 }
 
-export async function approvePrintItem(itemId: string, orderId?: string | number, targetPrinter?: string) {
+export async function approvePrintItem(
+  itemId: string,
+  orderId?: string | number,
+  targetPrinter?: string,
+  printerMapping?: Record<string, string>
+) {
+  const deviceId = typeof localStorage !== "undefined" ? (localStorage.getItem(DEVICE_ID_KEY) || undefined) : undefined
   const res = await staffFetch(`/staff/items/${itemId}/approve-print`, {
     method: "POST",
-    body: (orderId || targetPrinter) ? JSON.stringify({ orderId, targetPrinter }) : undefined,
+    body: (orderId || targetPrinter || printerMapping || deviceId)
+      ? JSON.stringify({ orderId, targetPrinter, printerMapping, device_id: deviceId })
+      : undefined,
   })
   const data = await res.json()
   if (!res.ok) {
@@ -379,11 +393,12 @@ export async function printQrPrinter(printerId: string, printerName?: string) {
   return data
 }
 
-export async function addStaffPrinter(name: string, role: string = "both", ip?: string, port?: number, protocol?: string) {
+export async function addStaffPrinter(name: string, role: string = "both", ip?: string, port?: number, protocol?: string, deviceId?: string) {
+  const resolvedDeviceId = deviceId || (typeof localStorage !== "undefined" ? localStorage.getItem(DEVICE_ID_KEY) : null) || undefined
   const res = await staffFetch("/staff/printers/add", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, role, ip, port, protocol }),
+    body: JSON.stringify({ name, role, ip, port, protocol, ...(resolvedDeviceId ? { device_id: resolvedDeviceId } : {}) }),
   })
   const data = await res.json()
   if (!res.ok) {

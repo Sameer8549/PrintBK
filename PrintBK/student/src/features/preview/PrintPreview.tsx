@@ -210,8 +210,7 @@ function PrintPreview({
             const sheetAspect = sWidth / sHeight;
             const sheetPagesList = sheetItem.pages || [];
             const nonNotePages = sheetPagesList.filter(p => !p.isHandoutNoteLine);
-            const isOnlyBlankSeparatorSheet = nonNotePages.length > 0 && nonNotePages.every(p => separatorSet.has(p.pageNumber));
-            const firstContentPage = nonNotePages.find(p => !separatorSet.has(p.pageNumber));
+            const firstContentPage = nonNotePages[0];
             const matchingSeg = firstContentPage
               ? mergedSegments.find(seg => firstContentPage.pageNumber >= seg.startPage && firstContentPage.pageNumber <= seg.endPage)
               : undefined;
@@ -224,11 +223,6 @@ function PrintPreview({
                     {activeFile.settings.sided === 'double' ? ` · ${sheetItem.side === 'front' ? 'Front' : 'Back'}` : ''}
                     {matchingSeg ? ` · ${matchingSeg.name}` : ''}
                   </span>
-                  {isOnlyBlankSeparatorSheet && (
-                    <span style={{ background: '#e2e8f0', color: '#0f172a', padding: '2px 7px', borderRadius: 4, fontSize: 10, fontWeight: 800 }}>
-                      Blank Separator Page (Nothing Printed)
-                    </span>
-                  )}
                 </div>
 
                 <div style={{
@@ -236,17 +230,21 @@ function PrintPreview({
                   overflowY: zoomLevel > 1 ? 'auto' : 'visible',
                   maxHeight: zoomLevel > 1 ? '60vh' : undefined,
                   borderRadius: 8,
-                  padding: zoomLevel > 1 ? 4 : 0
+                  padding: zoomLevel > 1 ? 4 : 0,
+                  display: 'flex',
+                  justifyContent: 'center'
                 }}>
                   <div style={{
                     position: 'relative',
                     width: zoomLevel > 1 ? `${zoomLevel * 100}%` : '100%',
                     minWidth: zoomLevel > 1 ? `${zoomLevel * 100}%` : undefined,
+                    maxWidth: zoomLevel > 1 ? undefined : (sheetAspect >= 1 ? 520 : 380),
+                    margin: '0 auto',
                     aspectRatio: `${sheetAspect}`,
                     background: '#ffffff',
-                    borderRadius: 8,
-                    border: '2px solid #0f172a',
-                    boxShadow: '0 8px 24px rgba(15,23,42,0.12), 4px 4px 0 #cbd5e1',
+                    borderRadius: 6,
+                    border: '1.5px solid #cbd5e1',
+                    boxShadow: '0 6px 18px rgba(15,23,42,0.08)',
                     overflow: 'hidden',
                     boxSizing: 'border-box',
                     transition: 'width 0.15s ease'
@@ -312,23 +310,6 @@ function PrintPreview({
                         );
                       }
 
-                      // Pure blank separator page — render literally blank white paper with NOTHING on it
-                      if (separatorSet.has(p.pageNumber)) {
-                        return (
-                          <div
-                            key={`blank-sep-${sIdx}-${p.pageNumber}-${idx}`}
-                            style={{
-                              position: 'absolute',
-                              left: `${leftPct}%`,
-                              top: `${topPct}%`,
-                              width: `${widthPct}%`,
-                              height: `${heightPct}%`,
-                              background: '#ffffff'
-                            }}
-                          />
-                        );
-                      }
-
                       const isCustomColour = activeFile.settings.colorMode === 'custom' || activeFile.settings.colorPlan?.mode === 'custom';
                       const customPages = activeFile.settings.colorPlan?.colorPages || [];
                       const isColourPage = activeFile.settings.colorMode === 'color' ||
@@ -344,25 +325,32 @@ function PrintPreview({
                             top: `${topPct}%`,
                             width: `${widthPct}%`,
                             height: `${heightPct}%`,
-                            border: '1px solid #cbd5e1',
-                            borderRadius: 4,
-                            background: isColourPage ? '#eff6ff' : '#f8fafc',
+                            background: isColourPage ? '#eff6ff' : '#ffffff',
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'center',
                             justifyContent: 'center',
+                            padding: 4,
                             boxSizing: 'border-box',
-                            transform: p.rotation ? `rotate(${p.rotation}deg)` : 'none',
-                            transition: 'transform 0.2s ease',
                             overflow: 'hidden'
                           }}
                         >
-                          <DocumentPageSlot
-                            file={activeFile}
-                            pageNumber={p.pageNumber}
-                            rotation={p.rotation}
-                            isColour={isColourPage}
-                          />
+                          <div style={{
+                            width: '100%',
+                            height: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            transform: p.rotation ? `rotate(${p.rotation}deg)` : 'none',
+                            transition: 'transform 0.2s ease'
+                          }}>
+                            <DocumentPageSlot
+                              file={activeFile}
+                              pageNumber={p.pageNumber}
+                              rotation={p.rotation}
+                              isColour={isColourPage}
+                            />
+                          </div>
                           <div style={{
                             position: 'absolute',
                             bottom: 4,

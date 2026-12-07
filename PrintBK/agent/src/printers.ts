@@ -43,11 +43,14 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
   const now = Date.now();
   const profileSig = JSON.stringify({
     bw: fallbackProfiles?.bw || '',
+    bw_small: fallbackProfiles?.bw_small || '',
     colour: fallbackProfiles?.colour || '',
-    photo: fallbackProfiles?.photo || ''
+    colour_small: fallbackProfiles?.colour_small || '',
+    photo: fallbackProfiles?.photo || '',
+    passport_photo: fallbackProfiles?.passport_photo || ''
   });
 
-  if (!forceRefresh && cachedPrinters.length > 0 && lastDiscoverProfileSig === profileSig && (now - lastDiscoverTime < 30000)) {
+  if (!forceRefresh && cachedPrinters.length > 0 && lastDiscoverProfileSig === profileSig && (now - lastDiscoverTime < 300000)) {
     return cachedPrinters;
   }
 

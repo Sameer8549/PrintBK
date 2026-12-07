@@ -59,7 +59,9 @@ const DEFAULT_CONFIG: AgentConfig = {
     bw: process.env.BW_PRINTER || '',
     bw_small: process.env.BW_SMALL_PRINTER || '',
     colour: process.env.COLOUR_PRINTER || '',
-    photo: process.env.PHOTO_PRINTER || ''
+    colour_small: process.env.COLOUR_SMALL_PRINTER || '',
+    photo: process.env.PHOTO_PRINTER || '',
+    passport_photo: process.env.PASSPORT_PHOTO_PRINTER || ''
   }
 };
 
@@ -104,7 +106,9 @@ export function loadConfig(cliArgs: string[] = process.argv.slice(2)): AgentConf
       bw: process.env.BW_PRINTER || fileConfig.printerProfiles?.bw || DEFAULT_CONFIG.printerProfiles.bw || '',
       bw_small: process.env.BW_SMALL_PRINTER || fileConfig.printerProfiles?.bw_small || DEFAULT_CONFIG.printerProfiles.bw_small || '',
       colour: process.env.COLOUR_PRINTER || fileConfig.printerProfiles?.colour || DEFAULT_CONFIG.printerProfiles.colour || '',
-      photo: process.env.PHOTO_PRINTER || fileConfig.printerProfiles?.photo || DEFAULT_CONFIG.printerProfiles.photo || ''
+      colour_small: process.env.COLOUR_SMALL_PRINTER || fileConfig.printerProfiles?.colour_small || DEFAULT_CONFIG.printerProfiles.colour_small || '',
+      photo: process.env.PHOTO_PRINTER || fileConfig.printerProfiles?.photo || DEFAULT_CONFIG.printerProfiles.photo || '',
+      passport_photo: process.env.PASSPORT_PHOTO_PRINTER || fileConfig.printerProfiles?.passport_photo || DEFAULT_CONFIG.printerProfiles.passport_photo || ''
     },
     agentToken: tokenCli || resolvedToken,
     paired: fileConfig.paired !== undefined ? fileConfig.paired : Boolean(tokenCli || resolvedToken),

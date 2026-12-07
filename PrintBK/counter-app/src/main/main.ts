@@ -624,9 +624,24 @@ ipcMain.handle('counter:get-printers', async () => {
   return lastDiscoveredPrinters;
 });
 
-ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'bw_small' | 'colour' | 'photo', specificPrinter?: string) => {
+ipcMain.handle('counter:get-local-printers', async () => {
+  const s = store.get();
+  return {
+    bw: s.bwPrinter || '',
+    bw_small: s.bwSmallPrinter || '',
+    colour: s.colourPrinter || '',
+    colour_small: s.colourSmallPrinter || '',
+    photo: s.photoPrinter || '',
+    passport_photo: s.passportPhotoPrinter || '',
+    staffDeviceId: s.staffDeviceId || '',
+    agentDeviceId: s.agentDeviceId || '',
+    deviceLabel: s.deviceLabel || ''
+  };
+});
+
+ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo', specificPrinter?: string) => {
   if (supervisor) {
-    const ok = await supervisor.sendTestPrint((role === 'bw_small' ? 'bw' : role) || 'bw', specificPrinter);
+    const ok = await supervisor.sendTestPrint(role || 'bw', specificPrinter);
     if (ok) {
       return { success: true, message: 'Sent to printer queue' };
     }
@@ -812,18 +827,22 @@ ipcMain.handle('counter:repair', async () => {
   return { ok: true, message: 'Repaired auto-start registration and restarted supervisor.' };
 });
 
-ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; bw_small?: string; colour?: string; photo?: string }) => {
+ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string }) => {
   const existing = store.get();
   const nextBw = printers?.bw !== undefined ? printers.bw : (existing.bwPrinter || '');
   const nextBwSmall = printers?.bw_small !== undefined ? printers.bw_small : (existing.bwSmallPrinter || '');
   const nextColour = printers?.colour !== undefined ? printers.colour : (existing.colourPrinter || '');
+  const nextColourSmall = printers?.colour_small !== undefined ? printers.colour_small : (existing.colourSmallPrinter || '');
   const nextPhoto = printers?.photo !== undefined ? printers.photo : (existing.photoPrinter || '');
+  const nextPassportPhoto = printers?.passport_photo !== undefined ? printers.passport_photo : (existing.passportPhotoPrinter || '');
 
   store.set({
     bwPrinter: nextBw,
     bwSmallPrinter: nextBwSmall,
     colourPrinter: nextColour,
-    photoPrinter: nextPhoto
+    colourSmallPrinter: nextColourSmall,
+    photoPrinter: nextPhoto,
+    passportPhotoPrinter: nextPassportPhoto
   });
 
   try {
@@ -841,22 +860,26 @@ ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string
         ...(printers?.bw !== undefined ? { bw: printers.bw } : {}),
         ...(printers?.bw_small !== undefined ? { bw_small: printers.bw_small } : {}),
         ...(printers?.colour !== undefined ? { colour: printers.colour } : {}),
-        ...(printers?.photo !== undefined ? { photo: printers.photo } : {})
+        ...(printers?.colour_small !== undefined ? { colour_small: printers.colour_small } : {}),
+        ...(printers?.photo !== undefined ? { photo: printers.photo } : {}),
+        ...(printers?.passport_photo !== undefined ? { passport_photo: printers.passport_photo } : {})
       }
     }, null, 2), 'utf8');
   } catch (_) {}
 
-  const partial: { bw?: string; bw_small?: string; colour?: string; photo?: string } = {};
+  const partial: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string } = {};
   if (printers?.bw !== undefined) partial.bw = printers.bw;
   if (printers?.bw_small !== undefined) partial.bw_small = printers.bw_small;
   if (printers?.colour !== undefined) partial.colour = printers.colour;
+  if (printers?.colour_small !== undefined) partial.colour_small = printers.colour_small;
   if (printers?.photo !== undefined) partial.photo = printers.photo;
+  if (printers?.passport_photo !== undefined) partial.passport_photo = printers.passport_photo;
   supervisor?.updatePrinters(partial);
 
   return { ok: true };
 });
 
-ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
+ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
   const ip = String(payload?.ip || '').trim();
   const port = Number(payload?.port) || (payload?.protocol === 'lpr' ? 515 : 9100);
   const protocol: 'raw' | 'lpr' = payload?.protocol === 'lpr' ? 'lpr' : 'raw';
@@ -903,9 +926,16 @@ ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string;
 
   // 3. Persist IP printer mapping + role profile into store & agent-config.json
   const ipEntry = { [name]: { ip, port, protocol } };
-  if (role === 'bw' || role === 'bw_small' || role === 'colour' || role === 'photo') {
-    const storeKey = role === 'bw' ? 'bwPrinter' : (role === 'bw_small' ? 'bwSmallPrinter' : (role === 'colour' ? 'colourPrinter' : 'photoPrinter'));
-    store.set({ [storeKey]: name } as any);
+  const roleKeyMap: Record<string, string> = {
+    bw: 'bwPrinter',
+    bw_small: 'bwSmallPrinter',
+    colour: 'colourPrinter',
+    colour_small: 'colourSmallPrinter',
+    photo: 'photoPrinter',
+    passport_photo: 'passportPhotoPrinter'
+  };
+  if (roleKeyMap[role]) {
+    store.set({ [roleKeyMap[role]]: name } as any);
   }
   try {
     const appDataDir = process.env.APPDATA ? path.join(process.env.APPDATA, 'PrintBK') : path.join(os.homedir(), 'AppData', 'Roaming', 'PrintBK');
@@ -920,12 +950,12 @@ ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string;
       ipPrinters: { ...(existingCfg.ipPrinters || {}), ...ipEntry },
       printerProfiles: {
         ...(existingCfg.printerProfiles || {}),
-        ...(role === 'bw' || role === 'bw_small' || role === 'colour' || role === 'photo' ? { [role]: name } : {})
+        ...(roleKeyMap[role] ? { [role]: name } : {})
       }
     }, null, 2), 'utf8');
   } catch (_) {}
 
-  const partial = (role === 'bw' || role === 'bw_small' || role === 'colour' || role === 'photo') ? { [role]: name } : {};
+  const partial = roleKeyMap[role] ? { [role]: name } : {};
   supervisor?.updatePrinters(partial, ipEntry);
   lastDiscoveredPrinters = await discoverPrinters(false, undefined, true).catch(() => lastDiscoveredPrinters);
 
@@ -1020,7 +1050,9 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
       bwPrinter: config.bwPrinter,
       bwSmallPrinter: config.bwSmallPrinter || '',
       colourPrinter: config.colourPrinter,
+      colourSmallPrinter: config.colourSmallPrinter || '',
       photoPrinter: config.photoPrinter || config.colourPrinter,
+      passportPhotoPrinter: config.passportPhotoPrinter || '',
       openAtLogin: config.openAtLogin !== false
     });
     configureAutoStart(config.openAtLogin !== false);
@@ -1034,29 +1066,36 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
           bw: config.bwPrinter || '',
           bw_small: config.bwSmallPrinter || '',
           colour: config.colourPrinter || '',
-          photo: config.photoPrinter || config.colourPrinter || ''
+          colour_small: config.colourSmallPrinter || '',
+          photo: config.photoPrinter || config.colourPrinter || '',
+          passport_photo: config.passportPhotoPrinter || ''
         }
       }, null, 2), 'utf8');
     } catch (_) {}
 
-    // Synchronize chosen printer mapping to shop_settings on server
+    // Synchronize ONLY this PC's chosen printer mapping to shop_settings on server (never overwriting other PCs)
     try {
       const creds = store.get();
       if (creds.staffToken) {
         const targetBase = creds.apiBase || appConfig.apiBase;
+        const deviceMapping = {
+          bw: config.bwPrinter || '',
+          bw_small: config.bwSmallPrinter || '',
+          colour: config.colourPrinter || '',
+          colour_small: config.colourSmallPrinter || '',
+          photo: config.photoPrinter || config.colourPrinter || '',
+          passport_photo: config.passportPhotoPrinter || ''
+        };
         robustFetch(`${targetBase}/server/api/staff/shop-settings`, {
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
-            'X-Staff-Device-Token': creds.staffToken
+            'X-Staff-Device-Token': creds.staffToken,
+            ...(creds.staffDeviceId ? { 'X-Staff-Device-Id': creds.staffDeviceId } : {})
           },
           body: JSON.stringify({
-            printer_mapping: {
-              bw: config.bwPrinter || '',
-              bw_small: config.bwSmallPrinter || '',
-              colour: config.colourPrinter || '',
-              photo: config.photoPrinter || config.colourPrinter || ''
-            }
+            device_id: creds.staffDeviceId || creds.agentDeviceId || creds.deviceLabel || 'default',
+            device_printer_mapping: deviceMapping
           })
         }).catch(() => {});
       }
@@ -1099,7 +1138,9 @@ function startAgentSupervisor() {
       bw: creds.bwPrinter,
       bw_small: creds.bwSmallPrinter,
       colour: creds.colourPrinter,
-      photo: creds.photoPrinter
+      colour_small: creds.colourSmallPrinter,
+      photo: creds.photoPrinter,
+      passport_photo: creds.passportPhotoPrinter
     });
     return;
   }
@@ -1115,7 +1156,9 @@ function startAgentSupervisor() {
     bwPrinter: creds.bwPrinter,
     bwSmallPrinter: creds.bwSmallPrinter,
     colourPrinter: creds.colourPrinter,
+    colourSmallPrinter: creds.colourSmallPrinter,
     photoPrinter: creds.photoPrinter,
+    passportPhotoPrinter: creds.passportPhotoPrinter,
     fetchHandler: async (url: string, options: any = {}) => {
       const res = await robustFetch(url, options, options?.timeoutMs || 20000);
       const buf = Buffer.from(await res.arrayBuffer());

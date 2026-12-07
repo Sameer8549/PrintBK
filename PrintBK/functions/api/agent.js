@@ -221,17 +221,35 @@ router.use(authenticateAgent);
 /* ─── 2. HEARTBEAT & PRINTER SPOOLER DISCOVERY ────────────────────── */
 router.post(['/heartbeat', '/printers/register'], async (req, res) => {
   try {
-    const { label, printers } = req.body;
+    const { label, printers, deviceId } = req.body;
     const now = nowSec();
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
+    const agentOwnerId = String(req.agentDevice?.id || req.agentDevice?.token_hash || deviceId || label || 'default').trim();
+    const agentAltIds = [
+      agentOwnerId,
+      String(req.agentDevice?.id || '').trim(),
+      String(req.agentDevice?.paired_staff_device_id || '').trim(),
+      String(deviceId || '').trim(),
+      String(label || req.agentDevice?.label || '').trim()
+    ].filter(Boolean);
 
     // Fetch authoritative shop settings from warm RAM cache first (refreshes from ZCQL at most every 120s unless invalidated)
     let shopSettings = {
       mixed_colour_mode: 'split',
       delete_delay_minutes: 5,
       open: true,
-      printer_mapping: {}
+      printer_mapping: {},
+      device_printer_mapping: null
+    };
+
+    const resolveDeviceMapping = (infoObj) => {
+      const byDev = infoObj?.printer_mappings_by_device;
+      if (!byDev || typeof byDev !== 'object') return null;
+      for (const k of agentAltIds) {
+        if (byDev[k] && typeof byDev[k] === 'object') return byDev[k];
+      }
+      return null;
     };
 
     const memShop = global.__printbk_shop_settings;
@@ -242,7 +260,8 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
         mixed_colour_mode: memShop.mixed_colour_mode || 'split',
         delete_delay_minutes: Number(memShop.delete_delay_minutes || 5),
         open: memShop.open !== false && String(memShop.open) !== 'false',
-        printer_mapping: memInfo.printer_mapping || {}
+        printer_mapping: memInfo.printer_mapping || {},
+        device_printer_mapping: resolveDeviceMapping(memInfo)
       };
     }
 
@@ -260,7 +279,8 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
               mixed_colour_mode: s.mixed_colour_mode || 'split',
               delete_delay_minutes: Number(s.delete_delay_minutes || 5),
               open: s.open !== false && String(s.open) !== 'false',
-              printer_mapping: sInfo.printer_mapping || {}
+              printer_mapping: sInfo.printer_mapping || {},
+              device_printer_mapping: resolveDeviceMapping(sInfo)
             };
           }
         }
@@ -268,10 +288,10 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
       } catch (_) {}
     }
 
-    const pm = shopSettings.printer_mapping || {};
+    const pm = shopSettings.device_printer_mapping || shopSettings.printer_mapping || {};
     let printersChanged = false;
 
-    // Process and upsert printers while pruning stale/deleted Windows printers when live spooler list reports
+    // Process and upsert printers for THIS PC while preserving printers belonging to other connected PCs
     if (Array.isArray(printers)) {
       const reportedNames = new Set(
         printers
@@ -280,21 +300,28 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
       );
 
       if (reportedNames.size > 0) {
-        // Prune stale in-memory entries not present on this counter PC (unless explicitly registered LAN IP printer)
+        const otherActiveNames = new Set();
+        for (const [k, existing] of memPrinters.entries()) {
+          if (existing?.ownerAgentId && existing.ownerAgentId !== agentOwnerId && (now - Number(existing.last_seen || 0) < 7200)) {
+            otherActiveNames.add(k);
+          }
+        }
+        // Prune stale in-memory entries owned ONLY by THIS counter PC (never prune other PCs' printers or explicit LAN IP printers)
         for (const [k, existing] of Array.from(memPrinters.entries())) {
-          if (!reportedNames.has(k) && !existing?.ip) {
+          const ownedByThisPc = !existing?.ownerAgentId || existing.ownerAgentId === agentOwnerId;
+          if (ownedByThisPc && !reportedNames.has(k) && !otherActiveNames.has(k) && !existing?.ip) {
             memPrinters.delete(k);
             printersChanged = true;
           }
         }
-        // Delete ghost/old DB rows NOT in active agent printers (preserve LAN IP printers)
+        // Delete ghost/old DB rows ONLY if not owned by any other active PC (preserve LAN IP printers)
         if (zcql) {
           try {
             const dbPrinters = await zcql.executeZCQLQuery(`SELECT id, name FROM printers`);
             const staleIds = [];
             for (const row of (dbPrinters || [])) {
               const pName = String(row?.printers?.name || '').trim();
-              if (pName && !reportedNames.has(pName) && !pName.startsWith('Network Printer')) {
+              if (pName && !reportedNames.has(pName) && !otherActiveNames.has(pName) && !memPrinters.has(pName) && !pName.startsWith('Network Printer')) {
                 staleIds.push(row.printers.id);
               }
             }
@@ -316,8 +343,10 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
         if (pm.bw && pm.bw === pName) pRole = 'bw';
         else if (pm.colour && pm.colour === pName) pRole = 'colour';
         else if (pm.photo && pm.photo === pName) pRole = 'photo';
+        else if (pm.passport_photo && pm.passport_photo === pName) pRole = 'photo';
         else if (pm.bw_small && pm.bw_small === pName) pRole = 'bw';
-        else if (existingMem?.role && ['bw', 'bw_small', 'colour', 'photo', 'none'].includes(existingMem.role)) {
+        else if (pm.colour_small && pm.colour_small === pName) pRole = 'colour';
+        else if (existingMem?.role && ['bw', 'bw_small', 'colour', 'colour_small', 'photo', 'passport_photo', 'none'].includes(existingMem.role)) {
           pRole = existingMem.role;
         }
 
@@ -342,6 +371,8 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
           paper_info: pPaper,
           tray_info: pTray,
           last_seen: now,
+          ownerAgentId: agentOwnerId,
+          agentLabel: label || req.agentDevice?.label || '',
           _sig: nextSig,
           _dbSyncedAt: existingMem?._dbSyncedAt || 0
         });
@@ -354,7 +385,7 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
             if (existing && existing.length > 0) {
               const pid = existing[0].printers.id;
               const existingDbRole = existing[0].printers.role;
-              const isMapped = pm.bw === pName || pm.colour === pName || pm.photo === pName;
+              const isMapped = pm.bw === pName || pm.colour === pName || pm.photo === pName || pm.passport_photo === pName;
               const clearedRoleConflict = existingDbRole && ((existingDbRole === 'bw' && pm.bw && pm.bw !== pName) || (existingDbRole === 'colour' && pm.colour && pm.colour !== pName) || (existingDbRole === 'photo' && pm.photo && pm.photo !== pName));
               const finalRole = isMapped ? pRole : (clearedRoleConflict ? (p.role || 'both') : (existingDbRole || pRole));
               memPrinters.set(pName, {
@@ -365,6 +396,8 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
                 paper_info: pPaper,
                 tray_info: pTray,
                 last_seen: now,
+                ownerAgentId: agentOwnerId,
+                agentLabel: label || req.agentDevice?.label || '',
                 _sig: `${finalRole}|${pOnline}|${pStatus}`,
                 _dbSyncedAt: now
               });

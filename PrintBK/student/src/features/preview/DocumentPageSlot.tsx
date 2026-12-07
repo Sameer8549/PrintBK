@@ -291,6 +291,8 @@ export function DocumentPageSlot({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        padding: 4,
+        boxSizing: 'border-box',
         overflow: 'hidden',
         background: '#ffffff',
         ...style
@@ -303,8 +305,9 @@ export function DocumentPageSlot({
           style={{
             maxWidth: '100%',
             maxHeight: '100%',
-            width: '100%',
-            height: '100%',
+            width: 'auto',
+            height: 'auto',
+            margin: 'auto',
             display: rendered ? 'block' : 'none',
             objectFit: 'contain',
             imageRendering: 'auto',
@@ -323,8 +326,9 @@ export function DocumentPageSlot({
           style={{
             maxWidth: '100%',
             maxHeight: '100%',
-            width: '100%',
-            height: '100%',
+            width: (file.settings as any)?.imageFit === 'fill' ? '100%' : 'auto',
+            height: (file.settings as any)?.imageFit === 'fill' ? '100%' : 'auto',
+            margin: 'auto',
             display: 'block',
             objectFit: (file.settings as any)?.imageFit === 'fill' ? 'cover' : 'contain',
             imageRendering: 'high-quality' as any,

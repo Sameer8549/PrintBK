@@ -284,7 +284,9 @@ class PrintAgentDaemon {
           if (pp.bw !== undefined) this.config.printerProfiles.bw = sanitizePrinterName(pp.bw);
           if (pp.bw_small !== undefined) this.config.printerProfiles.bw_small = sanitizePrinterName(pp.bw_small);
           if (pp.colour !== undefined) this.config.printerProfiles.colour = sanitizePrinterName(pp.colour);
+          if (pp.colour_small !== undefined) this.config.printerProfiles.colour_small = sanitizePrinterName(pp.colour_small);
           if (pp.photo !== undefined) this.config.printerProfiles.photo = sanitizePrinterName(pp.photo);
+          if (pp.passport_photo !== undefined) this.config.printerProfiles.passport_photo = sanitizePrinterName(pp.passport_photo);
           if (msg.ipPrinters && typeof msg.ipPrinters === 'object') {
             this.config.ipPrinters = { ...(this.config.ipPrinters || {}), ...msg.ipPrinters };
           }
@@ -292,7 +294,7 @@ class PrintAgentDaemon {
             printerProfiles: this.config.printerProfiles,
             ...(this.config.ipPrinters ? { ipPrinters: this.config.ipPrinters } : {})
           });
-          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
+          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", colour_small="${this.config.printerProfiles.colour_small}", photo="${this.config.printerProfiles.photo}", passport_photo="${this.config.printerProfiles.passport_photo}"`);
           await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
           await this.sendHeartbeat().catch(() => {});
         } else if (msg?.type === 'poll_now') {
@@ -424,12 +426,18 @@ class PrintAgentDaemon {
           if (body.shop_settings.mixed_colour_mode) {
             this.mixedColourMode = body.shop_settings.mixed_colour_mode;
           }
-          if (body.shop_settings.printer_mapping && (Date.now() - this.lastLocalPrinterUpdateAt > 8000)) {
-            const pm = body.shop_settings.printer_mapping;
+          // When running supervised inside Desktop Counter App, ONLY sync this PC's own device_printer_mapping
+          // so changes on another connected PC never overwrite this PC's local printer settings.
+          const scopedPm = body.shop_settings.device_printer_mapping
+            || (process.env.DESKTOP_SUPERVISED === 'true' ? null : body.shop_settings.printer_mapping);
+          if (scopedPm && (Date.now() - this.lastLocalPrinterUpdateAt > 8000)) {
+            const pm = scopedPm;
             const nextBw = sanitizePrinterName(pm.bw);
             const nextBwSmall = sanitizePrinterName(pm.bw_small);
             const nextColour = sanitizePrinterName(pm.colour);
+            const nextColourSmall = sanitizePrinterName(pm.colour_small);
             const nextPhoto = sanitizePrinterName(pm.photo);
+            const nextPassportPhoto = sanitizePrinterName(pm.passport_photo);
             let changed = false;
             if (nextBw && this.config.printerProfiles.bw !== nextBw) {
               this.config.printerProfiles.bw = nextBw;
@@ -443,13 +451,21 @@ class PrintAgentDaemon {
               this.config.printerProfiles.colour = nextColour;
               changed = true;
             }
+            if (pm.colour_small !== undefined && this.config.printerProfiles.colour_small !== nextColourSmall) {
+              this.config.printerProfiles.colour_small = nextColourSmall;
+              changed = true;
+            }
             if (nextPhoto && this.config.printerProfiles.photo !== nextPhoto) {
               this.config.printerProfiles.photo = nextPhoto;
               changed = true;
             }
+            if (pm.passport_photo !== undefined && this.config.printerProfiles.passport_photo !== nextPassportPhoto) {
+              this.config.printerProfiles.passport_photo = nextPassportPhoto;
+              changed = true;
+            }
             if (changed) {
               saveConfig({ printerProfiles: this.config.printerProfiles });
-              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", photo="${this.config.printerProfiles.photo}"`);
+              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", colour_small="${this.config.printerProfiles.colour_small}", photo="${this.config.printerProfiles.photo}", passport_photo="${this.config.printerProfiles.passport_photo}"`);
               discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => {});
             }
           }
@@ -479,8 +495,8 @@ class PrintAgentDaemon {
           if (this.shopSettings?.open === false) {
             waitMs = 120000; // Shop closed: check at most every 2m
           } else {
-            // Active shop idle: 3s right after activity, easing to 8s steady-state (Counter IPC wakes in <5ms)
-            waitMs = emptyCycles <= 2 ? 3000 : 8000;
+            // Active shop idle: 1.5s right after activity, 2.5s steady-state (Counter IPC wakes in <5ms)
+            waitMs = emptyCycles <= 2 ? 1500 : 2500;
           }
         }
       } catch (err: any) {
@@ -726,6 +742,9 @@ class PrintAgentDaemon {
     const tempJobFiles: string[] = [];
 
     try {
+      const discoveredPrintersPromise = this.config.dryRun
+        ? Promise.resolve([])
+        : discoverPrinters(this.config.dryRun, this.config.printerProfiles, false).catch(() => []);
       const downloadedFiles = await this.downloadItemFiles(item);
       tempJobFiles.push(...downloadedFiles);
 
@@ -770,9 +789,9 @@ class PrintAgentDaemon {
       }
 
       // Expand multi-copy parts directly in PDF bytes (guaranteed physical copies even when Windows drivers ignore Nx)
-      // and merge matching B&W/Colour parts safely with blank separator pages for reports and duplex sheet alignment.
+      // and merge matching B&W/Colour parts safely with duplex sheet alignment (no blank separator sheets).
       const finalParts = await expandAndMergePdfParts(allParts, 300, {
-        insertSeparatorBetweenParts: item.kind === 'report'
+        insertSeparatorBetweenParts: false
       });
       const totalPages = finalParts.reduce((acc, p) => acc + p.pageCount, 0);
 
@@ -788,10 +807,10 @@ class PrintAgentDaemon {
           }
         );
       } else {
-        // Physical Print via SumatraPDF (parallel across distinct printers, strictly sequential within same printer queue)
+        // Physical Print via PrintBKSpooler / SumatraPDF (parallel across distinct printers, strictly sequential within same printer queue)
         let pagesDoneAcc = 0;
         let partIdx = 0;
-        const discoveredPrinters = await discoverPrinters(this.config.dryRun, this.config.printerProfiles, false).catch(() => []);
+        const discoveredPrinters = await discoveredPrintersPromise;
         const mapping = this.shopSettings?.printer_mapping || {};
         type PreparedSpool = {
           partIdx: number;
@@ -805,27 +824,48 @@ class PrintAgentDaemon {
         };
         const queueGroups = new Map<string, PreparedSpool[]>();
 
+        const isPassportPhotoOrder =
+          item.kind === 'photo' || item.kind.includes('photo')
+            ? (
+                String(baseSettings.photoLayout || baseSettings.layout || '').toLowerCase().includes('passport') ||
+                String(baseSettings.photoSize || '').toLowerCase() === 'passport' ||
+                (Array.isArray(fileSpecs) && fileSpecs.some((f: any) => String(f?.photoLayout || f?.settings?.photoLayout || f?.cropMeta?.layout || '').toLowerCase().includes('passport')))
+              )
+            : false;
+
         for (const part of finalParts) {
           partIdx++;
           const jobPrinterClean = sanitizePrinterName(job.printer);
-          const profileBw = sanitizePrinterName(mapping.bw || this.config.printerProfiles.bw);
-          const profileBwSmall = sanitizePrinterName(mapping.bw_small || this.config.printerProfiles.bw_small);
-          const profileColour = sanitizePrinterName(mapping.colour || this.config.printerProfiles.colour);
-          const profilePhoto = sanitizePrinterName(mapping.photo || this.config.printerProfiles.photo);
+          const profileBw = sanitizePrinterName(this.config.printerProfiles.bw || mapping.bw);
+          const profileBwSmall = sanitizePrinterName(this.config.printerProfiles.bw_small || mapping.bw_small);
+          const profileColour = sanitizePrinterName(this.config.printerProfiles.colour || mapping.colour);
+          const profileColourSmall = sanitizePrinterName(this.config.printerProfiles.colour_small || mapping.colour_small);
+          const profilePhoto = sanitizePrinterName(this.config.printerProfiles.photo || mapping.photo);
+          const profilePassportPhoto = sanitizePrinterName(this.config.printerProfiles.passport_photo || mapping.passport_photo);
 
           const totalPartPages = part.pageCount * Math.max(1, Number(part.copies || 1));
           const isSmallBwPart = part.role === 'bw' && totalPartPages <= 10 && Boolean(profileBwSmall);
           const isLargeBwPart = part.role === 'bw' && totalPartPages > 10;
+          const isSmallColourPart = part.role === 'colour' && totalPartPages <= 10 && Boolean(profileColourSmall);
+          const isLargeColourPart = part.role === 'colour' && totalPartPages > 10;
 
           let targetPrinter = '';
-          if (isSmallBwPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase())) {
+          if (part.role === 'photo' || item.kind.includes('photo')) {
+            if (isPassportPhotoOrder && profilePassportPhoto) {
+              targetPrinter = profilePassportPhoto;
+            } else {
+              targetPrinter = profilePhoto || jobPrinterClean || profileColour;
+            }
+          } else if (isSmallBwPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase())) {
             targetPrinter = profileBwSmall;
           } else if (isLargeBwPart && profileBw && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase() || jobPrinterClean.toLowerCase() === profileBw.toLowerCase())) {
             targetPrinter = profileBw;
+          } else if (isSmallColourPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileColour.toLowerCase() || jobPrinterClean.toLowerCase() === profileColourSmall.toLowerCase())) {
+            targetPrinter = profileColourSmall;
+          } else if (isLargeColourPart && profileColour && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileColourSmall.toLowerCase() || jobPrinterClean.toLowerCase() === profileColour.toLowerCase())) {
+            targetPrinter = profileColour;
           } else if (finalParts.length === 1 && jobPrinterClean) {
             targetPrinter = jobPrinterClean;
-          } else if (part.role === 'photo') {
-            targetPrinter = profilePhoto || profileColour || jobPrinterClean;
           } else if (part.role === 'colour') {
             targetPrinter = profileColour || jobPrinterClean;
           } else {
@@ -904,24 +944,22 @@ class PrintAgentDaemon {
           Array.from(queueGroups.values()).map(async (group) => {
             for (const sp of group as any[]) {
               logger.info(`[Agent] Spooling part #${sp.partIdx} role=${sp.part.role} printer="${sp.targetPrinter}" pages=${sp.part.pageCount} copies=${sp.remainingCopies} duplex=${sp.duplexMode} docTitle="${sp.docTitle}"${sp.resolvedIpTarget ? ` ip=${sp.resolvedIpTarget.ip}:${sp.resolvedIpTarget.port}` : ''}`);
-              for (let c = 0; c < sp.remainingCopies; c++) {
-                await executeSumatraPrint(
-                  sp.partFile,
-                  sp.targetPrinter,
-                  {
-                    copies: 1,
-                    duplex: sp.duplexMode,
-                    color: (sp.part.role === 'colour' || sp.part.role === 'photo') ? 'color' : 'monochrome',
-                    paper: sp.effectivePaper,
-                    scale: 'fit',
-                    docTitle: sp.docTitle
-                  },
-                  this.config.sumatraPath,
-                  sp.resolvedIpTarget
-                );
-              }
+              await executeSumatraPrint(
+                sp.partFile,
+                sp.targetPrinter,
+                {
+                  copies: Math.max(1, sp.remainingCopies),
+                  duplex: sp.duplexMode,
+                  color: (sp.part.role === 'colour' || sp.part.role === 'photo') ? 'color' : 'monochrome',
+                  paper: sp.effectivePaper,
+                  scale: 'fit',
+                  docTitle: sp.docTitle
+                },
+                this.config.sumatraPath,
+                sp.resolvedIpTarget
+              );
               pagesDoneAcc += sp.part.pageCount;
-              await this.reportProgress(job.id, Math.min(totalPages, pagesDoneAcc), totalPages);
+              void this.reportProgress(job.id, Math.min(totalPages, pagesDoneAcc), totalPages);
             }
           })
         );
@@ -969,59 +1007,74 @@ class PrintAgentDaemon {
       }
     }
 
-    for (const ref of fileRefs) {
-      const fileId = typeof ref === 'string' ? ref : (ref.id || ref.cloudId);
-      if (!fileId) continue;
+    const results = await Promise.all(
+      fileRefs.map(async (ref): Promise<string | null> => {
+        const fileId = typeof ref === 'string' ? ref : (ref.id || ref.cloudId);
+        if (!fileId) return null;
 
-      const fileUrl = `${this.config.apiBase}/server/api/files/${fileId}`;
-      let buffer: Buffer | null = null;
-      let lastStatus = 0;
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        try {
-          const res = await agentFetch(fileUrl, {
-            headers: { 'X-Agent-Token': this.config.agentToken }
-          });
-          lastStatus = res.status;
-          if (res.ok) {
-            const arrayBuf = typeof (res as any).arrayBuffer === 'function' ? await (res as any).arrayBuffer() : await (res as any).buffer();
-            const candidateBuf = Buffer.from(arrayBuf);
-            if (candidateBuf && candidateBuf.length > 0) {
-              buffer = candidateBuf;
-              break;
+        // Fast-path cache hit: reuse non-empty file already pre-downloaded by early_prepare
+        for (const cachedExt of ['.pdf', '.jpg', '.png', '.docx', '.pptx', '.jpeg']) {
+          const cachedCandidate = path.join(this.config.workDir, `${item.id}_${fileId}${cachedExt}`);
+          try {
+            if (fs.existsSync(cachedCandidate) && fs.statSync(cachedCandidate).size > 0) {
+              return cachedCandidate;
             }
-          }
-        } catch (e: any) {
-          console.warn(`[Agent] Download attempt ${attempt}/4 for file ${fileId} failed: ${e.message}`);
+          } catch (_) {}
         }
-        await new Promise(r => setTimeout(r, Math.min(500 * attempt, 2000)));
-      }
 
-      if (!buffer || buffer.length === 0) {
-        console.warn(`[Agent] Failed to download non-empty file ${fileId} after 4 attempts (Last HTTP ${lastStatus})`);
-        continue;
-      }
+        const fileUrl = `${this.config.apiBase}/server/api/files/${fileId}`;
+        let buffer: Buffer | null = null;
+        let lastStatus = 0;
+        for (let attempt = 1; attempt <= 4; attempt++) {
+          try {
+            const res = await agentFetch(fileUrl, {
+              headers: { 'X-Agent-Token': this.config.agentToken }
+            });
+            lastStatus = res.status;
+            if (res.ok) {
+              const arrayBuf = typeof (res as any).arrayBuffer === 'function' ? await (res as any).arrayBuffer() : await (res as any).buffer();
+              const candidateBuf = Buffer.from(arrayBuf);
+              if (candidateBuf && candidateBuf.length > 0) {
+                buffer = candidateBuf;
+                break;
+              }
+            }
+          } catch (e: any) {
+            console.warn(`[Agent] Download attempt ${attempt}/4 for file ${fileId} failed: ${e.message}`);
+          }
+          await new Promise(r => setTimeout(r, Math.min(350 * attempt, 1500)));
+        }
 
-      // Detect authentic extension from magic bytes or payload
-      let detectedExt = '.pdf';
-      const magic4 = buffer.slice(0, 4).toString('utf8');
-      if (magic4.startsWith('%PDF')) {
-        detectedExt = '.pdf';
-      } else if (buffer[0] === 0xFF && buffer[1] === 0xD8) {
-        detectedExt = '.jpg';
-      } else if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
-        detectedExt = '.png';
-      } else {
-        const origName = item.payload?.originalFilename || item.payload?.fileName || (typeof ref === 'object' ? ref.name : '');
-        const extFromName = origName ? path.extname(origName).toLowerCase() : '';
-        if (extFromName) detectedExt = extFromName;
-      }
+        if (!buffer || buffer.length === 0) {
+          console.warn(`[Agent] Failed to download non-empty file ${fileId} after 4 attempts (Last HTTP ${lastStatus})`);
+          return null;
+        }
 
-      const outName = `${item.id}_${fileId}${detectedExt}`;
-      const outPath = path.join(this.config.workDir, outName);
-      fs.writeFileSync(outPath, buffer);
-      downloaded.push(outPath);
+        // Detect authentic extension from magic bytes or payload
+        let detectedExt = '.pdf';
+        const magic4 = buffer.slice(0, 4).toString('utf8');
+        if (magic4.startsWith('%PDF')) {
+          detectedExt = '.pdf';
+        } else if (buffer[0] === 0xFF && buffer[1] === 0xD8) {
+          detectedExt = '.jpg';
+        } else if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
+          detectedExt = '.png';
+        } else {
+          const origName = item.payload?.originalFilename || item.payload?.fileName || (typeof ref === 'object' ? ref.name : '');
+          const extFromName = origName ? path.extname(origName).toLowerCase() : '';
+          if (extFromName) detectedExt = extFromName;
+        }
+
+        const outName = `${item.id}_${fileId}${detectedExt}`;
+        const outPath = path.join(this.config.workDir, outName);
+        fs.writeFileSync(outPath, buffer);
+        return outPath;
+      })
+    );
+
+    for (const r of results) {
+      if (r) downloaded.push(r);
     }
-
     return downloaded;
   }
 

@@ -12,28 +12,63 @@ function safeAscii(text: string): string {
 export function computeStapleSheetMetrics(job: { payload?: any; amount?: number; values?: string[]; service?: string }) {
   const pld = job.payload || {};
   const copies = Math.max(1, Number(pld.copies || 1));
+  const filesArr = Array.isArray(pld.files) ? pld.files : [];
   const rawTotalPages = Number(
     pld.pagesTotal ||
       pld.pages ||
-      (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || f.pageCount || 0), 0) : 0) ||
+      (filesArr.length > 0 ? filesArr.reduce((sum: number, f: any) => sum + Number(f.pages || f.pageCount || 0), 0) : 0) ||
       1
   );
-  const sepCount = Array.isArray(pld.separatorPages) ? pld.separatorPages.length : 0;
-  const contentPages = Number(pld.contentPages) || Math.max(1, rawTotalPages - sepCount);
+  const contentPages = Number(pld.contentPages) || Math.max(1, rawTotalPages);
   const isDuplex = Boolean(pld.duplex || pld.sided === 'double' || pld.sides === 'double');
   const physicalSheets =
-    Number(pld.totalSheets) || Math.ceil(rawTotalPages / (isDuplex ? 2 : 1)) * copies;
-  const sheetsPerCopy = Math.ceil(rawTotalPages / (isDuplex ? 2 : 1));
+    Number(pld.totalSheets) || Math.ceil(contentPages / (isDuplex ? 2 : 1)) * copies;
+  const sheetsPerCopy = Math.ceil(contentPages / (isDuplex ? 2 : 1));
+
+  // Separate B&W vs Colour page counts cleanly for staff receipt
+  let bwPages = 0;
+  let colourPages = 0;
+  if (pld.bwPagesCount !== undefined || pld.colourPagesCount !== undefined || pld.colorPagesCount !== undefined) {
+    bwPages = Number(pld.bwPagesCount || 0);
+    colourPages = Number(pld.colourPagesCount ?? pld.colorPagesCount ?? 0);
+  } else if (Array.isArray(pld.colorPlan?.colorPages) && pld.colorPlan.colorPages.length > 0) {
+    colourPages = pld.colorPlan.colorPages.length * copies;
+    bwPages = Math.max(0, contentPages * copies - colourPages);
+  } else if (filesArr.length > 0 && filesArr.some((f: any) => f.settings?.colorMode || f.settings?.colorPlan)) {
+    for (const f of filesArr) {
+      const fCopies = Math.max(1, Number(f.settings?.copies || f.copies || copies || 1));
+      const fPages = Number(f.settings?.selectedPagesCount || f.pageCount || f.pages || 1);
+      const mode = String(f.settings?.colorMode || f.colorMode || (job.service === 'colour' ? 'colour' : 'bw')).toLowerCase();
+      if (mode === 'custom' && Array.isArray(f.settings?.colorPlan?.colorPages)) {
+        const cp = f.settings.colorPlan.colorPages.length * fCopies;
+        colourPages += cp;
+        bwPages += Math.max(0, fPages * fCopies - cp);
+      } else if (mode === 'colour' || mode === 'color' || mode === 'all' || mode === 'photo') {
+        colourPages += fPages * fCopies;
+      } else {
+        bwPages += fPages * fCopies;
+      }
+    }
+  } else if (job.service === 'colour' || job.service === 'photos' || pld.colorMode === 'colour' || pld.colorMode === 'all') {
+    colourPages = contentPages * copies;
+    bwPages = 0;
+  } else {
+    bwPages = contentPages * copies;
+    colourPages = 0;
+  }
+
   return {
     copies,
-    rawTotalPages,
+    rawTotalPages: contentPages,
     contentPages,
-    sepCount,
+    bwPages,
+    colourPages,
+    sepCount: 0,
     isDuplex,
     physicalSheets,
     sheetsPerCopy,
     segments: Array.isArray(pld.mergedSegments) ? pld.mergedSegments : [],
-    files: Array.isArray(pld.files) ? pld.files : [],
+    files: filesArr,
   };
 }
 
@@ -52,34 +87,49 @@ export async function downloadStaffReceiptPdf(job: {
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const regular = await doc.embedFont(StandardFonts.Helvetica);
 
-  const pageWidth = 420;
-  const lineCount = Math.max(1, metrics.segments.length || metrics.files.length || 1);
-  const pageHeight = Math.max(520, 380 + lineCount * 36);
-  const page = doc.addPage([pageWidth, pageHeight]);
+  // Strict centered A4 receipt page geometry (595.28 x 841.89 pt)
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const frameInset = 28;
+  const marginX = frameInset + 24;
+  const contentWidth = pageWidth - marginX * 2;
 
-  let y = pageHeight - 36;
-  const marginX = 24;
+  const createA4FramedPage = () => {
+    const p = doc.addPage([pageWidth, pageHeight]);
+    p.drawRectangle({
+      x: frameInset,
+      y: frameInset,
+      width: pageWidth - frameInset * 2,
+      height: pageHeight - frameInset * 2,
+      borderColor: rgb(0.78, 0.82, 0.88),
+      borderWidth: 1,
+    });
+    return p;
+  };
+
+  let page = createA4FramedPage();
+  let y = pageHeight - frameInset - 32;
 
   // Header
   page.drawText('PrintBK COUNTER STAFF RECEIPT', {
     x: marginX,
     y,
-    size: 14,
+    size: 16,
     font: bold,
     color: rgb(0.05, 0.09, 0.16),
   });
-  y -= 18;
+  y -= 20;
   page.drawText(safeAscii(`Order #${job.order}   |   Pickup Code: ${job.pickup_code || '----'}`), {
     x: marginX,
     y,
-    size: 11,
+    size: 12,
     font: bold,
     color: rgb(0.12, 0.25, 0.68),
   });
-  y -= 16;
+  y -= 18;
   page.drawText(
     safeAscii(`Time: ${job.uploaded || 'Now'}   |   Service: ${job.service.toUpperCase()}   |   Total: Rs.${Number(job.amount || 0).toFixed(2)}`),
-    { x: marginX, y, size: 9, font: regular, color: rgb(0.35, 0.4, 0.48) }
+    { x: marginX, y, size: 9.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
   );
   y -= 14;
   page.drawLine({
@@ -90,92 +140,119 @@ export async function downloadStaffReceiptPdf(job: {
   });
   y -= 24;
 
-  // Highlighted Stapling Box for Staff
+  // Highlighted Stapling Box + Separate B&W / Colour Page Count Summary
   page.drawRectangle({
     x: marginX,
-    y: y - 40,
-    width: pageWidth - marginX * 2,
-    height: 52,
+    y: y - 54,
+    width: contentWidth,
+    height: 68,
     color: rgb(0.92, 0.99, 0.95),
     borderColor: rgb(0.06, 0.55, 0.35),
     borderWidth: 1.5,
   });
   page.drawText(
     safeAscii(`STAPLE GUIDANCE: ${metrics.physicalSheets} SHEET${metrics.physicalSheets !== 1 ? 'S' : ''} TOTAL`),
-    { x: marginX + 12, y: y - 4, size: 12, font: bold, color: rgb(0.03, 0.38, 0.24) }
+    { x: marginX + 14, y: y - 4, size: 12.5, font: bold, color: rgb(0.03, 0.38, 0.24) }
   );
   page.drawText(
     safeAscii(
-      `${metrics.contentPages} content page(s) · ${metrics.isDuplex ? '2-2 Double-sided' : '1-1 Single-sided'} · ${metrics.copies} cop${metrics.copies > 1 ? 'ies' : 'y'}${metrics.sepCount > 0 ? ` · ${metrics.sepCount} blank separator sheet(s)` : ''}`
+      `B&W: ${metrics.bwPages} page(s)   |   Colour: ${metrics.colourPages} page(s)   |   Total Content: ${metrics.contentPages} page(s)`
     ),
-    { x: marginX + 12, y: y - 24, size: 9, font: regular, color: rgb(0.06, 0.42, 0.28) }
+    { x: marginX + 14, y: y - 24, size: 10, font: bold, color: rgb(0.06, 0.25, 0.48) }
   );
-  y -= 62;
+  page.drawText(
+    safeAscii(
+      `${metrics.isDuplex ? '2-2 Double-sided' : '1-1 Single-sided'}   ·   ${metrics.copies} cop${metrics.copies > 1 ? 'ies' : 'y'}`
+    ),
+    { x: marginX + 14, y: y - 42, size: 9, font: regular, color: rgb(0.06, 0.42, 0.28) }
+  );
+  y -= 78;
 
   page.drawText('DOCUMENT BREAKDOWN & PAGE COUNTS TO STAPLE', {
     x: marginX,
     y,
-    size: 9.5,
+    size: 10,
     font: bold,
     color: rgb(0.3, 0.36, 0.45),
   });
-  y -= 16;
+  y -= 18;
+
+  const ensureSpace = (needed: number) => {
+    if (y - needed < frameInset + 36) {
+      page = createA4FramedPage();
+      y = pageHeight - frameInset - 32;
+    }
+  };
 
   if (metrics.segments.length > 0) {
     for (let i = 0; i < metrics.segments.length; i++) {
+      ensureSpace(36);
       const seg = metrics.segments[i];
       const segPages = Number(seg.contentPages || 1);
       const segSheets = Math.ceil(segPages / (metrics.isDuplex ? 2 : 1)) * metrics.copies;
+      const segMode = String(seg.colorMode || job.service || 'bw').toLowerCase();
+      const segBw = segMode === 'bw' ? segPages * metrics.copies : 0;
+      const segClr = (segMode === 'colour' || segMode === 'color') ? segPages * metrics.copies : 0;
       page.drawText(
-        safeAscii(`${i + 1}. ${String(seg.name || 'Document').slice(0, 38)} (p.${seg.startPage}-${seg.endPage})`),
-        { x: marginX, y, size: 9.5, font: bold, color: rgb(0.08, 0.1, 0.14) }
+        safeAscii(`${i + 1}. ${String(seg.name || 'Document').slice(0, 56)} (p.${seg.startPage}-${seg.endPage})`),
+        { x: marginX, y, size: 10, font: bold, color: rgb(0.08, 0.1, 0.14) }
       );
-      y -= 13;
+      y -= 14;
       page.drawText(
-        safeAscii(
-          `   ${segPages} page(s) -> Staple ${segSheets} sheet(s)${seg.separatorPage ? ` · Blank Separator at p.${seg.separatorPage}` : ''}`
-        ),
-        { x: marginX, y, size: 8.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
+        safeAscii(`   B&W: ${segBw} pg · Colour: ${segClr} pg · ${segPages} page(s) -> Staple ${segSheets} sheet(s)`),
+        { x: marginX, y, size: 9, font: regular, color: rgb(0.35, 0.4, 0.48) }
       );
       y -= 18;
     }
   } else if (metrics.files.length > 0) {
     for (let i = 0; i < metrics.files.length; i++) {
+      ensureSpace(36);
       const f = metrics.files[i];
-      const fPages = Number(f.pageCount || f.pages || 1);
+      const fPages = Number(f.settings?.selectedPagesCount || f.pageCount || f.pages || 1);
       const fCopies = Number(f.settings?.copies || f.copies || metrics.copies || 1);
       const fDuplex = (f.settings?.sided || f.sided) === 'double' || metrics.isDuplex;
       const fSheets = Number(f.settings?.totalSheets || f.totalSheets) || Math.ceil(fPages / (fDuplex ? 2 : 1)) * fCopies;
+      const fMode = String(f.settings?.colorMode || f.colorMode || (job.service === 'colour' ? 'colour' : 'bw')).toLowerCase();
+      let fBw = fPages * fCopies;
+      let fClr = 0;
+      if (fMode === 'custom' && Array.isArray(f.settings?.colorPlan?.colorPages)) {
+        fClr = f.settings.colorPlan.colorPages.length * fCopies;
+        fBw = Math.max(0, fPages * fCopies - fClr);
+      } else if (fMode === 'colour' || fMode === 'color' || fMode === 'all' || fMode === 'photo') {
+        fClr = fPages * fCopies;
+        fBw = 0;
+      }
       page.drawText(
-        safeAscii(`${i + 1}. ${String(f.name || f.originalFilename || 'Document').slice(0, 40)}`),
-        { x: marginX, y, size: 9.5, font: bold, color: rgb(0.08, 0.1, 0.14) }
+        safeAscii(`${i + 1}. ${String(f.name || f.originalFilename || 'Document').slice(0, 58)}`),
+        { x: marginX, y, size: 10, font: bold, color: rgb(0.08, 0.1, 0.14) }
       );
-      y -= 13;
+      y -= 14;
       page.drawText(
-        safeAscii(`   ${fPages} page(s) · ${fDuplex ? '2-2' : '1-1'} · x${fCopies} -> Staple ${fSheets} sheet(s)`),
-        { x: marginX, y, size: 8.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
+        safeAscii(`   B&W: ${fBw} pg · Colour: ${fClr} pg · ${fDuplex ? '2-2' : '1-1'} · x${fCopies} -> Staple ${fSheets} sheet(s)`),
+        { x: marginX, y, size: 9, font: regular, color: rgb(0.35, 0.4, 0.48) }
       );
       y -= 18;
     }
   } else {
     const fileTitle = job.values?.[1] || job.payload?.originalFilename || 'Document';
-    page.drawText(safeAscii(`1. ${String(fileTitle).slice(0, 44)}`), {
+    page.drawText(safeAscii(`1. ${String(fileTitle).slice(0, 62)}`), {
       x: marginX,
       y,
-      size: 9.5,
+      size: 10,
       font: bold,
       color: rgb(0.08, 0.1, 0.14),
     });
     y -= 14;
     page.drawText(
       safeAscii(
-        `   ${metrics.contentPages} page(s) · ${metrics.isDuplex ? '2-2' : '1-1'} · ${metrics.copies} cop${metrics.copies > 1 ? 'ies' : 'y'} -> Staple ${metrics.physicalSheets} sheet(s)`
+        `   B&W: ${metrics.bwPages} pg · Colour: ${metrics.colourPages} pg · ${metrics.isDuplex ? '2-2' : '1-1'} · ${metrics.copies} cop${metrics.copies > 1 ? 'ies' : 'y'} -> Staple ${metrics.physicalSheets} sheet(s)`
       ),
-      { x: marginX, y, size: 8.5, font: regular, color: rgb(0.35, 0.4, 0.48) }
+      { x: marginX, y, size: 9, font: regular, color: rgb(0.35, 0.4, 0.48) }
     );
     y -= 20;
   }
 
+  ensureSpace(40);
   y -= 10;
   page.drawLine({
     start: { x: marginX, y },
@@ -183,9 +260,9 @@ export async function downloadStaffReceiptPdf(job: {
     thickness: 0.75,
     color: rgb(0.85, 0.88, 0.92),
   });
-  y -= 16;
+  y -= 18;
   page.drawText(
-    safeAscii(`Payment: ${job.payment.toUpperCase()}   |   Amount: Rs.${Number(job.amount || 0).toFixed(2)}`),
+    safeAscii(`Payment: ${job.payment.toUpperCase()}   |   Amount: Rs.${Number(job.amount || 0).toFixed(2)}   |   B&W: ${metrics.bwPages} pg   |   Colour: ${metrics.colourPages} pg`),
     { x: marginX, y, size: 9.5, font: bold, color: rgb(0.1, 0.12, 0.16) }
   );
 

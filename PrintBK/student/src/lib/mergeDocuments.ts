@@ -370,27 +370,11 @@ export async function mergeStudentDocuments(
           ...seg,
           startPage: seg.startPage + offset,
           endPage: seg.endPage + offset,
-          separatorPage: seg.separatorPage ? seg.separatorPage + offset : undefined,
+          separatorPage: undefined,
         });
-      }
-      for (const sp of existingSepPages) {
-        separatorPages.push(sp + offset);
       }
       if ((printFile as any).hasPpt) hasPpt = true;
       currentPageCursor += copied.length;
-
-      // If more files follow, insert one completely blank separator page at the end of this chunk
-      if (idx < items.length - 1) {
-        const lastSeg = mergedSegments[mergedSegments.length - 1];
-        const endedWithSep = existingSepPages.includes(copied.length);
-        if (!endedWithSep) {
-          mergedDoc.addPage(A4_PORTRAIT);
-          const sepPageNum = currentPageCursor;
-          separatorPages.push(sepPageNum);
-          if (lastSeg) lastSeg.separatorPage = sepPageNum;
-          currentPageCursor++;
-        }
-      }
       continue;
     }
 
@@ -440,22 +424,13 @@ export async function mergeStudentDocuments(
     const segEnd = segStart + addedCount - 1;
     currentPageCursor += addedCount;
 
-    let sepPageNum: number | undefined;
-    if (idx < items.length - 1) {
-      // Blank page with NOTHING in it so documents cannot mix
-      mergedDoc.addPage(A4_PORTRAIT);
-      sepPageNum = currentPageCursor;
-      separatorPages.push(sepPageNum);
-      currentPageCursor++;
-    }
-
     mergedSegments.push({
       id: printFile.id,
       name: printFile.name,
       startPage: segStart,
       endPage: segEnd,
       contentPages: addedCount,
-      separatorPage: sepPageNum,
+      separatorPage: undefined,
       isPpt: segIsPpt || undefined,
       naturalOrientation: segNaturalOrientation,
     });
