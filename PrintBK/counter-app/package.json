@@ -1,6 +1,6 @@
 {
   "name": "printbk-counter",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "PrintBK Counter — Single-Install Windows Desktop Application",
   "main": "dist/main/main.js",
   "author": "PrintBK Engineering",

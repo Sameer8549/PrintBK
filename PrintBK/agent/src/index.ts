@@ -891,7 +891,11 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
-            const profileName = part.role === 'colour' ? profileColour : (part.role === 'photo' ? profilePhoto : (isSmallBwPart ? profileBwSmall : profileBw));
+            const profileName = part.role === 'colour'
+              ? profileColour
+              : (part.role === 'photo'
+                ? (isPassportPhotoOrder && profilePassportPhoto ? profilePassportPhoto : profilePhoto)
+                : (isSmallBwPart ? profileBwSmall : profileBw));
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
                 || discoveredPrinters.find(p => p.name.toLowerCase().includes(profileName.toLowerCase()) || profileName.toLowerCase().includes(p.name.toLowerCase()));

@@ -243,14 +243,29 @@ function PhotoTool({
   const activeSlotImage = activeSlotImgIdx !== null ? images[activeSlotImgIdx] : null;
 
   const updateSlotByGlobalIdx = (globalSlot: number, patch: Partial<PhotoSlotConfig>) => {
-    setSlotConfigs((prev) => ({
-      ...prev,
-      [globalSlot]: {
+    const sourceImgIdx = resolveSlotImageIndex(preset, globalSlot, images.length, false, passportSlotImages);
+    setSlotConfigs((prev) => {
+      const merged: PhotoSlotConfig = {
         ...DEFAULT_SLOT_CONFIG,
         ...(prev[globalSlot] || {}),
         ...patch,
-      },
-    }));
+      };
+      // In Passport (4×2) mode, cropping/zooming/rotating/panning one photo updates every slot sharing that photo on the sheet
+      if (preset === 'passport-8' && sourceImgIdx !== null) {
+        const next: Record<number, PhotoSlotConfig> = { ...prev, [globalSlot]: merged };
+        const totalPossible = Math.max(8, images.length * 8);
+        for (let s = 0; s < totalPossible; s++) {
+          if (resolveSlotImageIndex(preset, s, images.length, false, passportSlotImages) === sourceImgIdx) {
+            next[s] = merged;
+          }
+        }
+        return next;
+      }
+      return {
+        ...prev,
+        [globalSlot]: merged,
+      };
+    });
   };
 
   const updateActiveSlot = (patch: Partial<PhotoSlotConfig>) => {

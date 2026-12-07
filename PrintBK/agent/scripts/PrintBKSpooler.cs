@@ -84,6 +84,7 @@ class PrintBKSpooler
             pd.PrinterSettings.DefaultPageSettings.PaperSize = targetPaper;
 
             // Preload page images once for fast collated multi-copy streaming (avoids N * file I/O per copy)
+            bool paperInherentlyLandscape = targetPaper.Width > targetPaper.Height;
             bool[] isLandscapeCache = new bool[files.Length];
             Image[] cachedImages = new Image[files.Length];
             for (int fi = 0; fi < files.Length; fi++)
@@ -91,7 +92,8 @@ class PrintBKSpooler
                 cachedImages[fi] = Image.FromFile(files[fi]);
                 isLandscapeCache[fi] = cachedImages[fi].Width > cachedImages[fi].Height;
             }
-            pd.DefaultPageSettings.Landscape = isLandscapeCache[0];
+            pd.OriginAtMargins = false;
+            pd.DefaultPageSettings.Landscape = paperInherentlyLandscape ? !isLandscapeCache[0] : isLandscapeCache[0];
             pd.PrintController = new StandardPrintController();
 
             int totalPrints = files.Length * copyCount;
@@ -103,7 +105,7 @@ class PrintBKSpooler
                 {
                     int srcIdx = pageIdx % files.Length;
                     qe.PageSettings.PaperSize = targetPaper;
-                    qe.PageSettings.Landscape = isLandscapeCache[srcIdx];
+                    qe.PageSettings.Landscape = paperInherentlyLandscape ? !isLandscapeCache[srcIdx] : isLandscapeCache[srcIdx];
                     qe.PageSettings.Color = isColor;
                     qe.PageSettings.Margins = new Margins(0, 0, 0, 0);
                 }
@@ -118,15 +120,38 @@ class PrintBKSpooler
                 }
                 int srcIdx = pageIdx % files.Length;
                 var img = cachedImages[srcIdx];
-                Rectangle bounds = ev.PageBounds;
-                float scale = Math.Min((float)bounds.Width / img.Width, (float)bounds.Height / img.Height);
-                float dw = img.Width * scale;
-                float dh = img.Height * scale;
-                float dx = bounds.X + (bounds.Width - dw) / 2f;
-                float dy = bounds.Y + (bounds.Height - dh) / 2f;
-                ev.Graphics.InterpolationMode = isColor ? InterpolationMode.HighQualityBicubic : InterpolationMode.HighQualityBilinear;
-                ev.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                ev.Graphics.DrawImage(img, dx, dy, dw, dh);
+                // Use VisibleClipBounds so physical printer hardware margins never shift or clip content into a corner
+                RectangleF bounds = ev.Graphics.VisibleClipBounds;
+                if (bounds.Width < 20f || bounds.Height < 20f)
+                {
+                    bounds = ev.PageBounds;
+                }
+                Image drawImg = img;
+                bool disposeRotated = false;
+                try
+                {
+                    bool boundsLandscape = bounds.Width > bounds.Height;
+                    bool imgLandscape = drawImg.Width > drawImg.Height;
+                    // If driver ignored Landscape flag on 4x6 photo paper, rotate 90 deg so the full sheet fills edge-to-edge centered
+                    if (Math.Abs(bounds.Width - bounds.Height) > 5f && boundsLandscape != imgLandscape)
+                    {
+                        drawImg = (Image)img.Clone();
+                        drawImg.RotateFlip(RotateFlipType.Rotate90FlipNone);
+                        disposeRotated = true;
+                    }
+                    float scale = Math.Min(bounds.Width / drawImg.Width, bounds.Height / drawImg.Height);
+                    float dw = drawImg.Width * scale;
+                    float dh = drawImg.Height * scale;
+                    float dx = bounds.X + (bounds.Width - dw) / 2f;
+                    float dy = bounds.Y + (bounds.Height - dh) / 2f;
+                    ev.Graphics.InterpolationMode = isColor ? InterpolationMode.HighQualityBicubic : InterpolationMode.HighQualityBilinear;
+                    ev.Graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    ev.Graphics.DrawImage(drawImg, dx, dy, dw, dh);
+                }
+                finally
+                {
+                    if (disposeRotated) drawImg.Dispose();
+                }
                 pageIdx++;
                 ev.HasMorePages = pageIdx < totalPrints;
             };

@@ -548,6 +548,12 @@ router.get('/live', async (req, res) => {
           }
           const matchingTyped = (b.typedItems || []).find(t => t.id === it.id);
           const printInstructions = it.printInstructions || it.print_instructions || matchingTyped?.printInstructions || specObj.printInstructions || '';
+          const isPassportSpec = String(specObj?.size || '').toLowerCase() === 'passport' ||
+            String(specObj?.photoLayout || specObj?.layout || matchingTyped?.title || '').toLowerCase().includes('passport') ||
+            (Array.isArray(specObj?.files) && specObj.files.some(f => String(f?.photoLayout || f?.settings?.photoLayout || '').toLowerCase().includes('passport')));
+          const is4x6Spec = isPassportSpec ||
+            String(specObj?.paper || specObj?.size || '').toLowerCase() === '4x6' ||
+            (Array.isArray(specObj?.files) && specObj.files.some(f => String(f?.settings?.paper || f?.paper || '').toLowerCase() === '4x6'));
           items.push({
             id: it.id,
             orderId: o.id,
@@ -561,7 +567,7 @@ router.get('/live', async (req, res) => {
             file_refs: fileRefsArr,
             kind: it.kind,
             type: it.kind,
-            title: it.kind === 'report' ? 'Report Upload' : it.kind.includes('colour') ? 'Colour Document' : (it.kind.includes('photo') ? 'Photo Print' : (it.kind.includes('bw') ? 'B&W Document' : 'Document')),
+            title: it.kind === 'report' ? 'Report Upload' : it.kind.includes('colour') ? 'Colour Document' : (it.kind.includes('photo') ? (isPassportSpec ? 'Passport Photo (4×6)' : (is4x6Spec ? '4×6 Photo Print' : 'Photo Print')) : (it.kind.includes('bw') ? 'B&W Document' : 'Document')),
             quantity: 1,
             price: Number(it.price || 0),
             order_total: orderObj.total,

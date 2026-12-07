@@ -106,7 +106,7 @@ const tables: TableConfig[] = [
     id: "photos",
     title: "Photos",
     icon: "photo",
-    meta: "A4 PHOTO PRINTER",
+    meta: "PASSPORT 4×6 & PHOTO PRINTERS",
     columns: ["Pages", "B&W", "Colour"],
     action: "print",
   },
@@ -271,8 +271,20 @@ function mapLiveItemToJob(item: LiveItem): Job {
       case "photos": {
         const sheetsCnt = Math.max(1, Number(pld.totalSheets || copiesMult || 1))
         const isBwPhoto = String(pld.colourMode || pld.colorMode || "").toLowerCase().includes("bw") || String(pld.colourMode || "").toLowerCase().includes("b&w")
+        const fileMetaTxt = Array.isArray(pld.files)
+          ? pld.files.map((f: any) => `${f?.photoLayout || ""} ${f?.settings?.photoLayout || ""} ${f?.photoSize || ""} ${f?.settings?.photoSize || ""} ${f?.name || ""}`).join(" ")
+          : ""
+        const layoutTxt = `${String(pld.photoLayout || pld.layout || pld.photoSize || "")} ${fileMetaTxt}`.toLowerCase()
+        const paperTxt = String(
+          pld.paper
+          || (Array.isArray(pld.files) && (pld.files.find((f: any) => f?.settings?.paper)?.settings?.paper || pld.files.find((f: any) => f?.paper)?.paper))
+          || ""
+        ).toLowerCase()
+        const isPassportPhoto = layoutTxt.includes("passport")
+        const is4x6Photo = isPassportPhoto || paperTxt === "4x6" || layoutTxt.includes("4x6") || layoutTxt.includes("4×6")
+        const sheetLabel = isPassportPhoto ? "Passport 4×6" : (is4x6Photo ? "4×6" : "A4")
         values = [
-          `${sheetsCnt} A4 sheet${sheetsCnt === 1 ? "" : "s"}`,
+          `${sheetsCnt} ${sheetLabel} sheet${sheetsCnt === 1 ? "" : "s"}`,
           isBwPhoto ? String(sheetsCnt) : "0",
           isBwPhoto ? "0" : String(sheetsCnt),
         ]
@@ -2924,19 +2936,47 @@ function OrderDetailPanel({
           </section>
         )}
 
-        <section className="detail-block">
-          <div className="detail-heading"><span>{isDocument || isPhoto ? "WHAT TO PRINT" : "SERVICE DETAILS"}</span><b>{isPhoto ? "PHOTO SHEET" : isDocument ? "DOCUMENT" : serviceConfig?.title.toUpperCase()}</b></div>
-          {(isDocument || isPhoto) && <div className="file-name" title={job.values[1]}>{job.values[1] ?? "Document"}</div>}
-          {!isDocument && !isPhoto ? (
-            <div className="spec-grid service-spec-grid">
-              {serviceConfig?.columns.map((column, index) => <div key={column}><span>{column}</span><b>{job.values[index] ?? "—"}</b></div>)}
-            </div>
-          ) : isPhoto ? (
-            <div className="spec-grid">
-              <div><span>Preset</span><b>{job.values[1] || "Photo"}</b></div><div><span>Photos</span><b>{job.values[2] || "1"}</b></div>
-              <div><span>Sheet specification</span><b>{job.values[3] || "A4"}</b></div><div><span>Paper to load</span><b>{job.values[5] || "Photo paper"}</b></div>
-            </div>
-          ) : (
+        {(() => {
+          const isPassportDetail =
+            String(job.values[0] || "").toLowerCase().includes("passport") ||
+            String(job.values[1] || "").toLowerCase().includes("passport") ||
+            String(pld.photoLayout || "").toLowerCase().includes("passport") ||
+            String(pld.photoSize || "").toLowerCase() === "passport" ||
+            (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.photoLayout || f?.settings?.photoLayout || f?.photoSize || "").toLowerCase().includes("passport")));
+          const is4x6Detail =
+            isPassportDetail ||
+            String(job.values[0] || "").includes("4×6") ||
+            String(pld.paper || "").toLowerCase() === "4x6" ||
+            (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.settings?.paper || f?.paper || "").toLowerCase() === "4x6"));
+          const detailHeadingLabel = isPhoto ? (isPassportDetail ? "PASSPORT PHOTO (4×6)" : "PHOTO SHEET") : isDocument ? "DOCUMENT" : serviceConfig?.title.toUpperCase();
+          const defaultSheetSpec = is4x6Detail ? '10×15 cm (4×6")' : "A4";
+          const defaultPaperLoad = is4x6Detail ? '10×15 cm (4×6") Photo Paper' : "A4 Photo Paper";
+          const photoFileName = String(
+            pld.fileName ||
+            pld.originalFilename ||
+            (Array.isArray(pld.files) && pld.files[0]?.name) ||
+            (isPassportDetail ? "Passport Photo Sheet (4×6)" : "Photo Print")
+          );
+          const photoPresetLabel = isPassportDetail
+            ? 'Passport (10×15 cm · 4×6")'
+            : String(pld.photoLayout || pld.preset || (is4x6Detail ? '4×6 Photo' : "Photo Sheet"));
+          const photoCountLabel = String(
+            pld.photoCount || (isPassportDetail ? "8 (4×2 sheet)" : (job.values[0] || "1 sheet"))
+          );
+          return (
+            <section className="detail-block">
+              <div className="detail-heading"><span>{isDocument || isPhoto ? "WHAT TO PRINT" : "SERVICE DETAILS"}</span><b>{detailHeadingLabel}</b></div>
+              {(isDocument || isPhoto) && <div className="file-name" title={isPhoto ? photoFileName : job.values[1]}>{isPhoto ? photoFileName : (job.values[1] ?? "Document")}</div>}
+              {!isDocument && !isPhoto ? (
+                <div className="spec-grid service-spec-grid">
+                  {serviceConfig?.columns.map((column, index) => <div key={column}><span>{column}</span><b>{job.values[index] ?? "—"}</b></div>)}
+                </div>
+              ) : isPhoto ? (
+                <div className="spec-grid">
+                  <div><span>Preset</span><b>{photoPresetLabel}</b></div><div><span>Photos</span><b>{photoCountLabel}</b></div>
+                  <div><span>Sheet specification</span><b>{String(pld.sheetLayout || defaultSheetSpec)}</b></div><div><span>Paper to load</span><b>{defaultPaperLoad}</b></div>
+                </div>
+              ) : (
             <>
               <div className="spec-grid">
                 <div><span>Pages</span><b>{docPages}</b></div><div><span>Copies</span><b>{Array.isArray(pld.files) && pld.files.length > 1 ? "Per file" : copies}</b></div>
@@ -2948,8 +2988,10 @@ function OrderDetailPanel({
                 <b>{isColour ? (pld.colourPagesCount ? `Colour: ${pld.colourPagesCount} pages` : "All colour") : "All B&W"}</b>
               </div>
             </>
-          )}
-        </section>
+              )}
+            </section>
+          );
+        })()}
 
         <section className="detail-block">
           <div className="detail-heading"><span>PREVIEW</span><b>ULTRA HD PRINT ASSET · 300 DPI</b></div>

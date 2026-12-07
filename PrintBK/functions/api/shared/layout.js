@@ -85,7 +85,8 @@ function photoLayout(preset, customOpts) {
 exports.PAPER_DIMENSIONS = {
     A4: { width: 210, height: 297 },
     A3: { width: 297, height: 420 },
-    Legal: { width: 215.9, height: 355.6 }
+    Legal: { width: 215.9, height: 355.6 },
+    '4x6': { width: 101.6, height: 152.4 }
 };
 exports.DEFAULT_MARGINS = {
     top: 8,

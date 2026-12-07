@@ -129,6 +129,7 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
       const totalPhotoPrice = photoPrice * paperMult * copies;
 
       const resolvedNonPerPagePaper = (size === '4x6' || size === 'passport' || s.paper === '4x6') ? '4x6' : 'A4';
+      const isPassportNonPerPage = size === 'passport';
       const specs = {
         size,
         paper: resolvedNonPerPagePaper,
@@ -140,17 +141,19 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
         originalFilename: file.name,
         photoLayout: layoutKey,
         preset: layoutKey,
-        photoCount: 1,
-        sheetLayout: `Photo Print · ${layoutKey}`,
+        photoCount: isPassportNonPerPage ? 8 : 1,
+        sheetLayout: isPassportNonPerPage ? 'Passport Photo · 10×15 cm (4×6")' : `Photo Print · ${layoutKey}`,
         colourMode: colorMode === 'bw' ? 'Monochrome B&W' : 'Natural Colour',
         colorMode: colorMode === 'bw' ? 'bw' : 'colour',
-        printInstructions: `Photo Print · ${layoutKey} · ${colorMode === 'bw' ? 'B&W' : 'Colour'} · ${copies} ${copies > 1 ? 'copies' : 'copy'}`
+        printInstructions: isPassportNonPerPage
+          ? `Passport Photo (10×15 cm · 4×6") · 8 photos · ${colorMode === 'bw' ? 'B&W' : 'Colour'} · ${copies} ${copies > 1 ? 'sheets' : 'sheet'}`
+          : `Photo Print · ${layoutKey} · ${colorMode === 'bw' ? 'B&W' : 'Colour'} · ${copies} ${copies > 1 ? 'copies' : 'copy'}`
       };
 
       const item: OrderItem = {
         id: `photo-${file.id}`,
         type: 'photo',
-        title: file.name,
+        title: isPassportNonPerPage ? `Passport Photo (4×6) — ${file.name}` : file.name,
         quantity: copies,
         specifications: specs,
         computedPricing: {

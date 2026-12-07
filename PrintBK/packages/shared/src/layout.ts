@@ -104,7 +104,7 @@ export function photoLayout(preset: string, customOpts?: { rows: number; cols: n
    Used by both client preview and backend print agent
    ═══════════════════════════════════════════════════════════════════════════ */
 
-export type PaperSize = 'A4' | 'A3' | 'Legal';
+export type PaperSize = 'A4' | 'A3' | 'Legal' | '4x6';
 export type NUpOption = 1 | 2 | 4 | 6;
 export type LayoutMode = 'standard' | 'handout' | 'booklet';
 export type SidesOption = 'single' | 'double';
@@ -176,7 +176,8 @@ export interface LayoutSheetsResult {
 export const PAPER_DIMENSIONS: Record<PaperSize, { width: number; height: number }> = {
   A4: { width: 210, height: 297 },
   A3: { width: 297, height: 420 },
-  Legal: { width: 215.9, height: 355.6 }
+  Legal: { width: 215.9, height: 355.6 },
+  '4x6': { width: 101.6, height: 152.4 }
 };
 
 export const DEFAULT_MARGINS: LayoutMargins = {

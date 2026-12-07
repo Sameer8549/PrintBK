@@ -55,6 +55,9 @@ function PrintPreview({
     const { pages: rangePageNums } = parsePageRange(s.range || 'all', rawTotal);
     const allowedSet = new Set(rangePageNums.length > 0 ? rangePageNums : Array.from({ length: rawTotal }, (_, i) => i + 1));
 
+    const isPassportPreview = String(activeFile.photoLayout || '').toLowerCase().includes('passport');
+    const is4x6Preview = isPassportPreview || String(s.paper || '').toLowerCase() === '4x6';
+
     const allInputPages = (activeFile.pageMetrics && activeFile.pageMetrics.length > 0)
       ? activeFile.pageMetrics.map(m => ({
           pageNumber: m.pageNumber,
@@ -64,8 +67,8 @@ function PrintPreview({
         }))
       : Array.from({ length: activeFile.pages || 1 }, (_, i) => ({
           pageNumber: i + 1,
-          width: 210,
-          height: 297,
+          width: is4x6Preview ? (isPassportPreview || s.orientation === 'landscape' ? 152.4 : 101.6) : 210,
+          height: is4x6Preview ? (isPassportPreview || s.orientation === 'landscape' ? 101.6 : 152.4) : 297,
           rotation: 0
         }));
 
@@ -73,11 +76,12 @@ function PrintPreview({
 
     return layoutSheets({
       pages: inputPages.length > 0 ? inputPages : allInputPages,
-      paper: s.paper as any || 'A4',
+      paper: (isPassportPreview ? '4x6' : (s.paper as any || 'A4')),
       nUp: (s.nUp || 1) as any,
       layout: (s.layout || (s.booklet ? 'booklet' : 'standard')) as any,
       sides: s.sided || 'single',
-      orientation: s.orientation || 'auto',
+      orientation: isPassportPreview ? 'landscape' : (s.orientation || 'auto'),
+      margins: (activeFile.isPhotoSheet || is4x6Preview) ? { top: 0, bottom: 0, left: 0, right: 0 } : undefined,
       pageRotations: pageRotationsMap,
       separatorPages: (activeFile as any).separatorPages || undefined,
     });

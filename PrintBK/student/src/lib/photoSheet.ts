@@ -190,11 +190,16 @@ export function computeSheetGeometry(
   const innerH = canvasHeight - marginY * 2 - gapY * (rows - 1);
   const cellW = Math.floor(innerW / cols);
   const cellH = Math.floor(innerH / rows);
+  const totalGridW = cellW * cols + gapX * (cols - 1);
+  const totalGridH = cellH * rows + gapY * (rows - 1);
+  // Center the entire slot grid symmetrically inside the sheet so right/bottom margins always equal left/top
+  const startX = Math.round((canvasWidth - totalGridW) / 2);
+  const startY = Math.round((canvasHeight - totalGridH) / 2);
 
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const x = marginX + c * (cellW + gapX);
-      const y = marginY + r * (cellH + gapY);
+      const x = startX + c * (cellW + gapX);
+      const y = startY + r * (cellH + gapY);
       slotBoxes.push({
         x,
         y,
