@@ -3,7 +3,7 @@ import path from 'path';
 import assert from 'assert';
 import { PDFDocument } from 'pdf-lib';
 import { buildSumatraSettings } from './sumatra';
-import { parsePageRange, processDocumentLayout } from './layout';
+import { parsePageRange, processDocumentLayout, expandAndMergePdfParts } from './layout';
 import { cleanJobFiles, sweepTempDirectory } from './sweeper';
 import { executeDryRunPrint } from './dryrun';
 
@@ -128,6 +128,59 @@ async function runUnitTests() {
   // Clean up dry-run test folder
   fs.rmSync(dryRunDir, { recursive: true, force: true });
   console.log('  ✓ Dry-run simulated execution generated valid manifest and part files');
+
+  // Test 6: Zero cross-file printing without separator sheets (Document mergedSegments + Report multi-file)
+  console.log('Test 6: Multi-file isolation without separator sheets (2-2 Back-to-Back & 1-1 Single)...');
+  const mergedDoc = await PDFDocument.create();
+  for (let p = 0; p < 5; p++) mergedDoc.addPage([595, 842]);
+  const mergedBytes = await mergedDoc.save();
+
+  // 6A: Merged Document 2-2 Back-to-Back (File1 = 3p [1..3], File2 = 2p [4..5], separatorPages = [])
+  const docDoubleRes = await processDocumentLayout(mergedBytes, {
+    colorMode: 'bw',
+    sided: 'double',
+    mergedSegments: [
+      { name: 'Doc1.pdf', startPage: 1, endPage: 3 },
+      { name: 'Doc2.pdf', startPage: 4, endPage: 5 }
+    ],
+    separatorPages: []
+  });
+  const docDoubleExpanded = await expandAndMergePdfParts(docDoubleRes.parts, 300, { insertSeparatorBetweenParts: false });
+  assert.strictEqual(docDoubleExpanded.length, 2, 'Document 2-2 merged segments must spool as 2 separate StartDoc/EndDoc jobs');
+  assert.deepStrictEqual(docDoubleExpanded[0].pagesList, [1, 2, 3]);
+  assert.deepStrictEqual(docDoubleExpanded[1].pagesList, [4, 5]);
+  const d0Pdf = await PDFDocument.load(docDoubleExpanded[0].pdfBytes);
+  const d1Pdf = await PDFDocument.load(docDoubleExpanded[1].pdfBytes);
+  assert.strictEqual(d0Pdf.getPageCount(), 4, 'File 1 (3p 2-2) pads back face cleanly without blending File 2');
+  assert.strictEqual(d1Pdf.getPageCount(), 2, 'File 2 (2p 2-2) stays strictly in its own job');
+
+  // 6B: Merged Document 1-1 Single (File1 = 3p [1..3], File2 = 2p [4..5], separatorPages = [])
+  const docSingleRes = await processDocumentLayout(mergedBytes, {
+    colorMode: 'bw',
+    sided: 'single',
+    mergedSegments: [
+      { name: 'Doc1.pdf', startPage: 1, endPage: 3 },
+      { name: 'Doc2.pdf', startPage: 4, endPage: 5 }
+    ],
+    separatorPages: []
+  });
+  const docSingleExpanded = await expandAndMergePdfParts(docSingleRes.parts, 300, { insertSeparatorBetweenParts: false });
+  assert.strictEqual(docSingleExpanded.length, 2, 'Document 1-1 merged segments must spool as 2 separate jobs');
+  assert.strictEqual((await PDFDocument.load(docSingleExpanded[0].pdfBytes)).getPageCount(), 3);
+  assert.strictEqual((await PDFDocument.load(docSingleExpanded[1].pdfBytes)).getPageCount(), 2);
+
+  // 6C: Report / Batch multi-file (3p 2-2 + 2p 2-2 same role/duplex must NOT merge back into one PDF)
+  const fA = await PDFDocument.create();
+  for (let p = 0; p < 3; p++) fA.addPage([595, 842]);
+  const fB = await PDFDocument.create();
+  for (let p = 0; p < 2; p++) fB.addPage([595, 842]);
+  const pA = await processDocumentLayout(await fA.save(), { colorMode: 'bw', sided: 'double', copies: 2 });
+  const pB = await processDocumentLayout(await fB.save(), { colorMode: 'bw', sided: 'double', copies: 1 });
+  const batchExpanded = await expandAndMergePdfParts([...pA.parts, ...pB.parts], 300, { insertSeparatorBetweenParts: false });
+  assert.strictEqual(batchExpanded.length, 2, 'Distinct Report/Batch files must stay isolated even when role+duplex match');
+  assert.strictEqual((await PDFDocument.load(batchExpanded[0].pdfBytes)).getPageCount(), 8, 'File A 2 copies x (3p + 1 back pad) = 8 pages');
+  assert.strictEqual((await PDFDocument.load(batchExpanded[1].pdfBytes)).getPageCount(), 2, 'File B remains completely separate 2-page job');
+  console.log('  ✓ Multi-file Document & Report isolation verified across 2-2 Back-to-Back and 1-1 Single');
 
   console.log('\n🎉 All Agent Unit Tests passed successfully!\n');
 }

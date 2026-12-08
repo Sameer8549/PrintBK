@@ -49,7 +49,7 @@ export function computeStapleSheetMetrics(job: { payload?: any; amount?: number;
         bwPages += fPages * fCopies;
       }
     }
-  } else if (job.service === 'colour' || job.service === 'photos' || pld.colorMode === 'colour' || pld.colorMode === 'all') {
+  } else if (job.service === 'colour' || job.service === 'photos' || job.service === 'passport' || pld.colorMode === 'colour' || pld.colorMode === 'all') {
     colourPages = contentPages * copies;
     bwPages = 0;
   } else {

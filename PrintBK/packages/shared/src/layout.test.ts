@@ -230,4 +230,51 @@ describe('layoutSheets pure engine', () => {
       }
     }
   });
+
+  it('Enforces mergedSegments sheet boundaries without separator pages in 2-2 Double and N-up Single', () => {
+    const fivePages = Array.from({ length: 5 }, (_, idx) => ({
+      pageNumber: idx + 1,
+      width: 595,
+      height: 842,
+      rotation: 0
+    }));
+    const segments = [
+      { startPage: 1, endPage: 3 },
+      { startPage: 4, endPage: 5 }
+    ];
+
+    // 2-2 Back-to-Back: Sheet 1 (p1 front, p2 back), Sheet 2 (p3 front, EMPTY back), Sheet 3 (p4 front, p5 back)
+    const doubleRes = layoutSheets({
+      pages: fivePages,
+      paper: 'A4',
+      sides: 'double',
+      nUp: 1,
+      separatorPages: [],
+      mergedSegments: segments
+    });
+    expect(doubleRes.totalSheets).toBe(3);
+    expect(doubleRes.sheets.length).toBe(6);
+    expect(doubleRes.sheets[2].side).toBe('front');
+    expect(doubleRes.sheets[2].pages[0].pageNumber).toBe(3);
+    expect(doubleRes.sheets[3].side).toBe('back');
+    expect(doubleRes.sheets[3].pages.length).toBe(0);
+    expect(doubleRes.sheets[4].side).toBe('front');
+    expect(doubleRes.sheets[4].pages[0].pageNumber).toBe(4);
+    expect(doubleRes.sheets[5].side).toBe('back');
+    expect(doubleRes.sheets[5].pages[0].pageNumber).toBe(5);
+
+    // 1-1 Single with 2-Up: File 1 p3 must NOT merge with File 2 p4 on the same sheet
+    const twoUpRes = layoutSheets({
+      pages: fivePages,
+      paper: 'A4',
+      sides: 'single',
+      nUp: 2,
+      separatorPages: [],
+      mergedSegments: segments
+    });
+    expect(twoUpRes.totalSheets).toBe(3);
+    expect(twoUpRes.sheets[0].pages.map(p => p.pageNumber)).toEqual([1, 2]);
+    expect(twoUpRes.sheets[1].pages.map(p => p.pageNumber)).toEqual([3]);
+    expect(twoUpRes.sheets[2].pages.map(p => p.pageNumber)).toEqual([4, 5]);
+  });
 });

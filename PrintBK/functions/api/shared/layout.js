@@ -288,69 +288,57 @@ function layoutSheets(input) {
             }
         }
     }
-    else if (isHandout) {
-        // Handout: 3 slides per sheet on left, note lines on right
-        const slidesPerSheet = 3;
-        let sheetNum = 1;
-        for (let i = 0; i < normalizedPages.length; i += slidesPerSheet) {
-            const chunk = normalizedPages.slice(i, i + slidesPerSheet);
-            const placedPages = [];
-            for (let r = 0; r < chunk.length; r++) {
-                const page = chunk[r];
-                const y = margins.top + r * slotHeight;
-                // Slide in left column (col 0)
-                placedPages.push(fitPageIntoSlot(page, margins.left, y, slotWidth, slotHeight));
-                // Note lines placeholder in right column (col 1)
-                placedPages.push({
-                    pageNumber: page.pageNumber,
-                    originalWidth: slotWidth,
-                    originalHeight: slotHeight,
-                    x: margins.left + slotWidth + 4,
-                    y: y + 4,
-                    width: slotWidth - 8,
-                    height: slotHeight - 8,
-                    scale: 1,
-                    rotation: 0,
-                    isHandoutNoteLine: true
-                });
-            }
-            const isBack = sides === 'double' && (sheetNum % 2 === 0);
-            sheets.push({
-                sheetIndex: sheetNum++,
-                side: isBack ? 'back' : 'front',
-                width: paperWidth,
-                height: paperHeight,
-                orientation: sheetOrientation,
-                pages: placedPages,
-                duplexEdge
-            });
-        }
-    }
-    else {
-        // Standard N-up placement with duplex separator boundary enforcement
-        const pagesPerSheet = nUp;
-        const separatorSet = new Set(input.separatorPages || []);
-        let sheetNum = 1;
-        let i = 0;
-        while (i < normalizedPages.length) {
-            const firstPage = normalizedPages[i];
-            if (pagesPerSheet === 1 && separatorSet.has(firstPage.pageNumber)) {
+    else if (isHandout || true) {
+        const mergedSegs = Array.isArray(input.mergedSegments) && input.mergedSegments.length > 1 ? input.mergedSegments : null;
+        const getSegmentIdx = (pageNumber) => {
+            if (!mergedSegs)
+                return 0;
+            const idx = mergedSegs.findIndex(s => pageNumber >= Number(s.startPage) && pageNumber <= Number(s.endPage));
+            return idx >= 0 ? idx : -1;
+        };
+        if (isHandout) {
+            // Handout: 3 slides per sheet on left, note lines on right, respecting merged file boundaries
+            const slidesPerSheet = 3;
+            let sheetNum = 1;
+            let i = 0;
+            while (i < normalizedPages.length) {
+                const chunk = [];
+                while (chunk.length < slidesPerSheet && i < normalizedPages.length) {
+                    if (chunk.length > 0 && mergedSegs && getSegmentIdx(normalizedPages[i].pageNumber) !== getSegmentIdx(chunk[0].pageNumber)) {
+                        break;
+                    }
+                    chunk.push(normalizedPages[i]);
+                    i++;
+                }
+                const placedPages = [];
+                for (let r = 0; r < chunk.length; r++) {
+                    const page = chunk[r];
+                    const y = margins.top + r * slotHeight;
+                    placedPages.push(fitPageIntoSlot(page, margins.left, y, slotWidth, slotHeight));
+                    placedPages.push({
+                        pageNumber: page.pageNumber,
+                        originalWidth: slotWidth,
+                        originalHeight: slotHeight,
+                        x: margins.left + slotWidth + 4,
+                        y: y + 4,
+                        width: slotWidth - 8,
+                        height: slotHeight - 8,
+                        scale: 1,
+                        rotation: 0,
+                        isHandoutNoteLine: true
+                    });
+                }
                 const isBack = sides === 'double' && (sheetNum % 2 === 0);
-                const placedSep = [
-                    fitPageIntoSlot(firstPage, margins.left, margins.top, slotWidth, slotHeight)
-                ];
                 sheets.push({
                     sheetIndex: sheetNum++,
                     side: isBack ? 'back' : 'front',
                     width: paperWidth,
                     height: paperHeight,
                     orientation: sheetOrientation,
-                    pages: placedSep,
+                    pages: placedPages,
                     duplexEdge
                 });
-                // In 2-2 Back-to-Back mode, if the blank separator landed on a FRONT side,
-                // pad its BACK side with a blank face so the NEXT file starts strictly on a fresh Sheet FRONT.
-                if (sides === 'double' && !isBack && i < normalizedPages.length - 1) {
+                if (mergedSegs && sides === 'double' && !isBack && i < normalizedPages.length && getSegmentIdx(normalizedPages[i].pageNumber) !== getSegmentIdx(chunk[0].pageNumber)) {
                     sheets.push({
                         sheetIndex: sheetNum++,
                         side: 'back',
@@ -361,37 +349,89 @@ function layoutSheets(input) {
                         duplexEdge
                     });
                 }
-                i += 1;
-                continue;
             }
-            // Stop chunk right before a separator page so content & blank separators never share N-up slots
-            const chunk = [];
-            while (chunk.length < pagesPerSheet && i < normalizedPages.length) {
-                if (chunk.length > 0 && separatorSet.has(normalizedPages[i].pageNumber)) {
-                    break;
+        }
+        else {
+            // Standard N-up placement with duplex separator and merged-file boundary enforcement
+            const pagesPerSheet = nUp;
+            const separatorSet = new Set(input.separatorPages || []);
+            let sheetNum = 1;
+            let i = 0;
+            while (i < normalizedPages.length) {
+                const firstPage = normalizedPages[i];
+                if (pagesPerSheet === 1 && separatorSet.has(firstPage.pageNumber)) {
+                    const isBack = sides === 'double' && (sheetNum % 2 === 0);
+                    const placedSep = [
+                        fitPageIntoSlot(firstPage, margins.left, margins.top, slotWidth, slotHeight)
+                    ];
+                    sheets.push({
+                        sheetIndex: sheetNum++,
+                        side: isBack ? 'back' : 'front',
+                        width: paperWidth,
+                        height: paperHeight,
+                        orientation: sheetOrientation,
+                        pages: placedSep,
+                        duplexEdge
+                    });
+                    // In 2-2 Back-to-Back mode, if the blank separator landed on a FRONT side,
+                    // pad its BACK side with a blank face so the NEXT file starts strictly on a fresh Sheet FRONT.
+                    if (sides === 'double' && !isBack && i < normalizedPages.length - 1) {
+                        sheets.push({
+                            sheetIndex: sheetNum++,
+                            side: 'back',
+                            width: paperWidth,
+                            height: paperHeight,
+                            orientation: sheetOrientation,
+                            pages: [],
+                            duplexEdge
+                        });
+                    }
+                    i += 1;
+                    continue;
                 }
-                chunk.push(normalizedPages[i]);
-                i++;
+                // Stop chunk right before a separator page or next merged file boundary so files never share N-up slots or sheet backs
+                const chunk = [];
+                while (chunk.length < pagesPerSheet && i < normalizedPages.length) {
+                    if (chunk.length > 0 && (separatorSet.has(normalizedPages[i].pageNumber) ||
+                        (mergedSegs && getSegmentIdx(normalizedPages[i].pageNumber) !== getSegmentIdx(chunk[0].pageNumber)))) {
+                        break;
+                    }
+                    chunk.push(normalizedPages[i]);
+                    i++;
+                }
+                const placedPages = [];
+                for (let idx = 0; idx < chunk.length; idx++) {
+                    const page = chunk[idx];
+                    const col = idx % cols;
+                    const row = Math.floor(idx / cols);
+                    const x = margins.left + col * slotWidth;
+                    const y = margins.top + row * slotHeight;
+                    placedPages.push(fitPageIntoSlot(page, x, y, slotWidth, slotHeight));
+                }
+                const isBack = sides === 'double' && (sheetNum % 2 === 0);
+                sheets.push({
+                    sheetIndex: sheetNum++,
+                    side: isBack ? 'back' : 'front',
+                    width: paperWidth,
+                    height: paperHeight,
+                    orientation: sheetOrientation,
+                    pages: placedPages,
+                    duplexEdge
+                });
+                // Without any blank separator page, if 2-2 Back-to-Back finishes a file on a FRONT side,
+                // keep its BACK side empty so the next file always begins on Sheet N+1 FRONT.
+                if (mergedSegs && sides === 'double' && !isBack && i < normalizedPages.length && getSegmentIdx(normalizedPages[i].pageNumber) !== getSegmentIdx(chunk[0].pageNumber)) {
+                    sheets.push({
+                        sheetIndex: sheetNum++,
+                        side: 'back',
+                        width: paperWidth,
+                        height: paperHeight,
+                        orientation: sheetOrientation,
+                        pages: [],
+                        duplexEdge
+                    });
+                }
             }
-            const placedPages = [];
-            for (let idx = 0; idx < chunk.length; idx++) {
-                const page = chunk[idx];
-                const col = idx % cols;
-                const row = Math.floor(idx / cols);
-                const x = margins.left + col * slotWidth;
-                const y = margins.top + row * slotHeight;
-                placedPages.push(fitPageIntoSlot(page, x, y, slotWidth, slotHeight));
-            }
-            const isBack = sides === 'double' && (sheetNum % 2 === 0);
-            sheets.push({
-                sheetIndex: sheetNum++,
-                side: isBack ? 'back' : 'front',
-                width: paperWidth,
-                height: paperHeight,
-                orientation: sheetOrientation,
-                pages: placedPages,
-                duplexEdge
-            });
         }
     }
     const totalSheets = sides === 'double' ? Math.ceil(sheets.length / 2) : sheets.length;

@@ -84,6 +84,7 @@ function PrintPreview({
       margins: (activeFile.isPhotoSheet || is4x6Preview) ? { top: 0, bottom: 0, left: 0, right: 0 } : undefined,
       pageRotations: pageRotationsMap,
       separatorPages: (activeFile as any).separatorPages || undefined,
+      mergedSegments: (activeFile as any).mergedSegments || undefined,
     });
   }, [activeFile]);
 
@@ -145,8 +146,8 @@ function PrintPreview({
         {/* Merged Segments Summary Pill (All merged docs shown continuously below) */}
         {mergedSegments.length > 1 && (
           <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 10, padding: '8px 12px', marginBottom: 10, fontSize: 11, color: '#334155', lineHeight: 1.4 }}>
-            <strong style={{ color: '#0f172a' }}>Merged Document ({mergedSegments.length} files · {totalSheets} sheet{totalSheets !== 1 ? 's' : ''}):</strong>{' '}
-            {mergedSegments.map((seg, i) => `${seg.name} (p.${seg.startPage}–${seg.endPage})${i < mergedSegments.length - 1 ? ' → [Blank] → ' : ''}`).join('')}
+            <strong style={{ color: '#0f172a' }}>Merged Document ({mergedSegments.length} files · {totalSheets} sides):</strong>{' '}
+            {mergedSegments.map((seg, i) => `${seg.name} (p.${seg.startPage}–${seg.endPage})${i < mergedSegments.length - 1 ? ' | ' : ''}`).join('')}
           </div>
         )}
 
@@ -276,6 +277,28 @@ function PrintPreview({
                           border: '1px solid #cbd5e1'
                         }}>
                           CENTER FOLD
+                        </span>
+                      </div>
+                    )}
+
+                    {sheetPagesList.length === 0 && (
+                      <div style={{
+                        position: 'absolute',
+                        inset: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: 16,
+                        textAlign: 'center',
+                        color: '#64748b',
+                        background: '#f8fafc',
+                        fontSize: 12,
+                        fontWeight: 700
+                      }}>
+                        <span>Empty Back Side</span>
+                        <span style={{ fontSize: 10, fontWeight: 500, marginTop: 4, color: '#94a3b8' }}>
+                          Next document starts on a fresh Sheet Front (zero cross-file overlap)
                         </span>
                       </div>
                     )}

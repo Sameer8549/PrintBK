@@ -36,6 +36,7 @@ export type Payment = "paid" | "upi" | "cash_due" | "cash_collected"
 export type Service =
   | "bw"
   | "colour"
+  | "passport"
   | "photos"
   | "report"
 
@@ -103,10 +104,18 @@ const tables: TableConfig[] = [
     action: "print",
   },
   {
-    id: "photos",
-    title: "Photos",
+    id: "passport",
+    title: "Passport",
     icon: "photo",
-    meta: "PASSPORT 4×6 & PHOTO PRINTERS",
+    meta: "4×6 PASSPORT PRINTER",
+    columns: ["Pages", "B&W", "Colour"],
+    action: "print",
+  },
+  {
+    id: "photos",
+    title: "A4 Photos",
+    icon: "photo",
+    meta: "A4 PHOTO PRINTER",
     columns: ["Pages", "B&W", "Colour"],
     action: "print",
   },
@@ -240,11 +249,27 @@ function mapStatusToDisplay(item: LiveItem): string {
   }
 }
 
+function isPassportPhotoPayload(pld: any): boolean {
+  const fileMetaTxt = Array.isArray(pld?.files)
+    ? pld.files.map((f: any) => `${f?.photoLayout || ""} ${f?.settings?.photoLayout || ""} ${f?.photoSize || ""} ${f?.settings?.photoSize || ""}`).join(" ")
+    : ""
+  const layoutTxt = `${String(pld?.photoLayout || pld?.layout || pld?.photoSize || "")} ${fileMetaTxt}`.toLowerCase()
+  const paperTxt = String(
+    pld?.paper
+    || pld?.size
+    || (Array.isArray(pld?.files) && (pld.files.find((f: any) => f?.settings?.paper)?.settings?.paper || pld.files.find((f: any) => f?.paper)?.paper))
+    || ""
+  ).toLowerCase()
+  const isExplicitA4 = paperTxt === "a4" && String(pld?.size || "").toLowerCase() !== "passport" && String(pld?.photoSize || "").toLowerCase() !== "passport"
+  return !isExplicitA4 && (String(pld?.size || "").toLowerCase() === "passport" || layoutTxt.includes("passport"))
+}
+
 function mapLiveItemToJob(item: LiveItem): Job {
-  const service = mapKindToService(item.kind)
+  const rawService = mapKindToService(item.kind)
   const payment = mapPaymentStatus(item.payment_status)
   const state = mapStatusToDisplay(item)
   const pld = item.payload || {}
+  const service: Service = rawService === "photos" && isPassportPhotoPayload(pld) ? "passport" : rawService
 
   // If item already contains structured values array (e.g. injected in test fixtures), use it
   let values: string[] = []
@@ -268,6 +293,7 @@ function mapLiveItemToJob(item: LiveItem): Job {
         values = [`${tot} page${tot === 1 ? "" : "s"}`, `${bwCnt} page${bwCnt === 1 ? "" : "s"}`, `${colCnt} page${colCnt === 1 ? "" : "s"}`]
         break
       }
+      case "passport":
       case "photos": {
         const sheetsCnt = Math.max(1, Number(pld.totalSheets || pld.pagesTotal || pld.pagesCount || copiesMult || 1))
         const isBwPhoto = String(pld.colourMode || pld.colorMode || "").toLowerCase().includes("bw") || String(pld.colourMode || "").toLowerCase().includes("b&w")
@@ -282,7 +308,7 @@ function mapLiveItemToJob(item: LiveItem): Job {
           || ""
         ).toLowerCase()
         const isExplicitA4 = paperTxt === "a4" && String(pld.size || "").toLowerCase() !== "passport" && String(pld.photoSize || "").toLowerCase() !== "passport"
-        const isPassportPhoto = !isExplicitA4 && (String(pld.size || "").toLowerCase() === "passport" || layoutTxt.includes("passport"))
+        const isPassportPhoto = service === "passport"
         const is4x6Photo = isPassportPhoto || (!isExplicitA4 && (paperTxt === "4x6" || layoutTxt.includes("4x6") || layoutTxt.includes("4×6")))
         const sheetLabel = isPassportPhoto ? "Passport 4×6" : (is4x6Photo ? "4×6" : "A4")
         values = [
@@ -2361,7 +2387,7 @@ function InlineOrderDetail({ job, onReject }: { job: Job; onReject?: (job: Job, 
 
   return (
     <div className="inline-order-detail">
-      <div><span>ORDER</span><strong>#{job.order}</strong></div>
+      <div><span>ORDER</span><strong>#{job.order}{job.service === "passport" ? " PASSPORT" : ""}</strong></div>
       <div><span>STAPLE SHEETS</span><b>{metrics.physicalSheets} sheet{metrics.physicalSheets !== 1 ? "s" : ""} ({metrics.contentPages} pg{metrics.contentPages !== 1 ? "s" : ""})</b></div>
       <div><span>PRINT PLAN</span><b>{job.payload?.printPlan || (job.service === "colour" ? "Colour document" : "Standard direct print")}</b></div>
       <div><span>STUDENT SEES</span><b>{studentState}</b></div>
@@ -2942,7 +2968,7 @@ function OrderDetailPanel({
   readOnly?: boolean
 }) {
   const isColour = job.service === "colour"
-  const isPhoto = job.service === "photos"
+  const isPhoto = job.service === "photos" || job.service === "passport"
   const isReport = job.service === "report"
   const isDocument = job.service === "bw" || job.service === "colour" || isReport
   const serviceConfig = tables.find((table) => table.id === job.service)
@@ -2960,7 +2986,7 @@ function OrderDetailPanel({
       <aside className={`order-detail-panel ${readOnly ? "read-only" : ""}`}>
         <div className="panel-handle" />
         <div className="detail-panel-top">
-          <div><span>ORDER DETAILS</span><strong>#{job.order}</strong><small>Uploaded {job.uploaded}</small></div>
+          <div><span>ORDER DETAILS</span><strong>{job.service === "passport" ? `#${job.order} · Passport` : `#${job.order}`}</strong><small>Uploaded {job.uploaded}</small></div>
           <button type="button" onClick={onClose} aria-label="Close order details">×</button>
         </div>
         <PaymentBlock payment={job.payment} amount={job.amount} order={job.order} />
@@ -3422,7 +3448,10 @@ function ServiceTable({
             <div key={job.key} className={`job-wrap ${selected === job.key ? "is-selected" : ""} ${index === jobs.length - 1 ? "is-new" : ""} ${isComplete ? "is-complete" : ""}`}>
               <div className="job-row" role="button" tabIndex={0} onClick={() => onSelect(job.key)}>
                 <div className="position"><i /><b>{index + 1}</b></div>
-                <div className="row-order"><strong>#{job.order}</strong></div>
+                <div className="row-order">
+                  <strong>#{job.order}</strong>
+                  {job.service === "passport" ? <span className="pill accent" style={{ marginLeft: 6, fontSize: 10, padding: "1px 6px" }}>PASSPORT</span> : null}
+                </div>
                 <PaymentBlock payment={job.payment} amount={job.amount} order={job.order} />
                 <div className="row-controls">
                   {job.payment === "cash_due" && config.action !== "quote" && !isComplete && (
@@ -3957,7 +3986,7 @@ export default function App() {
         return
       }
 
-      const isPrint = job.service === "bw" || job.service === "colour" || job.service === "photos" || job.service === "report"
+      const isPrint = job.service === "bw" || job.service === "colour" || job.service === "photos" || job.service === "passport" || job.service === "report"
       if (isPrint) {
         if (job.state.includes("Error")) {
           await retryPrintItem(job.key)

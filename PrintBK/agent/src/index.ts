@@ -752,6 +752,7 @@ class PrintAgentDaemon {
         photoSize: specSettings?.photoSize || baseSettings.photoSize || (item.payload as any)?.photoSize,
         paper: specSettings?.paper || baseSettings.paper || (item.payload as any)?.paper,
         separatorPages: specSettings?.separatorPages || baseSettings.separatorPages,
+        mergedSegments: specSettings?.mergedSegments || baseSettings.mergedSegments || (item.payload as any)?.mergedSegments,
       };
 
       const buffer = fs.readFileSync(pdfPath);

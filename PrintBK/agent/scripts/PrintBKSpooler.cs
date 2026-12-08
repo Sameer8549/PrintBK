@@ -156,9 +156,22 @@ class PrintBKSpooler
                 ev.HasMorePages = pageIdx < totalPrints;
             };
 
+            bool splitCopyJobs = copyCount > 1 && files.Length % 2 != 0 && pd.PrinterSettings.Duplex != Duplex.Simplex;
             try
             {
-                pd.Print();
+                if (splitCopyJobs)
+                {
+                    for (int c = 0; c < copyCount; c++)
+                    {
+                        pageIdx = 0;
+                        totalPrints = files.Length;
+                        pd.Print();
+                    }
+                }
+                else
+                {
+                    pd.Print();
+                }
             }
             finally
             {

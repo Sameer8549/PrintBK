@@ -20,6 +20,7 @@ export interface LayoutOptions {
   layout?: 'standard' | 'handout' | 'booklet';
   duplexEdge?: 'long' | 'short';
   separatorPages?: number[];
+  mergedSegments?: Array<{ name?: string; startPage: number; endPage: number }>;
 }
 
 export interface PrintPart {
@@ -107,6 +108,52 @@ export async function processDocumentLayout(
 
   // 1. Filter pages by range
   const activePageNumbers = parsePageRange(options.range || 'all', originalPageCount);
+
+  // If multiple merged documents exist (without requiring separator sheets), split them per segment
+  // so each file prints as its own isolated StartDoc/EndDoc spool job and never bleeds onto the previous file's back side.
+  const rawSegments = Array.isArray(options.mergedSegments) && options.mergedSegments.length > 1
+    ? options.mergedSegments
+    : null;
+  if (rawSegments) {
+    const segmentGroups: number[][] = [];
+    const assigned = new Set<number>();
+    for (const seg of rawSegments) {
+      const start = Number(seg.startPage || 0);
+      const end = Number(seg.endPage || 0);
+      const segPages = activePageNumbers.filter(p => p >= start && p <= end && !assigned.has(p));
+      if (segPages.length > 0) {
+        segPages.forEach(p => assigned.add(p));
+        segmentGroups.push(segPages);
+      }
+    }
+    const leftover = activePageNumbers.filter(p => !assigned.has(p));
+    if (leftover.length > 0) {
+      segmentGroups.push(leftover);
+    }
+    if (segmentGroups.length > 1) {
+      const allParts: PrintPart[] = [];
+      let totalPages = 0;
+      for (const segPages of segmentGroups) {
+        const segRes = await processPageSubset(sourceDoc, pdfBuffer, segPages, originalPageCount, options, mixedColourMode, orderContext);
+        allParts.push(...segRes.parts);
+        totalPages += segRes.totalPages;
+      }
+      return { parts: allParts, totalPages };
+    }
+  }
+
+  return processPageSubset(sourceDoc, pdfBuffer, activePageNumbers, originalPageCount, options, mixedColourMode, orderContext);
+}
+
+async function processPageSubset(
+  sourceDoc: PDFDocument,
+  pdfBuffer: Buffer | Uint8Array,
+  activePageNumbers: number[],
+  originalPageCount: number,
+  options: LayoutOptions,
+  mixedColourMode: 'split' | 'colour',
+  orderContext?: { orderNumber?: number | string; pickupCode?: string }
+): Promise<ProcessedJobResult> {
   const optPaperLower = String(options.paper || '').toLowerCase();
   const isExplicitA4Option = optPaperLower === 'a4' && String((options as any).photoSize || '').toLowerCase() !== 'passport';
   const isPhoto4x6Target = !isExplicitA4Option && (
@@ -447,60 +494,9 @@ export async function expandAndMergePdfParts(
     });
   }
 
-  // 2. Merge B&W parts and Colour parts SEPARATELY per role + duplex mode when copies === 1
-  // Guaranteeing all B&W files/pages print together on the B&W printer and all Colour files/pages print together on the Colour printer,
-  // with 2-2 sheet boundary padding so no file ever prints onto a previous file's sheet back.
-  const result: PrintPart[] = [];
-  const roleBuckets = new Map<string, PrintPart[]>();
-
-  for (const part of expanded) {
-    if ((part.role === 'bw' || part.role === 'colour') && (part.copies || 1) === 1) {
-      const key = `${part.role}::${part.duplex || 'simplex'}`;
-      const arr = roleBuckets.get(key) || [];
-      arr.push(part);
-      roleBuckets.set(key, arr);
-    } else {
-      result.push(part);
-    }
-  }
-
-  for (const [bucketKey, bucket] of roleBuckets.entries()) {
-    const [role, duplex] = bucketKey.split('::') as [PrintPart['role'], string];
-    if (bucket.length === 1) {
-      result.push(bucket[0]);
-      continue;
-    }
-
-    const mergedDoc = await PDFDocument.create();
-    const mergedPagesList: number[] = [];
-    const notes: string[] = [];
-
-    for (let idx = 0; idx < bucket.length; idx++) {
-      const part = bucket[idx];
-      const doc = await PDFDocument.load(part.pdfBytes);
-      const copied = await mergedDoc.copyPages(doc, doc.getPageIndices());
-      copied.forEach(p => mergedDoc.addPage(p));
-
-      if (duplex !== 'simplex' && mergedDoc.getPageCount() % 2 !== 0) {
-        const lastP = mergedDoc.getPage(mergedDoc.getPageCount() - 1);
-        const { width, height } = lastP.getSize();
-        mergedDoc.addPage([width, height]);
-      }
-      if (Array.isArray(part.pagesList)) mergedPagesList.push(...part.pagesList);
-      if (part.combineNote) notes.push(part.combineNote);
-    }
-
-    const mergedBytes = await mergedDoc.save();
-    result.push({
-      role,
-      duplex: duplex as PrintPart['duplex'],
-      copies: 1,
-      pdfBytes: mergedBytes,
-      pageCount: mergedDoc.getPageCount(),
-      pagesList: mergedPagesList,
-      combineNote: notes.length > 0 ? notes.join(' | ') : `Merged ${bucket.length} ${role === 'colour' ? 'Colour' : 'B&W'} files`
-    });
-  }
-
-  return result;
+  // 2. Keep each distinct file/segment/role as its own isolated StartDoc/EndDoc spool part.
+  // Never merge separate files or copies back into a single PDF without user separators:
+  // hardware EndDoc ejects each file's final sheet cleanly so consecutive 2-2 or 1-1 files
+  // never print onto the previous file's sheet back or N-up grid.
+  return expanded;
 }
