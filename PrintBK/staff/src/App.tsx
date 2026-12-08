@@ -269,19 +269,21 @@ function mapLiveItemToJob(item: LiveItem): Job {
         break
       }
       case "photos": {
-        const sheetsCnt = Math.max(1, Number(pld.totalSheets || copiesMult || 1))
+        const sheetsCnt = Math.max(1, Number(pld.totalSheets || pld.pagesTotal || pld.pagesCount || copiesMult || 1))
         const isBwPhoto = String(pld.colourMode || pld.colorMode || "").toLowerCase().includes("bw") || String(pld.colourMode || "").toLowerCase().includes("b&w")
         const fileMetaTxt = Array.isArray(pld.files)
-          ? pld.files.map((f: any) => `${f?.photoLayout || ""} ${f?.settings?.photoLayout || ""} ${f?.photoSize || ""} ${f?.settings?.photoSize || ""} ${f?.name || ""}`).join(" ")
+          ? pld.files.map((f: any) => `${f?.photoLayout || ""} ${f?.settings?.photoLayout || ""} ${f?.photoSize || ""} ${f?.settings?.photoSize || ""}`).join(" ")
           : ""
         const layoutTxt = `${String(pld.photoLayout || pld.layout || pld.photoSize || "")} ${fileMetaTxt}`.toLowerCase()
         const paperTxt = String(
           pld.paper
+          || pld.size
           || (Array.isArray(pld.files) && (pld.files.find((f: any) => f?.settings?.paper)?.settings?.paper || pld.files.find((f: any) => f?.paper)?.paper))
           || ""
         ).toLowerCase()
-        const isPassportPhoto = layoutTxt.includes("passport")
-        const is4x6Photo = isPassportPhoto || paperTxt === "4x6" || layoutTxt.includes("4x6") || layoutTxt.includes("4×6")
+        const isExplicitA4 = paperTxt === "a4" && String(pld.size || "").toLowerCase() !== "passport" && String(pld.photoSize || "").toLowerCase() !== "passport"
+        const isPassportPhoto = !isExplicitA4 && (String(pld.size || "").toLowerCase() === "passport" || layoutTxt.includes("passport"))
+        const is4x6Photo = isPassportPhoto || (!isExplicitA4 && (paperTxt === "4x6" || layoutTxt.includes("4x6") || layoutTxt.includes("4×6")))
         const sheetLabel = isPassportPhoto ? "Passport 4×6" : (is4x6Photo ? "4×6" : "A4")
         values = [
           `${sheetsCnt} ${sheetLabel} sheet${sheetsCnt === 1 ? "" : "s"}`,
@@ -634,6 +636,8 @@ function Header({
   online,
   refreshing = false,
   onRefresh,
+  updateInfo,
+  onOpenUpdate,
   onSettings,
   onToday,
   onOrders,
@@ -646,6 +650,8 @@ function Header({
   online: boolean
   refreshing?: boolean
   onRefresh?: () => void
+  updateInfo?: any
+  onOpenUpdate?: () => void
   onSettings: () => void
   onToday: () => void
   onOrders: () => void
@@ -693,6 +699,16 @@ function Header({
         {colourSmallPrinter && <PrinterPill role="CLR≤10" name={colourSmallPrinter.name} online={colourSmallPrinter.online} />}
       </div>
       <nav className="nav-actions">
+        {updateInfo?.updateAvailable && onOpenUpdate && (
+          <Button
+            kind="primary"
+            onClick={onOpenUpdate}
+            title={`New Counter App update v${updateInfo.latestVersion} available`}
+            style={{ background: "#c8f031", color: "#0b1020", fontWeight: 900, borderColor: "#0b1020", width: "auto", minHeight: 38, padding: "0 12px", whiteSpace: "nowrap" }}
+          >
+            <b style={{ fontSize: 12, fontWeight: 900, letterSpacing: "0.02em" }}>{updateInfo.status === "downloaded" ? `⬆ Restart v${updateInfo.latestVersion}` : `⬆ Update v${updateInfo.latestVersion}`}</b>
+          </Button>
+        )}
         {onRefresh && (
           <Button kind="ghost" onClick={onRefresh} disabled={refreshing} title="Sync incoming orders immediately">
             <span style={{ display: "inline-block", animation: refreshing ? "spin 0.8s linear infinite" : undefined }}>⟳</span>
@@ -2163,7 +2179,35 @@ function PrinterSettingsPanel({
 
           {tab === 3 && (
             <div className="settings-tab">
-              <div className="settings-intro"><span>QR &amp; COUNTER</span><strong>Make ordering obvious</strong></div>
+              <div className="settings-intro"><span>QR &amp; COUNTER</span><strong>Make ordering obvious &amp; keep Counter updated</strong></div>
+              <section className="setting-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap", background: "#f8fafc", border: "1.5px solid #cbd5e1", borderRadius: 12, padding: "14px 16px" }}>
+                <div>
+                  <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", color: "#475569" }}>COUNTER APP SOFTWARE</span>
+                  <strong style={{ display: "block", fontSize: 16, marginTop: 2 }}>
+                    {(typeof window !== "undefined" && (window as any).printbkCounter?.version)
+                      ? `Installed v${(window as any).printbkCounter.version}`
+                      : "Counter Web Portal"}
+                  </strong>
+                  <p style={{ margin: "4px 0 0", fontSize: 12, color: "#64748b" }}>
+                    In-app updater installs new releases automatically without uninstalling or losing printer settings.
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <Button
+                    kind="primary"
+                    onClick={() => {
+                      const bridge = typeof window !== "undefined" ? (window as any).printbkCounter : null;
+                      if (bridge?.checkForUpdates) {
+                        bridge.checkForUpdates({ silent: false }).catch(() => {});
+                      } else {
+                        window.open("/download", "_blank");
+                      }
+                    }}
+                  >
+                    ⟳ Check for Updates
+                  </Button>
+                </div>
+              </section>
               <section className="setting-card shop-qr-card">
                 <RealQRCode text={studentUrl} size={150} />
                 <div>
@@ -2937,19 +2981,27 @@ function OrderDetailPanel({
         )}
 
         {(() => {
-          const isPassportDetail =
-            String(job.values[0] || "").toLowerCase().includes("passport") ||
-            String(job.values[1] || "").toLowerCase().includes("passport") ||
-            String(pld.photoLayout || "").toLowerCase().includes("passport") ||
+          const explicitDetailPaper = String(pld.paper || pld.size || "").toLowerCase();
+          const isExplicitA4Detail =
+            explicitDetailPaper === "a4" &&
+            String(pld.size || "").toLowerCase() !== "passport" &&
+            String(pld.photoSize || "").toLowerCase() !== "passport";
+          const isPassportDetail = !isExplicitA4Detail && (
+            String(pld.size || "").toLowerCase() === "passport" ||
             String(pld.photoSize || "").toLowerCase() === "passport" ||
-            (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.photoLayout || f?.settings?.photoLayout || f?.photoSize || "").toLowerCase().includes("passport")));
-          const is4x6Detail =
-            isPassportDetail ||
-            String(job.values[0] || "").includes("4×6") ||
-            String(pld.paper || "").toLowerCase() === "4x6" ||
-            (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.settings?.paper || f?.paper || "").toLowerCase() === "4x6"));
-          const detailHeadingLabel = isPhoto ? (isPassportDetail ? "PASSPORT PHOTO (4×6)" : "PHOTO SHEET") : isDocument ? "DOCUMENT" : serviceConfig?.title.toUpperCase();
-          const defaultSheetSpec = is4x6Detail ? '10×15 cm (4×6")' : "A4";
+            String(pld.photoLayout || "").toLowerCase().includes("passport") ||
+            String(job.values[0] || "").toLowerCase().includes("passport") ||
+            (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.settings?.paper || f?.paper || "").toLowerCase() !== "a4" && String(f?.photoLayout || f?.settings?.photoLayout || f?.settings?.photoSize || f?.photoSize || "").toLowerCase().includes("passport")))
+          );
+          const is4x6Detail = isPassportDetail || (
+            !isExplicitA4Detail && (
+              explicitDetailPaper === "4x6" ||
+              String(job.values[0] || "").includes("4×6") ||
+              (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.settings?.paper || f?.paper || "").toLowerCase() === "4x6"))
+            )
+          );
+          const detailHeadingLabel = isPhoto ? (isPassportDetail ? "PASSPORT PHOTO (4×6)" : (is4x6Detail ? "4×6 PHOTO SHEET" : "A4 PHOTO SHEET")) : isDocument ? "DOCUMENT" : serviceConfig?.title.toUpperCase();
+          const defaultSheetSpec = is4x6Detail ? '10×15 cm (4×6")' : "A4 (210×297 mm)";
           const defaultPaperLoad = is4x6Detail ? '10×15 cm (4×6") Photo Paper' : "A4 Photo Paper";
           const photoFileName = String(
             pld.fileName ||
@@ -3582,6 +3634,44 @@ export default function App() {
   const [phoneOwnerView, setPhoneOwnerView] = useState(() => window.matchMedia("(max-width: 520px)").matches)
   const [isCounterApp] = useState(() => isDesktopCounterApp())
   const [isPaired, setIsPaired] = useState(() => isStaffPaired())
+  const [counterUpdate, setCounterUpdate] = useState<any>(null)
+  const [updateModalDismissed, setUpdateModalDismissed] = useState(false)
+  const [netToast, setNetToast] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!netToast) return
+    const t = window.setTimeout(() => setNetToast(null), 5000)
+    return () => window.clearTimeout(t)
+  }, [netToast])
+
+  useEffect(() => {
+    if (typeof window === "undefined") return
+    const bridge = (window as any).printbkCounter
+    let unsub: (() => void) | undefined
+    if (bridge?.onUpdateStatus) {
+      unsub = bridge.onUpdateStatus((st: any) => {
+        if (st) {
+          setCounterUpdate(st)
+          if (st.updateAvailable && st.status === "available") {
+            setUpdateModalDismissed(false)
+          }
+        }
+      })
+    }
+    if (bridge?.getUpdateState) {
+      bridge.getUpdateState().then((st: any) => {
+        if (st) setCounterUpdate(st)
+      }).catch(() => {})
+    }
+    if (bridge?.checkForUpdates) {
+      bridge.checkForUpdates({ silent: true }).then((st: any) => {
+        if (st) setCounterUpdate(st)
+      }).catch(() => {})
+    }
+    return () => {
+      if (unsub) unsub()
+    }
+  }, [])
 
   const studentUrl = typeof window !== "undefined"
     ? ((import.meta as any).env?.VITE_STUDENT_APP_URL ||
@@ -3882,7 +3972,8 @@ export default function App() {
         await markItemDone(job.key)
       }
       await refreshLive()
-    } catch (_) {
+    } catch (err: any) {
+      setNetToast(err?.message ? `Network issue: ${err.message} — retrying live sync.` : "Low connectivity — action could not complete. Please retry.")
       await refreshLive()
     } finally {
       setActionLoading((prev) => ({ ...prev, [actionKey]: false, [String(job.order)]: false }))
@@ -4006,10 +4097,61 @@ export default function App() {
         online={isLiveOnline || activePrinters.some((p) => p.online)}
         refreshing={isRefreshingLive}
         onRefresh={() => { refreshLive() }}
+        updateInfo={counterUpdate}
+        onOpenUpdate={() => setUpdateModalDismissed(false)}
         onOrders={() => { setView("orders"); setHistoryJob(null) }}
         onToday={() => { setView("today"); setExpanded(""); setHistoryJob(null) }}
         onSettings={() => { setExpanded(""); setHistoryJob(null); setSettingsOpen(true) }}
       />
+
+      {!isLiveOnline && (
+        <div
+          role="status"
+          style={{
+            background: "#fef3c7",
+            color: "#92400e",
+            borderBottom: "1.5px solid #f59e0b",
+            padding: "8px 18px",
+            fontSize: 13,
+            fontWeight: 700,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+          }}
+        >
+          <span>⚠ Low connectivity — Reconnecting automatically. Print queue &amp; local printer spooler remain active.</span>
+          <button
+            type="button"
+            onClick={() => refreshLive()}
+            style={{ background: "#0b1020", color: "#fff", border: "none", borderRadius: 6, padding: "4px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
+          >
+            Retry Now
+          </button>
+        </div>
+      )}
+
+      {netToast && (
+        <div
+          role="alert"
+          style={{
+            position: "fixed",
+            bottom: 20,
+            right: 20,
+            zIndex: 9500,
+            background: "#0b1020",
+            color: "#fef08a",
+            border: "2px solid #f59e0b",
+            borderRadius: 10,
+            padding: "10px 16px",
+            fontSize: 13,
+            fontWeight: 700,
+            boxShadow: "0 10px 24px rgba(0,0,0,0.22)",
+          }}
+        >
+          ⚠ {netToast}
+        </div>
+      )}
 
       {view === "orders" && (
         <>
@@ -4108,6 +4250,109 @@ export default function App() {
         rates={liveShop.rates}
       />
       {!shopOpen && <div className="closed-overlay"><div><span>SHOP CLOSED</span><strong>Orders are paused</strong><p>Open the shop from the top bar when you’re ready.</p></div></div>}
+
+      {counterUpdate?.updateAvailable && (!updateModalDismissed || counterUpdate.status === "downloading" || counterUpdate.status === "installing") && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="PrintBK Counter Update"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(11, 16, 32, 0.56)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 18,
+            zIndex: 9900,
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: 460,
+              background: "#fff",
+              borderRadius: 16,
+              border: "2.5px solid #0b1020",
+              boxShadow: "6px 6px 0 #0b1020",
+              padding: 22,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span style={{ fontSize: 11, fontWeight: 900, letterSpacing: "0.08em", background: "#c8f031", color: "#0b1020", padding: "4px 10px", borderRadius: 999, border: "1.5px solid #0b1020" }}>
+                NEW COUNTER UPDATE AVAILABLE
+              </span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>
+                v{counterUpdate.currentVersion} → v{counterUpdate.latestVersion}
+              </span>
+            </div>
+            <strong style={{ fontSize: 20, color: "#0b1020" }}>
+              PrintBK Counter v{counterUpdate.latestVersion}
+            </strong>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: "#334155" }}>
+              {counterUpdate.releaseNotes || "Includes latest bug fixes, printer speedups, and stability updates. Installs in place while keeping your printers paired."}
+            </p>
+            {counterUpdate.fileSize && (
+              <div style={{ fontSize: 12, color: "#64748b", fontWeight: 600 }}>
+                Package size: {counterUpdate.fileSize} · Automatic in-app installer
+              </div>
+            )}
+
+            {(counterUpdate.status === "downloading" || counterUpdate.status === "downloaded" || counterUpdate.status === "installing") && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <div style={{ height: 10, borderRadius: 999, background: "#e2e8f0", overflow: "hidden", border: "1px solid #cbd5e1" }}>
+                  <div style={{ width: `${counterUpdate.progress || (counterUpdate.status === "downloaded" ? 100 : 12)}%`, height: "100%", background: "#16a34a", transition: "width 0.25s ease" }} />
+                </div>
+                <span style={{ fontSize: 12, fontWeight: 700, color: "#15803d" }}>
+                  {counterUpdate.status === "downloading"
+                    ? `Downloading update… ${counterUpdate.progress || 0}%`
+                    : counterUpdate.status === "downloaded"
+                      ? "✓ Update downloaded and SHA-256 verified! Ready to restart."
+                      : "Applying update & restarting PrintBK Counter…"}
+                </span>
+              </div>
+            )}
+
+            {counterUpdate.status === "error" && counterUpdate.error && (
+              <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", padding: "8px 10px", borderRadius: 8, fontSize: 12, fontWeight: 600 }}>
+                Update error: {counterUpdate.error}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 6 }}>
+              {counterUpdate.status !== "downloading" && counterUpdate.status !== "installing" && (
+                <Button kind="ghost" onClick={() => setUpdateModalDismissed(true)}>Later</Button>
+              )}
+              {counterUpdate.status === "downloaded" ? (
+                <Button
+                  kind="primary"
+                  onClick={() => { (window as any).printbkCounter?.installUpdate?.(); }}
+                >
+                  Restart &amp; Apply Update
+                </Button>
+              ) : counterUpdate.status !== "downloading" && counterUpdate.status !== "installing" && (
+                <Button
+                  kind="primary"
+                  onClick={async () => {
+                    const bridge = (window as any).printbkCounter;
+                    if (bridge?.downloadUpdate) {
+                      const st = await bridge.downloadUpdate();
+                      if (st?.status === "downloaded" && bridge?.installUpdate) {
+                        await bridge.installUpdate();
+                      }
+                    }
+                  }}
+                >
+                  Download &amp; Install v{counterUpdate.latestVersion}
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

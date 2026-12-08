@@ -107,11 +107,62 @@ export async function processDocumentLayout(
 
   // 1. Filter pages by range
   const activePageNumbers = parsePageRange(options.range || 'all', originalPageCount);
+  const optPaperLower = String(options.paper || '').toLowerCase();
+  const isExplicitA4Option = optPaperLower === 'a4' && String((options as any).photoSize || '').toLowerCase() !== 'passport';
+  const isPhoto4x6Target = !isExplicitA4Option && (
+    optPaperLower === '4x6' ||
+    String((options as any).photoLayout || '').toLowerCase().includes('passport') ||
+    String((options as any).photoSize || '').toLowerCase() === 'passport' ||
+    String((options as any).photoSize || '').toLowerCase() === '4x6'
+  );
+  const effectiveSidesPre = options.sided || options.sides || 'single';
+  const colorModePre = String(options.colorMode || options.colorPlan?.mode || options.colourMode || '').toLowerCase();
+  const isCustomColourPre = colorModePre === 'custom' && (options.colorPlan?.colorPages?.length || 0) > 0;
+  const hasRotations = Boolean(options.pageRotations && Object.values(options.pageRotations).some(v => Number(v || 0) !== 0));
+  const isFullRange = activePageNumbers.length === originalPageCount && activePageNumbers.every((n, idx) => n === idx + 1);
+  const needsOrientationForce = options.orientation === 'portrait' || options.orientation === 'landscape';
+  const needsDuplexPadPre = effectiveSidesPre === 'double' && originalPageCount % 2 !== 0;
+
+  // Lightning Fast-Path: for uniform single-PDF docs (including large multi-MB PDFs),
+  // skip heavy PDFDocument.create() + copyPages() + save() serialization completely!
+  if (
+    isFullRange &&
+    !isPhoto4x6Target &&
+    !isCustomColourPre &&
+    !hasRotations &&
+    !needsOrientationForce &&
+    !needsDuplexPadPre &&
+    (!options.nUp || options.nUp <= 1) &&
+    (!options.layout || options.layout === 'standard')
+  ) {
+    const isPhotoItemFast = options.kind === 'photo';
+    const isColourFast =
+      isPhotoItemFast ||
+      options.kind === 'document_colour' ||
+      colorModePre === 'colour' ||
+      colorModePre === 'color' ||
+      colorModePre === 'all' ||
+      (colorModePre !== 'bw' && Number(options.colourPagesCount || 0) > 0);
+    const duplexFast: 'simplex' | 'duplexlong' | 'duplexshort' =
+      effectiveSidesPre === 'double'
+        ? (options.duplexEdge === 'short' ? 'duplexshort' : 'duplexlong')
+        : 'simplex';
+    return {
+      parts: [{
+        role: isPhotoItemFast ? 'photo' : (isColourFast ? 'colour' : 'bw'),
+        duplex: duplexFast,
+        copies: Math.max(1, Math.floor(Number(options.copies || 1))),
+        pdfBytes: pdfBuffer instanceof Uint8Array ? pdfBuffer : new Uint8Array(pdfBuffer),
+        pageCount: originalPageCount,
+        pagesList: activePageNumbers
+      }],
+      totalPages: originalPageCount
+    };
+  }
 
   // 2. Build target document with rotations, upright portrait/landscape orientation placement, and duplex separator parity
   const processedDoc = await PDFDocument.create();
   const separatorSet = new Set<number>(options.separatorPages || []);
-  const effectiveSidesPre = options.sided || options.sides || 'single';
   const copiedPages = await processedDoc.copyPages(
     sourceDoc,
     activePageNumbers.map(p => p - 1)
@@ -133,11 +184,14 @@ export async function processDocumentLayout(
     const effW = isSwapped ? height : width;
     const effH = isSwapped ? width : height;
 
-    const isPhoto4x6Target =
-      String(options.paper || '').toLowerCase() === '4x6' ||
+    const optPaperLower = String(options.paper || '').toLowerCase();
+    const isExplicitA4Option = optPaperLower === 'a4' && String((options as any).photoSize || '').toLowerCase() !== 'passport';
+    const isPhoto4x6Target = !isExplicitA4Option && (
+      optPaperLower === '4x6' ||
       String((options as any).photoLayout || '').toLowerCase().includes('passport') ||
       String((options as any).photoSize || '').toLowerCase() === 'passport' ||
-      String((options as any).photoSize || '').toLowerCase() === '4x6';
+      String((options as any).photoSize || '').toLowerCase() === '4x6'
+    );
 
     if (isPhoto4x6Target) {
       // Strictly enforce 4x6 inch (10x15 cm: 288x432 pt portrait / 432x288 pt landscape) — NEVER A4!

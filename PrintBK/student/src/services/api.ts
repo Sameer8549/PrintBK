@@ -26,33 +26,75 @@ export interface CreateOrderResponse {
   items?: OrderItem[];
 }
 
+const CACHED_CONFIG_KEY = 'printbk_cached_shop_config_v1';
+
+async function resilientFetch(
+  url: string,
+  options: RequestInit = {},
+  { timeoutMs = 20000, retries = 3 }: { timeoutMs?: number; retries?: number } = {}
+): Promise<Response> {
+  let lastErr: any = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) {
+      const backoff = Math.min(600 * Math.pow(1.6, attempt - 1), 3500);
+      await new Promise(r => setTimeout(r, backoff));
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        ...options,
+        signal: options.signal || controller.signal
+      });
+      if (res.status >= 500 && attempt < retries) {
+        continue;
+      }
+      return res;
+    } catch (err: any) {
+      lastErr = err;
+      if (options.signal?.aborted) throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('Network connection slow or unavailable. Please retry.');
+}
+
 export const api = {
   async getConfig(): Promise<ShopConfig & { paymentMethods?: { cash: boolean; upi: boolean } }> {
     try {
-      const res = await fetch(`${API_BASE}/config`);
-      if (res.ok) return res.json();
+      const res = await resilientFetch(`${API_BASE}/config`, {}, { timeoutMs: 12000, retries: 2 });
+      if (res.ok) {
+        const data = await res.json();
+        try { localStorage.setItem(CACHED_CONFIG_KEY, JSON.stringify(data)); } catch (_) {}
+        return data;
+      }
     } catch (err) {
-      console.error('Failed to fetch config, using default', err);
+      console.warn('Failed to fetch config cleanly, trying cached shop config:', err);
     }
+    try {
+      const cached = localStorage.getItem(CACHED_CONFIG_KEY);
+      if (cached) return JSON.parse(cached);
+    } catch (_) {}
     return defaultShopConfig;
   },
 
   async uploadFile(
     file: File,
     onProgress?: (percent: number) => void,
-    maxRetries = 3
+    maxRetries = 4
   ): Promise<{ cloudId: string }> {
     let lastError: any = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (attempt > 0) {
-        const delay = Math.min(800 * Math.pow(1.5, attempt - 1), 3000);
+        const delay = Math.min(800 * Math.pow(1.6, attempt - 1), 4000);
         await new Promise(r => setTimeout(r, delay));
       }
       try {
         const result = await new Promise<{ cloudId: string }>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           xhr.open('POST', `${API_BASE}/upload`, true);
-          xhr.timeout = 45000; // 45 second timeout for low connectivity
+          xhr.timeout = 75000; // 75s timeout for large files on low-bandwidth campus networks
 
           if (xhr.upload && onProgress) {
             xhr.upload.onprogress = (e) => {
@@ -104,14 +146,14 @@ export const api = {
   },
 
   async createOrder(basket: Basket & { payment?: string; expectedTotal?: number; settingsVersion?: number; phone?: string }): Promise<CreateOrderResponse> {
-    const res = await fetch(`${API_BASE}/orders`, {
+    const res = await resilientFetch(`${API_BASE}/orders`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Device-Id': getDeviceId()
       },
       body: JSON.stringify(basket),
-    });
+    }, { timeoutMs: 25000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       const errorObj = new Error(err.error || 'Failed to create order');
@@ -128,7 +170,7 @@ export const api = {
     if (token) {
       headers['X-Order-Token'] = token;
     }
-    const res = await fetch(`${API_BASE}/orders/${orderId}`, { headers });
+    const res = await resilientFetch(`${API_BASE}/orders/${orderId}`, { headers }, { timeoutMs: 15000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to fetch order');
@@ -167,10 +209,10 @@ export const api = {
     if (effectiveToken) {
       headers['X-Order-Token'] = effectiveToken;
     }
-    const res = await fetch(`${API_BASE}/orders/${orderId}/delete-files`, {
+    const res = await resilientFetch(`${API_BASE}/orders/${orderId}/delete-files`, {
       method: 'POST',
       headers,
-    });
+    }, { timeoutMs: 15000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to delete files');
@@ -184,10 +226,10 @@ export const api = {
       'X-Device-Id': getDeviceId()
     };
     if (token) headers['X-Order-Token'] = token;
-    const res = await fetch(`${API_BASE}/orders/${orderId}/choose-cash`, {
+    const res = await resilientFetch(`${API_BASE}/orders/${orderId}/choose-cash`, {
       method: 'POST',
       headers
-    });
+    }, { timeoutMs: 18000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to select cash payment');
@@ -201,10 +243,10 @@ export const api = {
       'X-Device-Id': getDeviceId()
     };
     if (token) headers['X-Order-Token'] = token;
-    const res = await fetch(`${API_BASE}/orders/${orderId}/start-upi`, {
+    const res = await resilientFetch(`${API_BASE}/orders/${orderId}/start-upi`, {
       method: 'POST',
       headers
-    });
+    }, { timeoutMs: 18000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to initiate UPI payment');
@@ -218,11 +260,11 @@ export const api = {
       'X-Device-Id': getDeviceId()
     };
     if (token) headers['X-Order-Token'] = token;
-    const res = await fetch(`${API_BASE}/orders/${orderId}/upi-return`, {
+    const res = await resilientFetch(`${API_BASE}/orders/${orderId}/upi-return`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ utr })
-    });
+    }, { timeoutMs: 18000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to claim UPI payment');
@@ -251,14 +293,14 @@ export const api = {
     status: string;
     accessToken?: string;
   }> {
-    const res = await fetch(`${API_BASE}/checkout/create`, {
+    const res = await resilientFetch(`${API_BASE}/checkout/create`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Device-Id': getDeviceId()
       },
       body: JSON.stringify(payload)
-    });
+    }, { timeoutMs: 22000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to create UPILerify checkout session');
@@ -281,11 +323,11 @@ export const api = {
     expiresAt: string;
     pickupCode?: string | null;
   }> {
-    const res = await fetch(`${API_BASE}/checkout/status/${orderId}`, {
+    const res = await resilientFetch(`${API_BASE}/checkout/status/${orderId}`, {
       headers: {
         'X-Device-Id': getDeviceId()
       }
-    });
+    }, { timeoutMs: 12000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to fetch checkout status');
@@ -300,14 +342,14 @@ export const api = {
     utrNumber: string;
     redirectUrl: string;
   }> {
-    const res = await fetch(`${API_BASE}/checkout/manual-utr`, {
+    const res = await resilientFetch(`${API_BASE}/checkout/manual-utr`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Device-Id': getDeviceId()
       },
       body: JSON.stringify({ orderId, utrNumber })
-    });
+    }, { timeoutMs: 20000, retries: 2 });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'Failed to submit 12-digit UTR');

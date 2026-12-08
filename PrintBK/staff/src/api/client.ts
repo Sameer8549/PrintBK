@@ -124,39 +124,58 @@ async function staffFetch(endpoint: string, options: RequestInit = {}): Promise<
 
   // Prepend /server/api if not present
   const url = endpoint.startsWith("/server/api") ? endpoint : `/server/api${endpoint}`
+  const method = String(options.method || "GET").toUpperCase()
+  const maxAttempts = method === "GET" ? 3 : 2
 
-  // Enforce 12s timeout to prevent UI hangs on degraded Ethernet connections
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 12000)
-  const signal = options.signal || controller.signal
+  let lastErr: any = null
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Allow up to 20s on degraded campus/cellular links before aborting
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 20000)
+    const signal = options.signal || controller.signal
 
-  try {
-    const response = await fetch(url, {
-      ...options,
-      headers,
-      signal
-    })
+    try {
+      const response = await fetch(url, {
+        ...options,
+        headers,
+        signal
+      })
 
-    if (response.status === 401 || response.status === 403) {
-      clearStaffCredentials()
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("printbk-unauthorized"))
+      if (response.status === 401 || response.status === 403) {
+        clearStaffCredentials()
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("printbk-unauthorized"))
+        }
+        const data = await response.clone().json().catch(() => ({}))
+        throw new StaffApiError(data?.error || "Unauthorized: Staff device credentials rejected or expired.", response.status, data)
       }
-      const data = await response.clone().json().catch(() => ({}));
-      throw new StaffApiError(data?.error || "Unauthorized: Staff device credentials rejected or expired.", response.status, data)
-    }
 
-    if (response.ok && typeof window !== "undefined") {
-      const method = String(options.method || "GET").toUpperCase();
-      if (method !== "GET" && !endpoint.includes("/pair")) {
-        window.dispatchEvent(new CustomEvent("printbk-staff-mutated"));
+      if (response.status >= 500 && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 400 * attempt))
+        continue
       }
-    }
 
-    return response
-  } finally {
-    clearTimeout(timeoutId)
+      if (response.ok && typeof window !== "undefined") {
+        if (method !== "GET" && !endpoint.includes("/pair")) {
+          window.dispatchEvent(new CustomEvent("printbk-staff-mutated"))
+        }
+      }
+
+      return response
+    } catch (err: any) {
+      lastErr = err
+      if (err?.name === "StaffApiError") throw err
+      if (options.signal?.aborted) throw err
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 450 * attempt))
+        continue
+      }
+      throw err
+    } finally {
+      clearTimeout(timeoutId)
+    }
   }
+  throw lastErr || new Error("Network request failed")
 }
 
 export async function pairStaffDevice(setupCode: string, label = "Counter PC") {

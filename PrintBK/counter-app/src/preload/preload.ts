@@ -19,7 +19,7 @@ try {
 // Minimal, whitelisted IPC interface exposed to the renderer
 contextBridge.exposeInMainWorld('printbkCounter', {
   isCounterApp: true,
-  version: '1.0.4',
+  version: '1.0.5',
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('counter:get-version'),
   getAgentStatus: (): Promise<string> => ipcRenderer.invoke('counter:get-agent-status'),
   getDiscoveredPrinters: (): Promise<any[]> => ipcRenderer.invoke('counter:get-printers'),
@@ -54,8 +54,19 @@ contextBridge.exposeInMainWorld('printbkCounter', {
   getHealth: (): Promise<any> => ipcRenderer.invoke('counter:get-health'),
   repairInstallation: (): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('counter:repair'),
   reloadStaffApp: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('counter:reload-staff'),
-  checkForUpdates: (): Promise<{ updateAvailable: boolean; version?: string }> =>
-    ipcRenderer.invoke('counter:check-update'),
+  checkForUpdates: (opts?: { silent?: boolean }): Promise<any> =>
+    ipcRenderer.invoke('counter:check-update', opts),
+  getUpdateState: (): Promise<any> =>
+    ipcRenderer.invoke('counter:get-update-state'),
+  downloadUpdate: (): Promise<any> =>
+    ipcRenderer.invoke('counter:download-update'),
+  installUpdate: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('counter:install-update'),
+  onUpdateStatus: (callback: (state: any) => void) => {
+    const handler = (_event: any, state: any) => callback(state);
+    ipcRenderer.on('counter:update-status', handler);
+    return () => ipcRenderer.removeListener('counter:update-status', handler);
+  },
   finishWizard: (config: any): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('counter:finish-wizard', config),
   getNetworkDiagnostics: (): Promise<any> =>

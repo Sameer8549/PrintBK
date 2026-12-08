@@ -3,7 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import net from 'net';
-import { execFile } from 'child_process';
+import crypto from 'crypto';
+import { execFile, spawn } from 'child_process';
 import { autoUpdater } from 'electron-updater';
 import { CounterStore } from './store';
 import { AgentSupervisor, AgentStatus } from './agentSupervisor';
@@ -436,6 +437,12 @@ function showMainWindow() {
     });
   }
 
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('counter:update-status', counterUpdateState);
+    }
+  });
+
   // Load staff app URL with resilient retry and offline fallback
   let loadAttempts = 0;
   const MAX_LOAD_ATTEMPTS = 8;
@@ -556,45 +563,271 @@ function showHealthWindow() {
   });
 }
 
-// 9. Auto-Update Logic
-async function checkForAppUpdates(manual = false) {
+// 9. Auto-Update Logic (In-App Popup + Verified One-Click Silent Upgrade)
+interface CounterUpdateState {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'up_to_date' | 'error';
+  updateAvailable: boolean;
+  currentVersion: string;
+  latestVersion?: string;
+  releaseNotes?: string;
+  fileSize?: string;
+  sha256?: string;
+  downloadUrl?: string;
+  stableDownloadUrl?: string;
+  updateFeedUrl?: string;
+  progress?: number;
+  error?: string;
+  checkedAt?: number;
+}
+
+let counterUpdateState: CounterUpdateState = {
+  status: 'idle',
+  updateAvailable: false,
+  currentVersion: app.getVersion()
+};
+let downloadedInstallerPath: string | null = null;
+let downloadedViaAutoUpdater = false;
+let updateDownloadInFlight: Promise<CounterUpdateState> | null = null;
+
+function compareSemver(a?: string, b?: string): number {
+  const cleanA = String(a || '0.0.0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  const cleanB = String(b || '0.0.0').replace(/^v/i, '').split('-')[0].split('.').map(n => parseInt(n, 10) || 0);
+  const len = Math.max(cleanA.length, cleanB.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = cleanA[i] || 0;
+    const vb = cleanB[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+function broadcastUpdateState(patch: Partial<CounterUpdateState>): CounterUpdateState {
+  counterUpdateState = {
+    ...counterUpdateState,
+    ...patch,
+    currentVersion: app.getVersion()
+  };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('counter:update-status', counterUpdateState);
+    } catch (_) {}
+  }
+  return counterUpdateState;
+}
+
+try {
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('download-progress', (prog: any) => {
+    broadcastUpdateState({ status: 'downloading', progress: Math.max(1, Math.min(99, Math.round(prog?.percent || 0))) });
+  });
+  autoUpdater.on('update-downloaded', () => {
+    downloadedViaAutoUpdater = true;
+    broadcastUpdateState({ status: 'downloaded', progress: 100 });
+  });
+} catch (_) {}
+
+async function checkForAppUpdates(manual = false): Promise<CounterUpdateState> {
+  const currentVer = app.getVersion();
+  broadcastUpdateState({ status: 'checking', error: undefined });
+  const targetBase = store.get().apiBase || appConfig.apiBase;
   try {
-    const res = await robustFetch(`${appConfig.apiBase}/server/api/counter/version`, {}, 5000);
+    const res = await robustFetch(`${targetBase}/server/api/counter/version`, {}, 7000);
     if (res && res.ok) {
       const data: any = await res.json();
-      const currentVer = app.getVersion();
-      const latestVer = data.latestVersion || currentVer;
+      const latestVer = String(data.latestVersion || currentVer);
+      const isNewer = compareSemver(latestVer, currentVer) > 0;
 
-      if (latestVer > currentVer) {
-        if (appConfig.autoUpdate) {
+      if (isNewer) {
+        const nextState = broadcastUpdateState({
+          status: downloadedInstallerPath || downloadedViaAutoUpdater ? 'downloaded' : 'available',
+          updateAvailable: true,
+          latestVersion: latestVer,
+          releaseNotes: data.releaseNotes || `PrintBK Counter v${latestVer} is ready to install.`,
+          fileSize: data.fileSize || undefined,
+          sha256: data.sha256 || undefined,
+          downloadUrl: data.downloadUrl || undefined,
+          stableDownloadUrl: data.stableDownloadUrl || undefined,
+          updateFeedUrl: data.updateFeedUrl || appConfig.updateFeedUrl || defaultUpdateFeedUrl,
+          checkedAt: Date.now(),
+          error: undefined
+        });
+        if (nextState.updateFeedUrl) {
           try {
-            autoUpdater.setFeedURL({
-              provider: 'generic',
-              url: data.updateFeedUrl || appConfig.updateFeedUrl || defaultUpdateFeedUrl
-            });
+            autoUpdater.setFeedURL({ provider: 'generic', url: nextState.updateFeedUrl });
           } catch (_) {}
-          autoUpdater.checkForUpdatesAndNotify();
-        } else if (manual) {
-          dialog.showMessageBox({
-            type: 'info',
-            title: 'Update Available',
-            message: `A new version of PrintBK Counter is available (v${latestVer}).`,
-            detail: data.releaseNotes || 'Automatic background update active.'
-          });
         }
-      } else if (manual) {
+        return nextState;
+      }
+
+      const upToDate = broadcastUpdateState({
+        status: manual ? 'up_to_date' : 'idle',
+        updateAvailable: false,
+        latestVersion: latestVer,
+        checkedAt: Date.now(),
+        error: undefined
+      });
+      if (manual) {
         dialog.showMessageBox({
           type: 'info',
           title: 'PrintBK Counter is Up to Date',
           message: `You are on the latest version (v${currentVer}).`
+        }).catch(() => {});
+      }
+      return upToDate;
+    }
+    throw new Error(`HTTP ${res?.status || 'unavailable'}`);
+  } catch (err: any) {
+    const errState = broadcastUpdateState({
+      status: 'error',
+      error: err?.message || 'Could not reach update server',
+      checkedAt: Date.now()
+    });
+    if (manual) {
+      dialog.showErrorBox('Update Check Error', 'Could not connect to update gateway: ' + (err?.message || err));
+    }
+    return errState;
+  }
+}
+
+async function startCounterUpdateDownload(): Promise<CounterUpdateState> {
+  if (updateDownloadInFlight) return updateDownloadInFlight;
+  updateDownloadInFlight = (async () => {
+    if (!counterUpdateState.updateAvailable) {
+      await checkForAppUpdates(false);
+    }
+    if (!counterUpdateState.updateAvailable) {
+      return counterUpdateState;
+    }
+    if ((downloadedInstallerPath && fs.existsSync(downloadedInstallerPath)) || downloadedViaAutoUpdater) {
+      return broadcastUpdateState({ status: 'downloaded', progress: 100 });
+    }
+
+    const candidates = [
+      counterUpdateState.downloadUrl,
+      counterUpdateState.stableDownloadUrl,
+      counterUpdateState.latestVersion ? `${defaultUpdateFeedUrl}/PrintBK-Counter-Setup-${counterUpdateState.latestVersion}.exe` : ''
+    ].filter(Boolean) as string[];
+
+    broadcastUpdateState({ status: 'downloading', progress: 1, error: undefined });
+
+    let lastErr: Error | null = null;
+    for (const dlUrl of candidates) {
+      try {
+        const res = await robustFetch(dlUrl, { method: 'GET' }, 180000);
+        if (!res.ok) throw new Error(`Download returned HTTP ${res.status}`);
+
+        const totalBytes = Number(res.headers.get('content-length') || 0);
+        const targetPath = path.join(
+          os.tmpdir(),
+          `PrintBK-Counter-Setup-${counterUpdateState.latestVersion || 'latest'}.exe`
+        );
+
+        const hash = crypto.createHash('sha256');
+        const ws = fs.createWriteStream(targetPath);
+        let received = 0;
+        let lastBroadcastPct = 0;
+
+        if (res.body && typeof (res.body as any).getReader === 'function') {
+          const reader = (res.body as any).getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.length > 0) {
+              const chunk = Buffer.from(value);
+              hash.update(chunk);
+              if (!ws.write(chunk)) {
+                await new Promise<void>(resolve => ws.once('drain', resolve));
+              }
+              received += chunk.length;
+              if (totalBytes > 0) {
+                const pct = Math.max(1, Math.min(99, Math.round((received / totalBytes) * 100)));
+                if (pct >= lastBroadcastPct + 2) {
+                  lastBroadcastPct = pct;
+                  broadcastUpdateState({ status: 'downloading', progress: pct });
+                }
+              }
+            }
+          }
+        } else {
+          const buf = Buffer.from(await res.arrayBuffer());
+          hash.update(buf);
+          ws.write(buf);
+          received = buf.length;
+        }
+        await new Promise<void>((resolve, reject) => {
+          ws.on('finish', resolve);
+          ws.on('error', reject);
+          ws.end();
         });
+
+        if (received < 1024 * 1024) {
+          throw new Error('Downloaded installer is incomplete');
+        }
+        const computedHash = hash.digest('hex').toLowerCase();
+        const expectedHash = String(counterUpdateState.sha256 || '').trim().toLowerCase();
+        if (expectedHash && expectedHash.length === 64 && computedHash !== expectedHash) {
+          try { fs.unlinkSync(targetPath); } catch (_) {}
+          throw new Error(`Checksum mismatch (expected ${expectedHash.slice(0, 8)}, got ${computedHash.slice(0, 8)})`);
+        }
+
+        downloadedInstallerPath = targetPath;
+        return broadcastUpdateState({ status: 'downloaded', progress: 100, error: undefined });
+      } catch (err: any) {
+        lastErr = err;
+        console.warn(`[Updater] Download failed from ${dlUrl}: ${err?.message || err}`);
       }
     }
-  } catch (err: any) {
-    if (manual) {
-      dialog.showErrorBox('Update Check Error', 'Could not connect to update gateway: ' + err.message);
+
+    return broadcastUpdateState({
+      status: 'error',
+      error: lastErr?.message || 'Update download failed'
+    });
+  })().finally(() => {
+    updateDownloadInFlight = null;
+  });
+  return updateDownloadInFlight;
+}
+
+async function installCounterUpdateNow(): Promise<{ ok: boolean; error?: string }> {
+  if (downloadedViaAutoUpdater) {
+    broadcastUpdateState({ status: 'installing', progress: 100 });
+    isQuitting = true;
+    supervisor?.stop();
+    setImmediate(() => autoUpdater.quitAndInstall(false, true));
+    return { ok: true };
+  }
+
+  if (!downloadedInstallerPath || !fs.existsSync(downloadedInstallerPath)) {
+    const dlState = await startCounterUpdateDownload();
+    if (dlState.status !== 'downloaded' || !downloadedInstallerPath) {
+      return { ok: false, error: dlState.error || 'Installer not ready' };
     }
   }
+
+  broadcastUpdateState({ status: 'installing', progress: 100 });
+  const installerExe = downloadedInstallerPath!;
+  const currentExe = process.execPath;
+
+  // Launch silent NSIS in-place upgrade that preserves paired credentials & relaunches automatically
+  if (process.platform === 'win32') {
+    const escPs = (p: string) => p.replace(/'/g, "''");
+    const cmd = `Start-Sleep -Milliseconds 700; Start-Process -FilePath '${escPs(installerExe)}' -ArgumentList '/S' -Wait; Start-Process -FilePath '${escPs(currentExe)}'`;
+    spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd], {
+      detached: true,
+      stdio: 'ignore'
+    }).unref();
+  } else {
+    shell.openPath(installerExe);
+  }
+
+  setTimeout(() => {
+    isQuitting = true;
+    supervisor?.stop();
+    app.quit();
+  }, 350);
+  return { ok: true };
 }
 
 // 10. IPC Handlers
@@ -967,10 +1200,12 @@ ipcMain.handle('counter:wake-agent', async () => {
   return { ok: woken };
 });
 
-ipcMain.handle('counter:check-update', async () => {
-  await checkForAppUpdates(true);
-  return { updateAvailable: false };
+ipcMain.handle('counter:check-update', async (_event, opts?: { silent?: boolean }) => {
+  return checkForAppUpdates(!opts?.silent);
 });
+ipcMain.handle('counter:get-update-state', () => counterUpdateState);
+ipcMain.handle('counter:download-update', async () => startCounterUpdateDownload());
+ipcMain.handle('counter:install-update', async () => installCounterUpdateNow());
 
 ipcMain.handle('counter:reload-staff', async () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1243,7 +1478,13 @@ app.whenReady().then(async () => {
     }
   }
 
-  // Periodic update check every 2 hours
+  // Check for Counter App updates right when the shop opens, and periodically every 2 hours
+  setTimeout(() => {
+    if (currentAgentStatus !== 'printing') {
+      checkForAppUpdates(false);
+    }
+  }, 2500);
+
   setInterval(() => {
     if (currentAgentStatus !== 'printing') {
       checkForAppUpdates(false);

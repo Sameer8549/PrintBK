@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
+import { execSync, execFileSync } from 'node:child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -102,25 +102,25 @@ async function uploadAll() {
     const stat = fs.statSync(fullPath);
     console.log(`\n📦 Uploading ${f} (${(stat.size / (1024*1024)).toFixed(2)} MB)...`);
     const startTime = Date.now();
-    const buffer = fs.readFileSync(fullPath);
 
     const uploadUrl = `https://uploads.github.com/repos/${OWNER}/${REPO}/releases/${releaseId}/assets?name=${encodeURIComponent(f)}`;
-    const upRes = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(buffer.length),
-        'User-Agent': 'PrintBK-Uploader'
-      },
-      body: buffer
-    });
+    // Stream large release binaries with curl (native TLS + automatic retries, avoids Node fetch 120MB buffer/socket resets)
+    const curlOut = execFileSync('curl.exe', [
+      '-fsSL',
+      '--http1.1',
+      '--retry', '3',
+      '--retry-delay', '3',
+      '--max-time', '600',
+      '-X', 'POST',
+      '-H', `Authorization: Bearer ${token}`,
+      '-H', 'Accept: application/vnd.github+json',
+      '-H', 'Content-Type: application/octet-stream',
+      '-H', 'User-Agent: PrintBK-Uploader',
+      '--data-binary', `@${fullPath}`,
+      uploadUrl
+    ], { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 });
 
-    if (!upRes.ok) {
-      const errText = await upRes.text();
-      throw new Error(`Upload ${f} failed: ${upRes.status} ${errText}`);
-    }
-    const upData = await upRes.json();
+    const upData = JSON.parse(curlOut);
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     console.log(`✅ Uploaded ${f} in ${elapsed}s (ID: ${upData.id}, Download URL: ${upData.browser_download_url})`);
   }

@@ -541,19 +541,42 @@ router.get('/live', async (req, res) => {
             specObj.cloudId = itemCloudId;
           }
           if (!Array.isArray(specObj.files) || specObj.files.length === 0) {
-            specObj.files = b.files || [];
+            const targetIds = new Set(
+              [specObj.fileId, specObj.cloudId, ...fileRefsArr].filter(Boolean).map(String)
+            );
+            if (targetIds.size > 0 && Array.isArray(b.files)) {
+              specObj.files = b.files.filter(f =>
+                targetIds.has(String(f?.id || '')) || targetIds.has(String(f?.cloudId || ''))
+              );
+            } else {
+              specObj.files = [];
+            }
           }
           if (fileRefsArr.length > 0 && (!Array.isArray(specObj.fileRefs) || specObj.fileRefs.length === 0)) {
             specObj.fileRefs = fileRefsArr;
           }
           const matchingTyped = (b.typedItems || []).find(t => t.id === it.id);
           const printInstructions = it.printInstructions || it.print_instructions || matchingTyped?.printInstructions || specObj.printInstructions || '';
-          const isPassportSpec = String(specObj?.size || '').toLowerCase() === 'passport' ||
-            String(specObj?.photoLayout || specObj?.layout || matchingTyped?.title || '').toLowerCase().includes('passport') ||
-            (Array.isArray(specObj?.files) && specObj.files.some(f => String(f?.photoLayout || f?.settings?.photoLayout || '').toLowerCase().includes('passport')));
-          const is4x6Spec = isPassportSpec ||
-            String(specObj?.paper || specObj?.size || '').toLowerCase() === '4x6' ||
-            (Array.isArray(specObj?.files) && specObj.files.some(f => String(f?.settings?.paper || f?.paper || '').toLowerCase() === '4x6'));
+          const explicitItemPaper = String(specObj?.paper || specObj?.size || '').toLowerCase();
+          const isExplicitA4 = explicitItemPaper === 'a4' && String(specObj?.size || '').toLowerCase() !== 'passport' && String(specObj?.photoSize || '').toLowerCase() !== 'passport';
+          const isPassportSpec = !isExplicitA4 && (
+            String(specObj?.size || '').toLowerCase() === 'passport' ||
+            String(specObj?.photoSize || '').toLowerCase() === 'passport' ||
+            String(specObj?.photoLayout || specObj?.layout || '').toLowerCase().includes('passport') ||
+            (Array.isArray(specObj?.files) && specObj.files.some(f => {
+              const fp = String(f?.settings?.paper || f?.paper || '').toLowerCase();
+              const fl = String(f?.photoLayout || f?.settings?.photoLayout || f?.settings?.photoSize || '').toLowerCase();
+              return fp !== 'a4' && fl.includes('passport');
+            }))
+          );
+          const is4x6Spec = isPassportSpec || (
+            !isExplicitA4 && (
+              explicitItemPaper === '4x6' ||
+              String(specObj?.photoLayout || '').toLowerCase().includes('4x6') ||
+              String(specObj?.photoLayout || '').toLowerCase().includes('4×6') ||
+              (Array.isArray(specObj?.files) && specObj.files.some(f => String(f?.settings?.paper || f?.paper || '').toLowerCase() === '4x6'))
+            )
+          );
           items.push({
             id: it.id,
             orderId: o.id,
@@ -567,7 +590,7 @@ router.get('/live', async (req, res) => {
             file_refs: fileRefsArr,
             kind: it.kind,
             type: it.kind,
-            title: it.kind === 'report' ? 'Report Upload' : it.kind.includes('colour') ? 'Colour Document' : (it.kind.includes('photo') ? (isPassportSpec ? 'Passport Photo (4×6)' : (is4x6Spec ? '4×6 Photo Print' : 'Photo Print')) : (it.kind.includes('bw') ? 'B&W Document' : 'Document')),
+            title: it.kind === 'report' ? 'Report Upload' : it.kind.includes('colour') ? 'Colour Document' : (it.kind.includes('photo') ? (isPassportSpec ? 'Passport Photo (4×6)' : (is4x6Spec ? '4×6 Photo Print' : 'A4 Photo Print')) : (it.kind.includes('bw') ? 'B&W Document' : 'Document')),
             quantity: 1,
             price: Number(it.price || 0),
             order_total: orderObj.total,
@@ -1146,10 +1169,17 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           const s = itemPayload.settings || itemPayload;
           const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
           const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
-          isPassportPhoto = isPhoto && (
-            String(s.photoLayout || s.layout || '').toLowerCase().includes('passport') ||
+          const explicitPaper = String(itemPayload.paper || s.paper || itemPayload.size || '').toLowerCase();
+          const isExplicitA4 = explicitPaper === 'a4' && String(itemPayload.size || '').toLowerCase() !== 'passport' && String(s.photoSize || '').toLowerCase() !== 'passport';
+          isPassportPhoto = isPhoto && !isExplicitA4 && (
+            String(itemPayload.size || '').toLowerCase() === 'passport' ||
             String(s.photoSize || '').toLowerCase() === 'passport' ||
-            filesArr.some((f) => String(f?.settings?.photoLayout || f?.photoLayout || f?.cropMeta?.layout || '').toLowerCase().includes('passport'))
+            String(itemPayload.photoLayout || s.photoLayout || s.layout || '').toLowerCase().includes('passport') ||
+            filesArr.some((f) => {
+              const fp = String(f?.settings?.paper || f?.paper || '').toLowerCase();
+              const fl = String(f?.settings?.photoLayout || f?.photoLayout || f?.settings?.photoSize || f?.cropMeta?.layout || '').toLowerCase();
+              return fp !== 'a4' && fl.includes('passport');
+            })
           );
           let docPages = Number(
             s.selectedPagesCount || s.billablePages || s.colourPagesCount || s.colorPagesCount ||
@@ -1223,14 +1253,19 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
       memPrintJobs.set(printJobId, jobRecord);
       itemToPrint.status = 'sending';
       memOrderItems.set(itemToPrint.id, itemToPrint);
+      if (global.__printbk_epochs) {
+        global.__printbk_epochs._jobsDirty = true;
+      }
 
       if (zcql) {
-        await zcql.executeZCQLQuery(
-          `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, printer, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemToPrint.id)}', 1, 'queued', 0, 1, '${esc(itemTargetPrinter)}', ${now}, ${now})`
-        ).catch(() => {});
-        await zcql.executeZCQLQuery(
-          `UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemToPrint.id)}'`
-        ).catch(() => {});
+        await Promise.all([
+          zcql.executeZCQLQuery(
+            `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, printer, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemToPrint.id)}', 1, 'queued', 0, 1, '${esc(itemTargetPrinter)}', ${now}, ${now})`
+          ).catch(() => {}),
+          zcql.executeZCQLQuery(
+            `UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemToPrint.id)}'`
+          ).catch(() => {})
+        ]);
       }
 
       queuedJobs.push({ printJobId, itemId: itemToPrint.id, printer: itemTargetPrinter });

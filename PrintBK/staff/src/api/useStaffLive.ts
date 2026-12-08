@@ -118,10 +118,6 @@ export function useStaffLive(): UseStaffLiveReturn {
 
   const poll = useCallback(async (force = false) => {
     if (!isStaffPaired() || (isPollingRef.current && !force)) return
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setOnlineState(false)
-      return
-    }
     isPollingRef.current = true
     if (force) {
       setRefreshing(true)
@@ -129,6 +125,11 @@ export function useStaffLive(): UseStaffLiveReturn {
     }
 
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setOnlineState(false)
+        consecutiveErrorsRef.current = Math.max(1, consecutiveErrorsRef.current)
+        return
+      }
       const res = await fetchLiveFeed(force ? undefined : cursorRef.current, lastEtagRef.current, force)
       consecutiveErrorsRef.current = 0
       setOnlineState(true)

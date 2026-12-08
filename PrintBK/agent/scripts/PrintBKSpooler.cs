@@ -89,7 +89,7 @@ class PrintBKSpooler
             Image[] cachedImages = new Image[files.Length];
             for (int fi = 0; fi < files.Length; fi++)
             {
-                cachedImages[fi] = Image.FromFile(files[fi]);
+                cachedImages[fi] = Image.FromFile(files[fi], false);
                 isLandscapeCache[fi] = cachedImages[fi].Width > cachedImages[fi].Height;
             }
             pd.OriginAtMargins = false;

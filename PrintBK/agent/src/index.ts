@@ -119,23 +119,34 @@ function supervisedNetFetch(url: string, options: any = {}, timeoutMs = 20000): 
  * 2. When invoked standalone CLI, uses Node 20+ built-in `globalThis.fetch` (native dual-stack
  *    Happy Eyeballs without hardcoded IPv4/IP hacks).
  */
-async function agentFetch(url: string, options: any = {}, retries = 2): Promise<any> {
+let preferDirectFetch = process.env.PRINTBK_FORCE_CHROMIUM_FETCH !== '1';
+
+async function agentFetch(url: string, options: any = {}, retries = 2, timeoutMs = 20000): Promise<any> {
   const canUseChromiumIpc = process.env.DESKTOP_SUPERVISED === 'true' && typeof process.send === 'function';
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      if (canUseChromiumIpc) {
-        return await supervisedNetFetch(url, options, 20000);
+      if (preferDirectFetch || !canUseChromiumIpc) {
+        return await globalThis.fetch(url, {
+          ...options,
+          signal: options.signal || AbortSignal.timeout(timeoutMs)
+        });
       }
-      return await globalThis.fetch(url, {
-        ...options,
-        signal: options.signal || AbortSignal.timeout(20000)
-      });
+      return await supervisedNetFetch(url, options, timeoutMs);
     } catch (err: any) {
+      // Auto-fallback to Chromium proxy/cert stack on Windows LAN proxies, DoH, or custom root CAs
+      if (canUseChromiumIpc && preferDirectFetch) {
+        preferDirectFetch = false;
+        try {
+          return await supervisedNetFetch(url, options, timeoutMs);
+        } catch (ipcErr: any) {
+          err = ipcErr;
+        }
+      }
       if (attempt === retries) {
         throw err;
       }
-      await new Promise(r => setTimeout(r, 600 * (attempt + 1)));
+      await new Promise(r => setTimeout(r, 450 * (attempt + 1)));
     }
   }
 }
@@ -212,6 +223,8 @@ class PrintAgentDaemon {
   private lastSentPrinterSig = '';
   private lastHeartbeatSentAt = 0;
   private localPrinterWatchTimer?: NodeJS.Timeout;
+  private preparedPartsCache = new Map<string, { parts: PrintPart[]; createdAt: number }>();
+  private pendingStatusReports: Array<{ url: string; body: string; createdAt: number }> = [];
 
   private wakePollLoop(): void {
     this.pendingImmediatePoll = true;
@@ -486,6 +499,7 @@ class PrintAgentDaemon {
       this.pendingImmediatePoll = false;
       let waitMs = Math.max(10000, this.config.pollIntervalMs || 30000);
       try {
+        await this.flushPendingStatusReports();
         const hasJob = await this.pollNextJob();
         if (hasJob) {
           emptyCycles = 0;
@@ -495,8 +509,8 @@ class PrintAgentDaemon {
           if (this.shopSettings?.open === false) {
             waitMs = 120000; // Shop closed: check at most every 2m
           } else {
-            // Active shop idle: 1.5s right after activity, 2.5s steady-state (Counter IPC wakes in <5ms)
-            waitMs = emptyCycles <= 2 ? 1500 : 2500;
+            // Active shop idle: 400ms right after activity, 800ms steady-state (Counter IPC wakes in <5ms)
+            waitMs = emptyCycles <= 3 ? 400 : 800;
           }
         }
       } catch (err: any) {
@@ -702,25 +716,79 @@ class PrintAgentDaemon {
     }
   }
 
+  private async prepareItemParts(item: any, tempJobFiles: string[] = []): Promise<PrintPart[]> {
+    const downloadedFiles = await this.downloadItemFiles(item);
+    tempJobFiles.push(...downloadedFiles);
+
+    if (downloadedFiles.length === 0) {
+      throw new Error('No document files available for print job');
+    }
+
+    const baseSettings = item.payload?.settings || item.payload || {};
+    const fileSpecs = Array.isArray(item.payload?.files) ? item.payload.files : null;
+    const allParts: PrintPart[] = [];
+
+    for (let fileIdx = 0; fileIdx < downloadedFiles.length; fileIdx++) {
+      const filePath = downloadedFiles[fileIdx];
+      let pdfPath = filePath;
+      const ext = path.extname(filePath).toLowerCase();
+      if (ext !== '.pdf') {
+        pdfPath = await convertToPdf(filePath, this.config.workDir, this.config.libreOfficePath);
+        tempJobFiles.push(pdfPath);
+      }
+
+      const fileSpec = fileSpecs && fileSpecs[fileIdx] ? fileSpecs[fileIdx] : null;
+      const specSettings = fileSpec?.settings ? { ...fileSpec, ...fileSpec.settings } : (fileSpec || {});
+      const effectiveSided = specSettings?.sides || specSettings?.sided || baseSettings.sides || baseSettings.sided || 'single';
+      const resolvedKind = specSettings?.kind || (item.kind === 'report' ? (specSettings.colorMode === 'bw' ? 'document_bw' : specSettings.colorMode === 'colour' || specSettings.colorMode === 'color' ? 'document_colour' : 'report') : item.kind) || baseSettings.kind;
+      const fileOptions = {
+        ...baseSettings,
+        ...specSettings,
+        copies: Number(specSettings?.copies ?? baseSettings.copies ?? 1),
+        sided: effectiveSided,
+        sides: effectiveSided,
+        kind: resolvedKind,
+        photoLayout: specSettings?.photoLayout || baseSettings.photoLayout || (item.payload as any)?.photoLayout,
+        photoSize: specSettings?.photoSize || baseSettings.photoSize || (item.payload as any)?.photoSize,
+        paper: specSettings?.paper || baseSettings.paper || (item.payload as any)?.paper,
+        separatorPages: specSettings?.separatorPages || baseSettings.separatorPages,
+      };
+
+      const buffer = fs.readFileSync(pdfPath);
+      const processed = await processDocumentLayout(buffer, fileOptions, this.mixedColourMode, {
+        orderNumber: item.order_number,
+        pickupCode: item.pickup_code
+      });
+
+      allParts.push(...processed.parts);
+    }
+
+    return expandAndMergePdfParts(allParts, 300, {
+      insertSeparatorBetweenParts: false
+    });
+  }
+
+  private prunePreparedCache(): void {
+    const now = Date.now();
+    for (const [k, v] of this.preparedPartsCache.entries()) {
+      if (now - v.createdAt > 15 * 60 * 1000) this.preparedPartsCache.delete(k);
+    }
+    while (this.preparedPartsCache.size > 16) {
+      const oldestKey = this.preparedPartsCache.keys().next().value;
+      if (!oldestKey) break;
+      this.preparedPartsCache.delete(oldestKey);
+    }
+  }
+
   private async handleEarlyPrepareJob(payload: any): Promise<void> {
     const { item } = payload;
     console.log(`[Agent] Pre-preparing item #${item.id} (${item.kind}) for order #${item.order_number}...`);
 
     try {
-      // Download files into work directory
-      const downloadedFiles = await this.downloadItemFiles(item);
-      for (const fp of downloadedFiles) {
-        let pdfPath = fp;
-        if (path.extname(fp).toLowerCase() !== '.pdf') {
-          pdfPath = await convertToPdf(fp, this.config.workDir, this.config.libreOfficePath);
-          this.activeJobTempFiles.push(pdfPath);
-        }
-
-        const buf = fs.readFileSync(pdfPath);
-        await processDocumentLayout(buf, item.payload?.settings || {}, this.mixedColourMode, {
-          orderNumber: item.order_number,
-          pickupCode: item.pickup_code
-        });
+      const finalParts = await this.prepareItemParts(item, this.activeJobTempFiles);
+      if (finalParts.length > 0) {
+        this.prunePreparedCache();
+        this.preparedPartsCache.set(String(item.id), { parts: finalParts, createdAt: Date.now() });
       }
 
       // Notify server item is ready_to_print
@@ -729,7 +797,7 @@ class PrintAgentDaemon {
         headers: this.authHeaders
       });
 
-      console.log(`[Agent] Item #${item.id} is prepared and ready_to_print instantly on counter approve.`);
+      console.log(`[Agent] Item #${item.id} cached & ready_to_print (0ms approve->print).`);
     } catch (err: any) {
       console.warn(`[Agent] Pre-prepare failed for #${item.id}: ${err.message}`);
     }
@@ -745,57 +813,17 @@ class PrintAgentDaemon {
       const discoveredPrintersPromise = this.config.dryRun
         ? Promise.resolve([])
         : discoverPrinters(this.config.dryRun, this.config.printerProfiles, false).catch(() => []);
-      const downloadedFiles = await this.downloadItemFiles(item);
-      tempJobFiles.push(...downloadedFiles);
-
-      if (downloadedFiles.length === 0) {
-        throw new Error('No document files available for print job');
-      }
-
       const baseSettings = item.payload?.settings || item.payload || {};
       const fileSpecs = Array.isArray(item.payload?.files) ? item.payload.files : null;
-      const allParts: PrintPart[] = [];
-
-      for (let fileIdx = 0; fileIdx < downloadedFiles.length; fileIdx++) {
-        const filePath = downloadedFiles[fileIdx];
-        let pdfPath = filePath;
-        const ext = path.extname(filePath).toLowerCase();
-        if (ext !== '.pdf') {
-          pdfPath = await convertToPdf(filePath, this.config.workDir, this.config.libreOfficePath);
-          tempJobFiles.push(pdfPath);
-        }
-
-        const fileSpec = fileSpecs && fileSpecs[fileIdx] ? fileSpecs[fileIdx] : null;
-        const specSettings = fileSpec?.settings ? { ...fileSpec, ...fileSpec.settings } : (fileSpec || {});
-        const effectiveSided = specSettings?.sides || specSettings?.sided || baseSettings.sides || baseSettings.sided || 'single';
-        const resolvedKind = specSettings?.kind || (item.kind === 'report' ? (specSettings.colorMode === 'bw' ? 'document_bw' : specSettings.colorMode === 'colour' || specSettings.colorMode === 'color' ? 'document_colour' : 'report') : item.kind) || baseSettings.kind;
-        const fileOptions = {
-          ...baseSettings,
-          ...specSettings,
-          copies: Number(specSettings?.copies ?? baseSettings.copies ?? 1),
-          sided: effectiveSided,
-          sides: effectiveSided,
-          kind: resolvedKind,
-          photoLayout: specSettings?.photoLayout || baseSettings.photoLayout || (item.payload as any)?.photoLayout,
-          photoSize: specSettings?.photoSize || baseSettings.photoSize || (item.payload as any)?.photoSize,
-          paper: specSettings?.paper || baseSettings.paper || (item.payload as any)?.paper,
-          separatorPages: specSettings?.separatorPages || baseSettings.separatorPages,
-        };
-
-        const buffer = fs.readFileSync(pdfPath);
-        const processed = await processDocumentLayout(buffer, fileOptions, this.mixedColourMode, {
-          orderNumber: item.order_number,
-          pickupCode: item.pickup_code
-        });
-
-        allParts.push(...processed.parts);
+      const cached = this.preparedPartsCache.get(String(item.id));
+      let finalParts: PrintPart[];
+      if (cached && cached.parts.length > 0) {
+        finalParts = cached.parts;
+        this.preparedPartsCache.delete(String(item.id));
+        console.log(`[Agent] Fast-path cache hit for item #${item.id} (${finalParts.length} part(s)) — skipping re-download/layout.`);
+      } else {
+        finalParts = await this.prepareItemParts(item, tempJobFiles);
       }
-
-      // Expand multi-copy parts directly in PDF bytes (guaranteed physical copies even when Windows drivers ignore Nx)
-      // and merge matching B&W/Colour parts safely with duplex sheet alignment (no blank separator sheets).
-      const finalParts = await expandAndMergePdfParts(allParts, 300, {
-        insertSeparatorBetweenParts: false
-      });
       const totalPages = finalParts.reduce((acc, p) => acc + p.pageCount, 0);
 
       if (this.config.dryRun) {
@@ -827,12 +855,21 @@ class PrintAgentDaemon {
         };
         const queueGroups = new Map<string, PreparedSpool[]>();
 
+        const explicitPhotoPaper = String(baseSettings.paper || (item.payload as any)?.paper || (item.payload as any)?.size || '').toLowerCase();
+        const isExplicitA4Photo =
+          explicitPhotoPaper === 'a4' &&
+          String((item.payload as any)?.size || '').toLowerCase() !== 'passport' &&
+          String(baseSettings.photoSize || '').toLowerCase() !== 'passport';
         const isPassportPhotoOrder =
-          item.kind === 'photo' || item.kind.includes('photo')
+          (item.kind === 'photo' || item.kind.includes('photo')) && !isExplicitA4Photo
             ? (
-                String(baseSettings.photoLayout || baseSettings.layout || '').toLowerCase().includes('passport') ||
+                String((item.payload as any)?.size || '').toLowerCase() === 'passport' ||
                 String(baseSettings.photoSize || '').toLowerCase() === 'passport' ||
-                (Array.isArray(fileSpecs) && fileSpecs.some((f: any) => String(f?.photoLayout || f?.settings?.photoLayout || f?.cropMeta?.layout || '').toLowerCase().includes('passport')))
+                String(baseSettings.photoLayout || baseSettings.layout || '').toLowerCase().includes('passport') ||
+                (Array.isArray(fileSpecs) && fileSpecs.some((f: any) =>
+                  String(f?.settings?.paper || f?.paper || '').toLowerCase() !== 'a4' &&
+                  String(f?.photoLayout || f?.settings?.photoLayout || f?.settings?.photoSize || f?.cropMeta?.layout || '').toLowerCase().includes('passport')
+                ))
               )
             : false;
 
@@ -927,14 +964,19 @@ class PrintAgentDaemon {
           );
 
           const requestedPaper = String(
-            (Array.isArray(item.payload?.files) && item.payload.files.find((f: any) => f?.settings?.paper || f?.paper)?.settings?.paper)
+            baseSettings.paper
+            || (item.payload as any)?.paper
+            || (item.payload as any)?.size
+            || (Array.isArray(item.payload?.files) && item.payload.files.find((f: any) => f?.settings?.paper || f?.paper)?.settings?.paper)
             || (Array.isArray(item.payload?.files) && item.payload.files.find((f: any) => f?.paper)?.paper)
-            || baseSettings.paper
-            || item.payload?.paper
             || 'A4'
           );
           const isPhotoOrderOrPart = part.role === 'photo' || String(item.kind || '').includes('photo') || String(baseSettings.kind || '').includes('photo');
-          const effectivePaper = (isPassportPhotoOrder || (isPhotoOrderOrPart && requestedPaper.toLowerCase() === '4x6')) ? '4x6' : 'A4';
+          const effectivePaper = isPassportPhotoOrder
+            ? '4x6'
+            : (isPhotoOrderOrPart && requestedPaper.toLowerCase() === '4x6')
+              ? '4x6'
+              : 'A4';
           const docTitle = item.order_number
             ? `Order #${item.order_number}${finalParts.length > 1 ? ` (${part.role.toUpperCase()})` : ''}`
             : cleanDocName.replace(/\.pdf$/i, '');
@@ -1032,11 +1074,11 @@ class PrintAgentDaemon {
         const fileUrl = `${this.config.apiBase}/server/api/files/${fileId}`;
         let buffer: Buffer | null = null;
         let lastStatus = 0;
-        for (let attempt = 1; attempt <= 4; attempt++) {
+        for (let attempt = 1; attempt <= 5; attempt++) {
           try {
             const res = await agentFetch(fileUrl, {
               headers: { 'X-Agent-Token': this.config.agentToken }
-            });
+            }, 0, 60000);
             lastStatus = res.status;
             if (res.ok) {
               const arrayBuf = typeof (res as any).arrayBuffer === 'function' ? await (res as any).arrayBuffer() : await (res as any).buffer();
@@ -1095,26 +1137,57 @@ class PrintAgentDaemon {
     } catch (_) {}
   }
 
-  private async reportComplete(jobId: string, totalPages: number): Promise<void> {
+  private async postStatusWithOfflineQueue(url: string, bodyObj: Record<string, any>): Promise<void> {
+    const body = JSON.stringify(bodyObj);
     try {
-      await agentFetch(`${this.config.apiBase}/server/api/agent/jobs/${jobId}/complete`, {
+      const res = await agentFetch(url, {
         method: 'POST',
         headers: this.authHeaders,
-        body: JSON.stringify({ pages_printed: totalPages })
-      });
+        body
+      }, 2, 15000);
+      if (!res || (!res.ok && res.status >= 500)) {
+        throw new Error(`HTTP ${res?.status || 'unknown'}`);
+      }
     } catch (err: any) {
-      console.warn(`[Agent] Failed to report complete: ${err.message}`);
+      console.warn(`[Agent] Status report queued for reconnect retry (${url}): ${err.message}`);
+      if (this.pendingStatusReports.length < 50) {
+        this.pendingStatusReports.push({ url, body, createdAt: Date.now() });
+      }
     }
   }
 
+  private async flushPendingStatusReports(): Promise<void> {
+    if (this.pendingStatusReports.length === 0) return;
+    const remaining: Array<{ url: string; body: string; createdAt: number }> = [];
+    for (const item of this.pendingStatusReports) {
+      if (Date.now() - item.createdAt > 30 * 60 * 1000) continue;
+      try {
+        const res = await agentFetch(item.url, {
+          method: 'POST',
+          headers: this.authHeaders,
+          body: item.body
+        }, 1, 10000);
+        if (!res || (!res.ok && res.status >= 500)) {
+          remaining.push(item);
+        }
+      } catch (_) {
+        remaining.push(item);
+      }
+    }
+    this.pendingStatusReports = remaining;
+  }
+
+  private async reportComplete(jobId: string, totalPages: number): Promise<void> {
+    await this.postStatusWithOfflineQueue(`${this.config.apiBase}/server/api/agent/jobs/${jobId}/complete`, {
+      pages_printed: totalPages
+    });
+  }
+
   private async reportFailure(jobId: string, errorCode: string, message: string): Promise<void> {
-    try {
-      await agentFetch(`${this.config.apiBase}/server/api/agent/jobs/${jobId}/fail`, {
-        method: 'POST',
-        headers: this.authHeaders,
-        body: JSON.stringify({ error_code: errorCode, error_message: message })
-      });
-    } catch (_) {}
+    await this.postStatusWithOfflineQueue(`${this.config.apiBase}/server/api/agent/jobs/${jobId}/fail`, {
+      error_code: errorCode,
+      error_message: message
+    });
   }
 
   public async triggerLocalTestPrint(printerNameOrRole?: string): Promise<void> {
