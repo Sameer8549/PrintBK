@@ -784,25 +784,77 @@ function RealQRCode({ text, size = 180, className = "", showCredit = true }: { t
     return <div className={`qr-preview ${className}`} style={{ width: size, height: size }} />
   }
 
-  const creditFontSize = size <= 80 ? 7.5 : size <= 160 ? 9.5 : 11
+  const isCompact = size <= 90
+  const isMedium = size > 90 && size <= 170
   return (
-    <div className={`real-qr-wrap ${className}`} style={{ width: size, display: "inline-flex", flexDirection: "column", alignItems: "center" }}>
+    <div
+      className={`real-qr-wrap ${className}`}
+      style={{
+        width: size,
+        maxWidth: "100%",
+        display: "inline-flex",
+        flexDirection: "column",
+        alignItems: "center",
+      }}
+    >
       <img src={dataUrl} alt="Scan to start order" style={{ width: size, height: size, display: "block", borderRadius: 8 }} />
       {showCredit && (
         <div
           className="qr-credit-text"
           style={{
-            marginTop: size <= 80 ? 3 : 6,
-            fontSize: creditFontSize,
-            lineHeight: 1.2,
-            textAlign: "center",
-            fontWeight: 700,
-            color: "#334155",
-            letterSpacing: "0.01em",
-            width: "100%",
+            marginTop: isCompact ? 4 : 8,
+            padding: isCompact ? "3px 6px" : isMedium ? "5px 8px" : "6px 13px",
+            background: "linear-gradient(135deg, #0b1020 0%, #162038 100%)",
+            border: "1.5px solid #0b1020",
+            borderRadius: isMedium || isCompact ? 10 : 999,
+            boxShadow: isCompact ? "1.5px 1.5px 0 #c8f031" : "2.5px 2.5px 0 #c8f031",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexWrap: "wrap",
+            columnGap: isCompact ? 3 : 5,
+            rowGap: 3,
+            lineHeight: 1.15,
+            maxWidth: "100%",
+            boxSizing: "border-box",
           }}
         >
-          made by Abdul Sameer ISE department
+          <span
+            style={{
+              fontSize: isCompact ? 7 : isMedium ? 8.5 : 9.5,
+              fontStyle: "italic",
+              fontWeight: 500,
+              color: "#cbd5e1",
+              letterSpacing: "0.02em",
+            }}
+          >
+            made by
+          </span>
+          <span
+            style={{
+              fontSize: isCompact ? 7.5 : isMedium ? 10 : 11.5,
+              fontWeight: 800,
+              fontFamily: '"Space Grotesk", system-ui, sans-serif',
+              color: "#ffffff",
+              letterSpacing: "-0.01em",
+            }}
+          >
+            Abdul Sameer
+          </span>
+          <span
+            style={{
+              fontSize: isCompact ? 6.5 : isMedium ? 7.5 : 8.5,
+              fontWeight: 800,
+              fontFamily: '"Space Grotesk", system-ui, sans-serif',
+              background: "#c8f031",
+              color: "#0b1020",
+              padding: isCompact ? "1px 4px" : "1.5px 7px",
+              borderRadius: 999,
+              letterSpacing: "0.03em",
+            }}
+          >
+            ISE department
+          </span>
         </div>
       )}
     </div>
@@ -981,7 +1033,7 @@ function QrPosterModal({
           </div>
 
           {/* 3. Clean high-contrast App-Coloured CSS-Styled QR code */}
-          <div className="poster-qr-frame" style={{ paddingBottom: 24 }}>
+          <div className="poster-qr-frame" style={{ paddingBottom: 28 }}>
             <RealQRCode text={studentUrl} size={240} />
             <div className="qr-scan-badge">SCAN TO PRINT</div>
           </div>

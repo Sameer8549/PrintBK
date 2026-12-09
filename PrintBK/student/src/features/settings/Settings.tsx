@@ -909,7 +909,23 @@ export function Settings({ go }: { go: (screen: Screen) => void }) {
         >
           <b>PrintBK v1.0.7</b> &middot; {shopName} &middot; Bengaluru<br />
           Dedicated to all students and faculty across HKBK Institutions<br />
-          made by Abdul Sameer · ISE Department
+          <span style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            marginTop: 6,
+            padding: '4px 10px',
+            borderRadius: 999,
+            background: 'linear-gradient(135deg, #0b1020 0%, #162038 100%)',
+            boxShadow: '2px 2px 0 #c8f031',
+            fontSize: 10.5,
+          }}>
+            <span style={{ fontStyle: 'italic', color: '#cbd5e1', fontWeight: 500 }}>made by</span>
+            <strong style={{ color: '#ffffff', fontWeight: 800 }}>Abdul Sameer</strong>
+            <span style={{ background: '#c8f031', color: '#0b1020', fontWeight: 800, padding: '1px 6px', borderRadius: 999, fontSize: 9 }}>
+              ISE department
+            </span>
+          </span>
         </footer>
       </div>
     </main>

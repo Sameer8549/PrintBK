@@ -22,6 +22,7 @@ export async function generateQrVectorPdf(qrUrl: string, shopInfo?: QrShopInfo):
   const page = doc.addPage([595.28, 841.89]); // A4 (595.28 x 841.89 pt)
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
+  const fontItalic = await doc.embedFont(StandardFonts.HelveticaOblique);
 
   const shopName = shopInfo?.name || "HKBK Student Point";
   const address = shopInfo?.address || "HKBK College Campus, Bengaluru";
@@ -219,34 +220,47 @@ export async function generateQrVectorPdf(qrUrl: string, shopInfo?: QrShopInfo):
     color: rgb(0.11, 0.14, 0),
   });
 
-  // Small attribution credit centered directly down under the QR code
-  const creditText = "made by Abdul Sameer ISE department";
-  const creditWidth = fontBold.widthOfTextAtSize(creditText, 9);
-  page.drawText(creditText, {
-    x: (595.28 - creditWidth) / 2,
-    y: 336,
-    size: 9,
-    font: fontBold,
-    color: rgb(0.24, 0.29, 0.36),
-  });
+  // Stylish Maker Signature Plaque centered directly down under the QR code
+  const labelPrefix = "made by";
+  const authorName = "Abdul Sameer";
+  const deptLabel = "ISE department";
+  const pPrefixW = fontItalic.widthOfTextAtSize(labelPrefix, 8);
+  const pNameW = fontBold.widthOfTextAtSize(authorName, 9.5);
+  const pDeptTextW = fontBold.widthOfTextAtSize(deptLabel, 7.5);
+  const deptPillW = pDeptTextW + 12;
+  const plaqueInnerGap = 5;
+  const plaquePadX = 11;
+  const plaqueW = plaquePadX * 2 + pPrefixW + plaqueInnerGap + pNameW + plaqueInnerGap + deptPillW;
+  const plaqueH = 20;
+  const plaqueX = (595.28 - plaqueW) / 2;
+  const plaqueY = 327;
+  page.drawRectangle({ x: plaqueX + 2, y: plaqueY - 2, width: plaqueW, height: plaqueH, color: rgb(0.78, 0.94, 0.19) });
+  page.drawRectangle({ x: plaqueX, y: plaqueY, width: plaqueW, height: plaqueH, color: rgb(0.043, 0.063, 0.125), borderColor: rgb(0.043, 0.063, 0.125), borderWidth: 1 });
+  let cx = plaqueX + plaquePadX;
+  page.drawText(labelPrefix, { x: cx, y: plaqueY + 6.5, size: 8, font: fontItalic, color: rgb(0.8, 0.84, 0.88) });
+  cx += pPrefixW + plaqueInnerGap;
+  page.drawText(authorName, { x: cx, y: plaqueY + 6, size: 9.5, font: fontBold, color: rgb(1, 1, 1) });
+  cx += pNameW + plaqueInnerGap;
+  page.drawRectangle({ x: cx, y: plaqueY + 3.5, width: deptPillW, height: 13, color: rgb(0.78, 0.94, 0.19) });
+  page.drawText(deptLabel, { x: cx + 6, y: plaqueY + 7, size: 7.5, font: fontBold, color: rgb(0.043, 0.063, 0.125) });
 
   // QR Instruction Chip
   const qrHint = "Open camera or scanner on any smartphone";
-  const hintWidth = fontRegular.widthOfTextAtSize(qrHint, 10);
+  const hintWidth = fontRegular.widthOfTextAtSize(qrHint, 9.5);
   page.drawText(qrHint, {
     x: (595.28 - hintWidth) / 2,
-    y: 320,
-    size: 10,
+    y: 313,
+    size: 9.5,
     font: fontRegular,
     color: rgb(0.4, 0.4, 0.4),
   });
 
   const linkText = qrUrl;
-  const linkWidth = fontBold.widthOfTextAtSize(linkText, 10);
+  const linkWidth = fontBold.widthOfTextAtSize(linkText, 9.5);
   page.drawText(linkText, {
     x: (595.28 - linkWidth) / 2,
-    y: 304,
-    size: 10,
+    y: 299,
+    size: 9.5,
     font: fontBold,
     color: rgb(0.04, 0.06, 0.13),
   });
