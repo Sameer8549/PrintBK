@@ -221,7 +221,7 @@ export async function generateQrVectorPdf(qrUrl: string, shopInfo?: QrShopInfo):
   });
 
   // Stylish Maker Signature Plaque centered directly down under the QR code
-  const labelPrefix = "made by";
+  const labelPrefix = "Made By";
   const authorName = "Abdul Sameer";
   const deptLabel = "ISE department";
   const pPrefixW = fontItalic.widthOfTextAtSize(labelPrefix, 8);

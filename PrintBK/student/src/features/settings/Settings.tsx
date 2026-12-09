@@ -920,7 +920,7 @@ export function Settings({ go }: { go: (screen: Screen) => void }) {
             boxShadow: '2px 2px 0 #c8f031',
             fontSize: 10.5,
           }}>
-            <span style={{ fontStyle: 'italic', color: '#cbd5e1', fontWeight: 500 }}>made by</span>
+            <span style={{ fontStyle: 'italic', color: '#cbd5e1', fontWeight: 500 }}>Made By</span>
             <strong style={{ color: '#ffffff', fontWeight: 800 }}>Abdul Sameer</strong>
             <span style={{ background: '#c8f031', color: '#0b1020', fontWeight: 800, padding: '1px 6px', borderRadius: 999, fontSize: 9 }}>
               ISE department

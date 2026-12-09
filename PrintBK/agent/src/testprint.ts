@@ -125,7 +125,7 @@ export async function generateTestPrintPdf(printerName: string, shopInfo?: any):
       width: 224,
       height: 224
     });
-    const labelPrefix = 'made by';
+    const labelPrefix = 'Made By';
     const authorName = 'Abdul Sameer';
     const deptLabel = 'ISE department';
     const pPrefixW = fontItalic.widthOfTextAtSize(labelPrefix, 7.5);
@@ -391,7 +391,7 @@ export async function generateQrPrintPdf(qrUrl: string, shopInfo?: any): Promise
   });
 
   // Stylish Maker Signature Plaque centered directly down under the QR code
-  const labelPrefix = 'made by';
+  const labelPrefix = 'Made By';
   const authorName = 'Abdul Sameer';
   const deptLabel = 'ISE department';
   const pPrefixW = fontItalic.widthOfTextAtSize(labelPrefix, 8);

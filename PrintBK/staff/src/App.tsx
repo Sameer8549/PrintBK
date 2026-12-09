@@ -828,7 +828,7 @@ function RealQRCode({ text, size = 180, className = "", showCredit = true }: { t
               letterSpacing: "0.02em",
             }}
           >
-            made by
+            Made By
           </span>
           <span
             style={{
