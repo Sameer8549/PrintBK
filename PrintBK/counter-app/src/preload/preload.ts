@@ -8,10 +8,14 @@ try {
     if (creds.staffDeviceId) {
       window.localStorage.setItem('printbk_staff_device_id', creds.staffDeviceId);
     }
+    if (creds.counterId) {
+      window.localStorage.setItem('printbk_counter_id', creds.counterId);
+    }
     window.localStorage.setItem('printbk-paired', 'true');
   } else {
     window.localStorage.removeItem('printbk_staff_token');
     window.localStorage.removeItem('printbk_staff_device_id');
+    window.localStorage.removeItem('printbk_counter_id');
     window.localStorage.removeItem('printbk-paired');
   }
 } catch (_) {}
@@ -19,7 +23,7 @@ try {
 // Minimal, whitelisted IPC interface exposed to the renderer
 contextBridge.exposeInMainWorld('printbkCounter', {
   isCounterApp: true,
-  version: '1.0.6',
+  version: '1.0.7',
   getAppVersion: (): Promise<string> => ipcRenderer.invoke('counter:get-version'),
   getAgentStatus: (): Promise<string> => ipcRenderer.invoke('counter:get-agent-status'),
   getDiscoveredPrinters: (): Promise<any[]> => ipcRenderer.invoke('counter:get-printers'),

@@ -31,10 +31,16 @@ function getCatalystApp(req) {
 
 // In-memory fallback stores for test harness outside Catalyst
 const memAgentDevices = global.__printbk_agent_devices || (global.__printbk_agent_devices = new Map());
+const memPairedCounters = global.__printbk_paired_counters || (global.__printbk_paired_counters = new Map());
 const memPrinters = global.__printbk_printers || (global.__printbk_printers = new Map());
 const memOrders = global.__printbk_orders || (global.__printbk_orders = new Map());
 const memOrderItems = global.__printbk_order_items || (global.__printbk_order_items = new Map());
 const memPrintJobs = global.__printbk_jobs || (global.__printbk_jobs = new Map());
+
+function extractCounterIdFromLabel(label) {
+  const m = String(label || '').match(/\[COUNTER:([^:\]]+)/);
+  return m ? m[1] : '';
+}
 
 /* ─── Agent Authentication Middleware ────────────────────────────── */
 async function authenticateAgent(req, res, next) {
@@ -50,7 +56,11 @@ async function authenticateAgent(req, res, next) {
   // 1. Check against master AGENT_TOKEN env var
   const masterToken = process.env.AGENT_TOKEN;
   if (masterToken && timingSafeCompare(token, masterToken)) {
-    req.agentDevice = { id: 'master', label: 'Master Print Agent' };
+    req.agentDevice = {
+      id: String(req.headers['x-agent-device-id'] || 'master'),
+      label: 'Master Print Agent',
+      counterId: String(req.headers['x-counter-id'] || '')
+    };
     return next();
   }
 
@@ -70,7 +80,11 @@ async function authenticateAgent(req, res, next) {
   ].filter(c => c && !c.includes('9021'));
   const tokenUpper = String(token || '').toUpperCase();
   if (candidateAgentCodes.some(c => timingSafeCompare(token, c) || timingSafeCompare(tokenUpper, c.toUpperCase()))) {
-    req.agentDevice = { id: 'setup-pass', label: 'Counter Agent PC' };
+    req.agentDevice = {
+      id: String(req.headers['x-agent-device-id'] || 'setup-pass'),
+      label: 'Counter Agent PC',
+      counterId: String(req.headers['x-counter-id'] || '')
+    };
     return next();
   }
 
@@ -93,7 +107,13 @@ async function authenticateAgent(req, res, next) {
         ).catch(() => {});
       }
     }
-    req.agentDevice = { id: String(cachedDev.id || tokenHash.slice(0, 8)), label: cachedDev.label || 'Shop PC Print Agent' };
+    const resolvedCounterId = String(cachedDev.counter_id || extractCounterIdFromLabel(cachedDev.label) || req.headers['x-counter-id'] || '');
+    req.agentDevice = {
+      id: String(cachedDev.id || tokenHash.slice(0, 8)),
+      label: cachedDev.label || 'Shop PC Print Agent',
+      counterId: resolvedCounterId,
+      paired_staff_device_id: cachedDev.paired_staff_device_id || memPairedCounters.get(resolvedCounterId)?.staff_device_id || ''
+    };
     return next();
   }
 
@@ -108,8 +128,12 @@ async function authenticateAgent(req, res, next) {
       if (rows && rows.length > 0) {
         const dev = rows[0].agent_devices;
         const isRevoked = dev.revoked === true || String(dev.revoked) === 'true';
+        const resolvedCounterId = extractCounterIdFromLabel(dev.label) || String(req.headers['x-counter-id'] || '');
+        const pairedCounter = resolvedCounterId ? memPairedCounters.get(resolvedCounterId) : null;
         memAgentDevices.set(tokenHash, {
           id: String(dev.ROWID || tokenHash.slice(0, 8)),
+          counter_id: resolvedCounterId,
+          paired_staff_device_id: pairedCounter?.staff_device_id || '',
           label: dev.label || 'Shop PC Print Agent',
           revoked: isRevoked,
           cachedAt: now,
@@ -124,7 +148,12 @@ async function authenticateAgent(req, res, next) {
           `UPDATE agent_devices SET last_seen_at = ${now} WHERE token_hash = '${esc(tokenHash)}'`
         ).catch(() => {});
 
-        req.agentDevice = { id: String(dev.ROWID || tokenHash.slice(0, 8)), label: dev.label || 'Shop PC Print Agent' };
+        req.agentDevice = {
+          id: String(dev.ROWID || tokenHash.slice(0, 8)),
+          label: dev.label || 'Shop PC Print Agent',
+          counterId: resolvedCounterId,
+          paired_staff_device_id: pairedCounter?.staff_device_id || ''
+        };
         return next();
       }
     } catch (_) {}
@@ -137,7 +166,13 @@ async function authenticateAgent(req, res, next) {
       return res.status(403).json({ error: 'Agent device credential has been revoked' });
     }
     memDev.last_seen_at = nowSec();
-    req.agentDevice = { id: memDev.id, label: memDev.label };
+    const resolvedCounterId = String(memDev.counter_id || extractCounterIdFromLabel(memDev.label) || req.headers['x-counter-id'] || '');
+    req.agentDevice = {
+      id: memDev.id,
+      label: memDev.label,
+      counterId: resolvedCounterId,
+      paired_staff_device_id: memDev.paired_staff_device_id || memPairedCounters.get(resolvedCounterId)?.staff_device_id || ''
+    };
     return next();
   }
 
@@ -221,18 +256,45 @@ router.use(authenticateAgent);
 /* ─── 2. HEARTBEAT & PRINTER SPOOLER DISCOVERY ────────────────────── */
 router.post(['/heartbeat', '/printers/register'], async (req, res) => {
   try {
-    const { label, printers, deviceId } = req.body;
+    const { label, printers, deviceId, counterId, staffDeviceId } = req.body;
     const now = nowSec();
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
-    const agentOwnerId = String(req.agentDevice?.id || req.agentDevice?.token_hash || deviceId || label || 'default').trim();
+    const resolvedCounterId = String(req.agentDevice?.counterId || counterId || req.headers['x-counter-id'] || '').trim();
+    const agentOwnerId = String(req.agentDevice?.id || deviceId || req.agentDevice?.token_hash || label || 'default').trim();
+    const resolvedStaffId = String(staffDeviceId || req.agentDevice?.paired_staff_device_id || (resolvedCounterId ? memPairedCounters.get(resolvedCounterId)?.staff_device_id : '') || '').trim();
     const agentAltIds = [
+      resolvedStaffId,
+      resolvedCounterId,
       agentOwnerId,
       String(req.agentDevice?.id || '').trim(),
-      String(req.agentDevice?.paired_staff_device_id || '').trim(),
       String(deviceId || '').trim(),
       String(label || req.agentDevice?.label || '').trim()
     ].filter(Boolean);
+
+    // Track live heartbeat timestamp on agent & paired counter registry
+    if (resolvedCounterId) {
+      const pc = memPairedCounters.get(resolvedCounterId);
+      if (pc) {
+        pc.last_seen_at = now;
+      } else {
+        memPairedCounters.set(resolvedCounterId, {
+          id: resolvedCounterId,
+          label: String(label || req.agentDevice?.label || 'Counter PC').trim(),
+          staff_device_id: resolvedStaffId,
+          agent_device_id: agentOwnerId,
+          created_at: now,
+          last_seen_at: now,
+          revoked: false
+        });
+      }
+    }
+    const reqToken = req.headers['x-agent-token'] || req.headers['x-agent-device-token'] || '';
+    if (reqToken) {
+      const th = crypto.createHash('sha256').update(String(reqToken)).digest('hex');
+      const mDev = memAgentDevices.get(th);
+      if (mDev) mDev.last_seen_at = now;
+    }
 
     // Fetch authoritative shop settings from warm RAM cache first (refreshes from ZCQL at most every 120s unless invalidated)
     let shopSettings = {
@@ -362,6 +424,13 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
           printersChanged = true;
         }
 
+        const existingOwnersByCounter = existingMem?.ownersByCounter ? { ...existingMem.ownersByCounter } : {};
+        const existingOwnersByAgent = existingMem?.ownersByAgent ? { ...existingMem.ownersByAgent } : {};
+        if (resolvedCounterId) {
+          existingOwnersByCounter[resolvedCounterId] = { ownerAgentId: agentOwnerId, online: pOnline, status: pStatus, last_seen: now };
+        }
+        existingOwnersByAgent[agentOwnerId] = { counterId: resolvedCounterId, online: pOnline, status: pStatus, last_seen: now };
+
         // Always update in-memory printer store immediately
         memPrinters.set(pName, {
           name: pName,
@@ -372,6 +441,9 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
           tray_info: pTray,
           last_seen: now,
           ownerAgentId: agentOwnerId,
+          ownerCounterId: resolvedCounterId,
+          ownersByCounter: existingOwnersByCounter,
+          ownersByAgent: existingOwnersByAgent,
           agentLabel: label || req.agentDevice?.label || '',
           _sig: nextSig,
           _dbSyncedAt: existingMem?._dbSyncedAt || 0
@@ -397,6 +469,9 @@ router.post(['/heartbeat', '/printers/register'], async (req, res) => {
                 tray_info: pTray,
                 last_seen: now,
                 ownerAgentId: agentOwnerId,
+                ownerCounterId: resolvedCounterId,
+                ownersByCounter: existingOwnersByCounter,
+                ownersByAgent: existingOwnersByAgent,
                 agentLabel: label || req.agentDevice?.label || '',
                 _sig: `${finalRole}|${pOnline}|${pStatus}`,
                 _dbSyncedAt: now
@@ -442,12 +517,103 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
     const zcql = catalystApp ? catalystApp.zcql() : null;
     const now = nowSec();
 
+    const callerAgentId = String(req.agentDevice?.id || req.headers['x-agent-device-id'] || '').trim();
+    const callerCounterId = String(req.agentDevice?.counterId || req.headers['x-counter-id'] || '').trim();
+    const callerStaffId = String(req.agentDevice?.paired_staff_device_id || req.headers['x-staff-device-id'] || '').trim();
+
+    // Update caller last_seen_at in paired counter registry cleanly
+    if (callerCounterId && memPairedCounters.has(callerCounterId)) {
+      memPairedCounters.get(callerCounterId).last_seen_at = now;
+    }
+
+    const isCounterOnline = (cid) => {
+      if (!cid) return false;
+      const pc = memPairedCounters.get(cid);
+      if (pc && !pc.revoked && (now - Number(pc.last_seen_at || 0) < 55)) return true;
+      for (const p of memPrinters.values()) {
+        const oc = p.ownersByCounter?.[cid];
+        if (oc && (now - Number(oc.last_seen || 0) < 55)) return true;
+        if (p.ownerCounterId === cid && (now - Number(p.last_seen || 0) < 55)) return true;
+      }
+      return false;
+    };
+
+    const callerOwnsPrinter = (printerName) => {
+      if (!printerName) return false;
+      const p = memPrinters.get(printerName);
+      if (!p) return false;
+      if (callerCounterId && (p.ownersByCounter?.[callerCounterId] || p.ownerCounterId === callerCounterId)) return true;
+      if (callerAgentId && (p.ownersByAgent?.[callerAgentId] || p.ownerAgentId === callerAgentId)) return true;
+      return false;
+    };
+
+    const jobMatchesCaller = (j) => {
+      if (!j) return false;
+      if (j.targetCounterId) {
+        if (callerCounterId && j.targetCounterId === callerCounterId) return true;
+        if (!isCounterOnline(j.targetCounterId) && (now - Number(j.created_at || now) >= 12) && callerOwnsPrinter(j.printer)) {
+          return true;
+        }
+        return false;
+      }
+      if (j.targetAgentId) {
+        if (callerAgentId && j.targetAgentId === callerAgentId) return true;
+        return !callerCounterId && !j.printer;
+      }
+      if (j.targetStaffDeviceId && callerStaffId && j.targetStaffDeviceId === callerStaffId) {
+        return true;
+      }
+      if (j.printer) {
+        const p = memPrinters.get(j.printer);
+        if (p) {
+          if (callerOwnsPrinter(j.printer)) return true;
+          const owners = Object.entries(p.ownersByCounter || {});
+          const otherOnlineOwner = owners.some(([cid, info]) => cid !== callerCounterId && (now - Number(info?.last_seen || 0) < 90));
+          if (otherOnlineOwner || (p.ownerCounterId && p.ownerCounterId !== callerCounterId && (now - Number(p.last_seen || 0) < 90))) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    // 0. Auto-Unstick Stale Leases (if an agent died mid-'sending' or 'preparing_active', recover automatically)
+    for (const j of memPrintJobs.values()) {
+      if (j.status === 'sending' && (now - Number(j.updated_at || j.created_at || 0) >= 45)) {
+        const nextAttempt = Number(j.attempt || 1) + 1;
+        if (nextAttempt <= 3) {
+          j.status = 'queued';
+          j.attempt = nextAttempt;
+          j.leasedAgentId = null;
+          j.leasedCounterId = null;
+          j.updated_at = now;
+          const it = memOrderItems.get(j.item_id || j.itemId);
+          if (it && it.status === 'sending') it.status = 'ready_to_print';
+        } else {
+          j.status = 'failed';
+          j.error_code = 'LEASE_TIMEOUT';
+          j.error_message = 'Counter agent did not acknowledge job in time';
+          j.updated_at = now;
+          const it = memOrderItems.get(j.item_id || j.itemId);
+          if (it) it.status = 'failed';
+        }
+        if (global.__printbk_invalidateCachedQueue) {
+          global.__printbk_invalidateCachedQueue(catalystApp).catch(() => {});
+        }
+      }
+    }
+    for (const it of memOrderItems.values()) {
+      if (it.status === 'preparing_active' && (now - Number(it._prepLeasedAt || it.created_at || 0) >= 35)) {
+        it.status = 'ready_to_print';
+      }
+    }
+
     const epochs = global.__printbk_epochs || { _jobsDirty: true, _lastAgentDbPoll: 0 };
 
-    // 1. Check in-memory queued print jobs FIRST (0 ZCQL ops)
+    // 1. Check in-memory queued print jobs FIRST (filtered strictly to jobs belonging to this Counter PC)
     let queuedJob = null;
     for (const [id, j] of memPrintJobs) {
-      if (j.status === 'queued') {
+      if (j.status === 'queued' && jobMatchesCaller(j)) {
         queuedJob = { ...j, id };
         break;
       }
@@ -458,16 +624,22 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
     if (shouldPollDb) {
       try {
         const jobRows = await zcql.executeZCQLQuery(
-          `SELECT id, item_id, attempt, status, printer FROM print_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1`
+          `SELECT id, item_id, attempt, status, printer, created_at, updated_at FROM print_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 20`
         );
-        if (jobRows && jobRows.length > 0) {
-          queuedJob = jobRows[0].print_jobs;
+        for (const r of (jobRows || [])) {
+          const cand = r.print_jobs;
+          const memRec = memPrintJobs.get(cand.id);
+          const mergedCand = memRec ? { ...cand, ...memRec } : cand;
+          if (jobMatchesCaller(mergedCand)) {
+            queuedJob = mergedCand;
+            break;
+          }
         }
       } catch (_) {}
     }
 
     if (queuedJob) {
-      // Lease the job
+      // Lease atomically to this Counter PC
       if (zcql) {
         try {
           await zcql.executeZCQLQuery(
@@ -476,7 +648,20 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
         } catch (_) {}
       }
       const j = memPrintJobs.get(queuedJob.id);
-      if (j) j.status = 'sending';
+      if (j) {
+        j.status = 'sending';
+        j.leasedAgentId = callerAgentId;
+        j.leasedCounterId = callerCounterId;
+        j.updated_at = now;
+      } else {
+        memPrintJobs.set(queuedJob.id, {
+          ...queuedJob,
+          status: 'sending',
+          leasedAgentId: callerAgentId,
+          leasedCounterId: callerCounterId,
+          updated_at: now
+        });
+      }
 
       // Check special test/qr jobs
       if (queuedJob.item_id.startsWith('test-print-') || queuedJob.item_id.startsWith('print-qr-')) {
@@ -578,7 +763,10 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
     }
 
     if (prepItem) {
-      // Lease preparation
+      // Lease preparation atomically in memory + ZCQL so another PC doesn't duplicate download/render
+      prepItem.status = 'preparing_active';
+      prepItem._prepLeasedAt = now;
+      memOrderItems.set(prepItem.id, prepItem);
       if (zcql) {
         try {
           await zcql.executeZCQLQuery(
@@ -587,8 +775,8 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
         } catch (_) {}
       }
 
-      let orderRecord = null;
-      if (zcql) {
+      let orderRecord = memOrders.get(prepItem.order_id) || null;
+      if (!orderRecord && zcql) {
         try {
           const orderRows = await zcql.executeZCQLQuery(
             `SELECT id, order_number, pickup_code FROM orders WHERE id = '${esc(prepItem.order_id)}'`
@@ -599,14 +787,17 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
         } catch (_) {}
       }
 
+      const prepPayloadObj = typeof prepItem.payload === 'string' ? JSON.parse(prepItem.payload || '{}') : (prepItem.payload || {});
+      const prepFileRefs = typeof prepItem.file_refs === 'string' ? JSON.parse(prepItem.file_refs || '[]') : (prepItem.file_refs || []);
+
       return res.json({
         type: 'prepare',
         item: {
           id: prepItem.id,
           order_id: prepItem.order_id,
           kind: prepItem.kind,
-          payload: JSON.parse(prepItem.payload || '{}'),
-          file_refs: JSON.parse(prepItem.file_refs || '[]'),
+          payload: prepPayloadObj,
+          file_refs: prepFileRefs,
           printer_role: prepItem.printer_role,
           order_number: orderRecord ? orderRecord.order_number : '',
           pickup_code: orderRecord ? orderRecord.pickup_code : ''
@@ -627,6 +818,11 @@ router.post('/items/:id/ready', async (req, res) => {
     const itemId = req.params.id;
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
+
+    const memIt = memOrderItems.get(itemId);
+    if (memIt && ['preparing', 'preparing_active'].includes(memIt.status)) {
+      memIt.status = 'ready_to_print';
+    }
 
     if (zcql) {
       await zcql.executeZCQLQuery(
@@ -832,37 +1028,53 @@ router.post('/jobs/:id/fail', async (req, res) => {
     const catalystApp = getCatalystApp(req);
     const zcql = catalystApp ? catalystApp.zcql() : null;
 
+    // Always update in-memory state regardless of whether ZCQL is present
+    let itemId = null;
+    const j = memPrintJobs.get(jobId);
+    if (j) {
+      j.status = 'failed';
+      j.error_code = error_code || 'PRINTER_ERROR';
+      j.error_message = error_message || 'Failed';
+      j.updated_at = now;
+      itemId = j.item_id || j.itemId;
+    }
+    if (itemId) {
+      const it = memOrderItems.get(itemId);
+      if (it) it.status = 'failed';
+    }
+
     if (zcql) {
       await zcql.executeZCQLQuery(
         `UPDATE print_jobs SET status = 'failed', error_code = '${esc(error_code || 'PRINTER_ERROR')}', error_message = '${esc(error_message || 'Print execution failed')}', updated_at = ${now} WHERE id = '${esc(jobId)}'`
-      );
+      ).catch(() => {});
 
       try {
-        const jobRows = await zcql.executeZCQLQuery(`SELECT item_id FROM print_jobs WHERE id = '${esc(jobId)}'`);
-        if (jobRows && jobRows.length > 0) {
-          const itemId = jobRows[0].print_jobs.item_id;
-          await zcql.executeZCQLQuery(`UPDATE order_items SET status = 'failed' WHERE id = '${esc(itemId)}'`);
-          
-          const itemRows = await zcql.executeZCQLQuery(`SELECT order_id FROM order_items WHERE id = '${esc(itemId)}'`);
+        if (!itemId) {
+          const jobRows = await zcql.executeZCQLQuery(`SELECT item_id FROM print_jobs WHERE id = '${esc(jobId)}'`);
+          if (jobRows && jobRows.length > 0) itemId = jobRows[0].print_jobs.item_id;
+        }
+        if (itemId) {
+          const it = memOrderItems.get(itemId);
+          if (it) it.status = 'failed';
+          await zcql.executeZCQLQuery(`UPDATE order_items SET status = 'failed' WHERE id = '${esc(itemId)}'`).catch(() => {});
+
+          const itemRows = await zcql.executeZCQLQuery(`SELECT order_id FROM order_items WHERE id = '${esc(itemId)}'`).catch(() => []);
           if (itemRows && itemRows.length > 0) {
             const orderId = itemRows[0].order_items.order_id;
             const auditId = crypto.randomUUID();
             await zcql.executeZCQLQuery(
-              `INSERT INTO order_events (id, order_id, item_id, actor_type, actor_label, action, from_status, to_status, timestamp) VALUES ('${auditId}', '${esc(orderId)}', '${esc(itemId)}', 'agent', '${esc(req.agentDevice.label)}', 'print_failed', 'printing', 'failed', ${now})`
-            );
+              `INSERT INTO order_events (id, order_id, item_id, actor_type, actor_label, action, from_status, to_status, timestamp) VALUES ('${auditId}', '${esc(orderId)}', '${esc(itemId)}', 'agent', '${esc(req.agentDevice?.label || 'Print Agent')}', 'print_failed', 'printing', 'failed', ${now})`
+            ).catch(() => {});
           }
         }
       } catch (_) {}
-    } else {
-      const j = memPrintJobs.get(jobId);
-      if (j) {
-        j.status = 'failed';
-        j.error_code = error_code || 'PRINTER_ERROR';
-        j.error_message = error_message || 'Failed';
-      }
     }
 
-    res.json({ ok: true, jobId, status: 'failed' });
+    if (global.__printbk_invalidateCachedQueue) {
+      await global.__printbk_invalidateCachedQueue(catalystApp).catch(() => {});
+    }
+
+    res.json({ ok: true, jobId, itemId, status: 'failed' });
   } catch (err) {
     res.status(500).json({ error: 'Failed to record failure: ' + err.message });
   }

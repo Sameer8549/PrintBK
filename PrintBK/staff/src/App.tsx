@@ -766,7 +766,7 @@ function Toggle({ checked, onChange, disabled = false }: { checked: boolean; onC
   )
 }
 
-function RealQRCode({ text, size = 180, className = "" }: { text: string; size?: number; className?: string }) {
+function RealQRCode({ text, size = 180, className = "", showCredit = true }: { text: string; size?: number; className?: string; showCredit?: boolean }) {
   const [dataUrl, setDataUrl] = useState<string>("")
 
   useEffect(() => {
@@ -784,9 +784,27 @@ function RealQRCode({ text, size = 180, className = "" }: { text: string; size?:
     return <div className={`qr-preview ${className}`} style={{ width: size, height: size }} />
   }
 
+  const creditFontSize = size <= 80 ? 7.5 : size <= 160 ? 9.5 : 11
   return (
-    <div className={`real-qr-wrap ${className}`} style={{ width: size, height: size, display: "inline-block" }}>
-      <img src={dataUrl} alt="Scan to start order" style={{ width: "100%", height: "100%", display: "block", borderRadius: 8 }} />
+    <div className={`real-qr-wrap ${className}`} style={{ width: size, display: "inline-flex", flexDirection: "column", alignItems: "center" }}>
+      <img src={dataUrl} alt="Scan to start order" style={{ width: size, height: size, display: "block", borderRadius: 8 }} />
+      {showCredit && (
+        <div
+          className="qr-credit-text"
+          style={{
+            marginTop: size <= 80 ? 3 : 6,
+            fontSize: creditFontSize,
+            lineHeight: 1.2,
+            textAlign: "center",
+            fontWeight: 700,
+            color: "#334155",
+            letterSpacing: "0.01em",
+            width: "100%",
+          }}
+        >
+          made by Abdul Sameer ISE department
+        </div>
+      )}
     </div>
   )
 }
@@ -957,13 +975,13 @@ function QrPosterModal({
 
           {/* 2. Hero banner */}
           <div className="poster-hero">
-            <div className="poster-headline-badge">FAST SELF-SERVICE PRINTING</div>
+            <div className="poster-headline-badge">FAST SELF-SERVICE PRINTING · APP v1.0.7</div>
             <h1 className="poster-title">Scan this QR for Fast Printing</h1>
             <p className="poster-subtitle">Upload PDFs, docs, and photos directly from your phone — no app or signup required!</p>
           </div>
 
           {/* 3. Clean high-contrast App-Coloured CSS-Styled QR code */}
-          <div className="poster-qr-frame">
+          <div className="poster-qr-frame" style={{ paddingBottom: 24 }}>
             <RealQRCode text={studentUrl} size={240} />
             <div className="qr-scan-badge">SCAN TO PRINT</div>
           </div>
@@ -3702,7 +3720,8 @@ export default function App() {
     }
   }, [])
 
-  const studentUrl = typeof window !== "undefined"
+  const STUDENT_APP_VERSION = "1.0.7"
+  const rawStudentUrl = typeof window !== "undefined"
     ? ((import.meta as any).env?.VITE_STUDENT_APP_URL ||
        (window.location.hostname.includes("development.catalystserverless.in")
          ? "https://printbk-60074625517.development.catalystserverless.in/app/index.html"
@@ -3710,6 +3729,9 @@ export default function App() {
              ? "https://printbk-60074625517.catalystserverless.in/app/index.html"
              : `${window.location.origin}/app/index.html`)))
     : "https://printbk-60074625517.catalystserverless.in/app/index.html"
+  const studentUrl = rawStudentUrl.includes("?")
+    ? `${rawStudentUrl}&v=${STUDENT_APP_VERSION}`
+    : `${rawStudentUrl}?v=${STUDENT_APP_VERSION}`
 
   // Live polling feed
   const {

@@ -114,6 +114,10 @@ async function staffFetch(endpoint: string, options: RequestInit = {}): Promise<
     if (devId && !headers.has("X-Staff-Device-Id")) {
       headers.set("X-Staff-Device-Id", devId)
     }
+    const counterId = typeof localStorage !== "undefined" ? localStorage.getItem("printbk_counter_id") : null
+    if (counterId && !headers.has("X-Counter-Id")) {
+      headers.set("X-Counter-Id", counterId)
+    }
   } catch (_) {}
   if (typeof localStorage !== 'undefined' && localStorage.getItem("printbk_include_test") === "true") {
     headers.set("X-Include-Test", "true")
@@ -241,10 +245,11 @@ export async function approvePrintItem(
   printerMapping?: Record<string, string>
 ) {
   const deviceId = typeof localStorage !== "undefined" ? (localStorage.getItem(DEVICE_ID_KEY) || undefined) : undefined
+  const counterId = typeof localStorage !== "undefined" ? (localStorage.getItem("printbk_counter_id") || undefined) : undefined
   const res = await staffFetch(`/staff/items/${itemId}/approve-print`, {
     method: "POST",
-    body: (orderId || targetPrinter || printerMapping || deviceId)
-      ? JSON.stringify({ orderId, targetPrinter, printerMapping, device_id: deviceId })
+    body: (orderId || targetPrinter || printerMapping || deviceId || counterId)
+      ? JSON.stringify({ orderId, targetPrinter, printerMapping, device_id: deviceId, counterId })
       : undefined,
   })
   const data = await res.json()

@@ -907,9 +907,9 @@ export function Settings({ go }: { go: (screen: Screen) => void }) {
             lineHeight: 1.6,
           }}
         >
-          <b>PrintBK v1.0</b> &middot; {shopName} &middot; Bengaluru<br />
+          <b>PrintBK v1.0.7</b> &middot; {shopName} &middot; Bengaluru<br />
           Dedicated to all students and faculty across HKBK Institutions<br />
-          Engineered by Abdul Sameer &middot; Lead Engineer
+          made by Abdul Sameer · ISE Department
         </footer>
       </div>
     </main>

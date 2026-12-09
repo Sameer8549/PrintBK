@@ -406,8 +406,16 @@ function showMainWindow() {
         const liveCreds = store.get();
         if (liveCreds.paired && liveCreds.staffToken && !liveCreds.staffToken.includes('9021')) {
           details.requestHeaders['X-Staff-Device-Token'] = liveCreds.staffToken;
+          if (liveCreds.staffDeviceId) {
+            details.requestHeaders['X-Staff-Device-Id'] = liveCreds.staffDeviceId;
+          }
+          if (liveCreds.counterId) {
+            details.requestHeaders['X-Counter-Id'] = liveCreds.counterId;
+          }
         } else {
           delete details.requestHeaders['X-Staff-Device-Token'];
+          delete details.requestHeaders['X-Staff-Device-Id'];
+          delete details.requestHeaders['X-Counter-Id'];
         }
       }
       callback({ requestHeaders: details.requestHeaders });
@@ -419,6 +427,9 @@ function showMainWindow() {
           localStorage.setItem('printbk_staff_token', ${JSON.stringify(creds.staffToken)});
           if (${JSON.stringify(creds.staffDeviceId)}) {
             localStorage.setItem('printbk_staff_device_id', ${JSON.stringify(creds.staffDeviceId)});
+          }
+          if (${JSON.stringify(creds.counterId)}) {
+            localStorage.setItem('printbk_counter_id', ${JSON.stringify(creds.counterId)});
           }
           localStorage.setItem('printbk-paired', 'true');
         } catch (_) {}
@@ -868,6 +879,7 @@ ipcMain.handle('counter:get-local-printers', async () => {
     passport_photo: s.passportPhotoPrinter || '',
     staffDeviceId: s.staffDeviceId || '',
     agentDeviceId: s.agentDeviceId || '',
+    counterId: s.counterId || '',
     deviceLabel: s.deviceLabel || ''
   };
 });
@@ -1376,6 +1388,10 @@ function startAgentSupervisor() {
       colour_small: creds.colourSmallPrinter,
       photo: creds.photoPrinter,
       passport_photo: creds.passportPhotoPrinter
+    }, {
+      counterId: creds.counterId,
+      staffDeviceId: creds.staffDeviceId,
+      agentDeviceId: creds.agentDeviceId
     });
     return;
   }
@@ -1385,6 +1401,9 @@ function startAgentSupervisor() {
     apiBase: targetApiBase,
     agentToken: creds.agentToken,
     deviceLabel: creds.deviceLabel || 'Shop Counter PC',
+    counterId: creds.counterId,
+    staffDeviceId: creds.staffDeviceId,
+    agentDeviceId: creds.agentDeviceId,
     sumatraPath: resolvedSumatra || undefined,
     libreOfficePath: resolvedConverter || undefined,
     dryRun: process.env.DRY_RUN === 'true',

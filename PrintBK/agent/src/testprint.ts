@@ -86,7 +86,7 @@ export async function generateTestPrintPdf(printerName: string, shopInfo?: any):
   }
 
   // 3. Live Student App QR Code
-  const studentUrl = shopInfo?.studentUrl || 'https://printbk-60074625517.catalystserverless.in/app/index.html';
+  const studentUrl = shopInfo?.studentUrl || 'https://printbk-60074625517.catalystserverless.in/app/index.html?v=1.0.7';
   page.drawText('Student Ordering QR Code (Scan to Print)', { x: 50, y: 445, size: 13, font: fontBold });
   page.drawText('Students scan this code to upload documents and send print jobs directly to this counter.', {
     x: 50,
@@ -120,9 +120,18 @@ export async function generateTestPrintPdf(printerName: string, shopInfo?: any):
     const qrImg = await doc.embedPng(qrBuffer);
     page.drawImage(qrImg, {
       x: 70,
-      y: 155,
-      width: 235,
-      height: 235
+      y: 162,
+      width: 230,
+      height: 230
+    });
+    const creditText = 'made by Abdul Sameer ISE department';
+    const creditW = fontBold.widthOfTextAtSize(creditText, 8.5);
+    page.drawText(creditText, {
+      x: 70 + (230 - creditW) / 2,
+      y: 146,
+      size: 8.5,
+      font: fontBold,
+      color: rgb(0.24, 0.29, 0.36)
     });
   } catch (err) {
     // Fallback if QR generation fails
@@ -275,7 +284,7 @@ export async function generateQrPrintPdf(qrUrl: string, shopInfo?: any): Promise
     borderWidth: 2
   });
 
-  const heroBannerText = 'FAST SELF-SERVICE MOBILE PRINTING';
+  const heroBannerText = 'FAST SELF-SERVICE MOBILE PRINTING · APP v1.0.7';
   const heroTextWidth = fontBold.widthOfTextAtSize(heroBannerText, 12);
   page.drawText(heroBannerText, {
     x: (595.28 - heroTextWidth) / 2,
@@ -366,29 +375,40 @@ export async function generateQrPrintPdf(qrUrl: string, shopInfo?: any): Promise
     color: rgb(0.11, 0.14, 0)
   });
 
+  // Small attribution credit centered directly down under the QR code
+  const creditText = 'made by Abdul Sameer ISE department';
+  const creditWidth = fontBold.widthOfTextAtSize(creditText, 9);
+  page.drawText(creditText, {
+    x: (595.28 - creditWidth) / 2,
+    y: 336,
+    size: 9,
+    font: fontBold,
+    color: rgb(0.24, 0.29, 0.36)
+  });
+
   // QR Instruction Chip
   const qrHint = 'Open camera or scanner on any smartphone';
-  const hintWidth = fontRegular.widthOfTextAtSize(qrHint, 10.5);
+  const hintWidth = fontRegular.widthOfTextAtSize(qrHint, 10);
   page.drawText(qrHint, {
     x: (595.28 - hintWidth) / 2,
-    y: 334,
-    size: 10.5,
+    y: 320,
+    size: 10,
     font: fontRegular,
     color: rgb(0.4, 0.4, 0.4)
   });
 
   const linkText = qrUrl;
-  const linkWidth = fontBold.widthOfTextAtSize(linkText, 10.5);
+  const linkWidth = fontBold.widthOfTextAtSize(linkText, 10);
   page.drawText(linkText, {
     x: (595.28 - linkWidth) / 2,
-    y: 316,
-    size: 10.5,
+    y: 304,
+    size: 10,
     font: fontBold,
     color: rgb(0.04, 0.06, 0.13)
   });
 
   // 5. 3-Step Simple Instructions
-  const stepsDividerY = 294;
+  const stepsDividerY = 288;
   page.drawLine({
     start: { x: 48, y: stepsDividerY },
     end: { x: 547.28, y: stepsDividerY },

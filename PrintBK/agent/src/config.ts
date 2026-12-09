@@ -8,6 +8,9 @@ export interface AgentConfig {
   encryptedToken?: string;
   agentSetupCode: string;
   deviceLabel: string;
+  counterId?: string;
+  staffDeviceId?: string;
+  agentDeviceId?: string;
   shopId?: string;
   paired?: boolean;
   dryRun: boolean;
@@ -99,21 +102,28 @@ export function loadConfig(cliArgs: string[] = process.argv.slice(2)): AgentConf
     if (cliArgs[i] === '--setup-code' && cliArgs[i + 1]) codeCli = cliArgs[i + 1];
   }
 
+  const isSupervised = process.env.DESKTOP_SUPERVISED === 'true';
+  // Authoritative supervised Electron env credentials MUST override any stale agent-config.json on disk
+  // so re-pairing or switching servers never leaves the child agent talking with an old token/gateway.
   const merged: AgentConfig = {
     ...DEFAULT_CONFIG,
     ...fileConfig,
     printerProfiles: {
-      bw: process.env.BW_PRINTER || fileConfig.printerProfiles?.bw || DEFAULT_CONFIG.printerProfiles.bw || '',
-      bw_small: process.env.BW_SMALL_PRINTER || fileConfig.printerProfiles?.bw_small || DEFAULT_CONFIG.printerProfiles.bw_small || '',
-      colour: process.env.COLOUR_PRINTER || fileConfig.printerProfiles?.colour || DEFAULT_CONFIG.printerProfiles.colour || '',
-      colour_small: process.env.COLOUR_SMALL_PRINTER || fileConfig.printerProfiles?.colour_small || DEFAULT_CONFIG.printerProfiles.colour_small || '',
-      photo: process.env.PHOTO_PRINTER || fileConfig.printerProfiles?.photo || DEFAULT_CONFIG.printerProfiles.photo || '',
-      passport_photo: process.env.PASSPORT_PHOTO_PRINTER || fileConfig.printerProfiles?.passport_photo || DEFAULT_CONFIG.printerProfiles.passport_photo || ''
+      bw: (isSupervised ? process.env.BW_PRINTER : undefined) || fileConfig.printerProfiles?.bw || process.env.BW_PRINTER || DEFAULT_CONFIG.printerProfiles.bw || '',
+      bw_small: (isSupervised ? process.env.BW_SMALL_PRINTER : undefined) || fileConfig.printerProfiles?.bw_small || process.env.BW_SMALL_PRINTER || DEFAULT_CONFIG.printerProfiles.bw_small || '',
+      colour: (isSupervised ? process.env.COLOUR_PRINTER : undefined) || fileConfig.printerProfiles?.colour || process.env.COLOUR_PRINTER || DEFAULT_CONFIG.printerProfiles.colour || '',
+      colour_small: (isSupervised ? process.env.COLOUR_SMALL_PRINTER : undefined) || fileConfig.printerProfiles?.colour_small || process.env.COLOUR_SMALL_PRINTER || DEFAULT_CONFIG.printerProfiles.colour_small || '',
+      photo: (isSupervised ? process.env.PHOTO_PRINTER : undefined) || fileConfig.printerProfiles?.photo || process.env.PHOTO_PRINTER || DEFAULT_CONFIG.printerProfiles.photo || '',
+      passport_photo: (isSupervised ? process.env.PASSPORT_PHOTO_PRINTER : undefined) || fileConfig.printerProfiles?.passport_photo || process.env.PASSPORT_PHOTO_PRINTER || DEFAULT_CONFIG.printerProfiles.passport_photo || ''
     },
-    agentToken: tokenCli || resolvedToken,
-    paired: fileConfig.paired !== undefined ? fileConfig.paired : Boolean(tokenCli || resolvedToken),
-    dryRun: dryRunCli || fileConfig.dryRun || DEFAULT_CONFIG.dryRun,
-    apiBase: apiBaseCli || fileConfig.apiBase || DEFAULT_CONFIG.apiBase,
+    agentToken: tokenCli || (isSupervised && process.env.AGENT_TOKEN) || resolvedToken,
+    paired: fileConfig.paired !== undefined ? fileConfig.paired : Boolean(tokenCli || process.env.AGENT_TOKEN || resolvedToken),
+    dryRun: dryRunCli || Boolean(fileConfig.dryRun) || DEFAULT_CONFIG.dryRun,
+    apiBase: apiBaseCli || (isSupervised && process.env.API_BASE) || fileConfig.apiBase || DEFAULT_CONFIG.apiBase,
+    deviceLabel: (isSupervised && process.env.AGENT_LABEL) || fileConfig.deviceLabel || DEFAULT_CONFIG.deviceLabel,
+    counterId: (isSupervised && process.env.COUNTER_ID) || process.env.COUNTER_ID || fileConfig.counterId || '',
+    staffDeviceId: (isSupervised && process.env.STAFF_DEVICE_ID) || process.env.STAFF_DEVICE_ID || fileConfig.staffDeviceId || '',
+    agentDeviceId: (isSupervised && process.env.AGENT_DEVICE_ID) || process.env.AGENT_DEVICE_ID || fileConfig.agentDeviceId || '',
     agentSetupCode: codeCli || fileConfig.agentSetupCode || DEFAULT_CONFIG.agentSetupCode
   };
 

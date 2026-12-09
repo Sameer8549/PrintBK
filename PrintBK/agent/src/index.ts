@@ -244,11 +244,15 @@ class PrintAgentDaemon {
   }
 
   private get authHeaders(): Record<string, string> {
-    return {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Agent-Token': this.config.agentToken,
       'X-Agent-Device-Token': this.config.agentToken
     };
+    if (this.config.agentDeviceId) headers['X-Agent-Device-Id'] = this.config.agentDeviceId;
+    if (this.config.counterId) headers['X-Counter-Id'] = this.config.counterId;
+    if (this.config.staffDeviceId) headers['X-Staff-Device-Id'] = this.config.staffDeviceId;
+    return headers;
   }
 
   public async start(): Promise<void> {
@@ -418,6 +422,9 @@ class PrintAgentDaemon {
         headers: this.authHeaders,
         body: JSON.stringify({
           label: this.config.deviceLabel,
+          deviceId: this.config.agentDeviceId || undefined,
+          counterId: this.config.counterId || undefined,
+          staffDeviceId: this.config.staffDeviceId || undefined,
           printers
         })
       });
@@ -509,8 +516,8 @@ class PrintAgentDaemon {
           if (this.shopSettings?.open === false) {
             waitMs = 120000; // Shop closed: check at most every 2m
           } else {
-            // Active shop idle: 400ms right after activity, 800ms steady-state (Counter IPC wakes in <5ms)
-            waitMs = emptyCycles <= 3 ? 400 : 800;
+            // Active shop idle: 300ms right after activity, 600ms steady-state (Counter IPC wakes in <5ms)
+            waitMs = emptyCycles <= 4 ? 300 : 600;
           }
         }
       } catch (err: any) {
@@ -681,7 +688,7 @@ class PrintAgentDaemon {
         || discovered[0]?.name
         || '';
     }
-    const qrUrl = `${this.config.apiBase.replace('/server/api', '')}/app/index.html`;
+    const qrUrl = `${this.config.apiBase.replace('/server/api', '')}/app/index.html?v=1.0.7`;
 
     console.log(`[Agent] Generating Print Your QR sign for ${printerName || 'Default Printer'}...`);
 

@@ -39,6 +39,10 @@ function parseCookies(req) {
 
 function esc(str) { return String(str ?? '').replace(/'/g, "''"); }
 function nowSec() { return Math.floor(Date.now() / 1000); }
+function extractCounterIdFromLabel(label) {
+  const m = String(label || '').match(/\[COUNTER:([^:\]]+)/);
+  return m ? m[1] : '';
+}
 
 function getCatalystApp(req) {
   try {
@@ -99,7 +103,11 @@ async function authenticateStaff(req, res, next) {
   // 1. Check legacy STAFF_TOKEN bypass
   const masterStaffToken = process.env.STAFF_TOKEN;
   if (masterStaffToken && timingSafeCompare(deviceToken, masterStaffToken)) {
-    req.staffDevice = { id: 'master', label: 'Admin Terminal' };
+    req.staffDevice = {
+      id: String(req.headers['x-staff-device-id'] || 'master'),
+      label: 'Admin Terminal',
+      counterId: String(req.headers['x-counter-id'] || '')
+    };
     return next();
   }
 
@@ -118,7 +126,11 @@ async function authenticateStaff(req, res, next) {
   ].filter(c => c && !c.includes('9021'));
   const tokenUpper = String(deviceToken || '').toUpperCase();
   if (candidateStaffCodes.some(c => timingSafeCompare(deviceToken, c) || timingSafeCompare(tokenUpper, c.toUpperCase()))) {
-    req.staffDevice = { id: 'setup-pass', label: 'Counter PC' };
+    req.staffDevice = {
+      id: String(req.headers['x-staff-device-id'] || 'setup-pass'),
+      label: 'Counter PC',
+      counterId: String(req.headers['x-counter-id'] || '')
+    };
     return next();
   }
 
@@ -140,7 +152,12 @@ async function authenticateStaff(req, res, next) {
         ).catch(() => {});
       }
     }
-    req.staffDevice = { id: String(cachedStaff.id || tokenHash.slice(0, 8)), label: cachedStaff.label || 'Counter PC' };
+    const resolvedCounterId = String(cachedStaff.counter_id || extractCounterIdFromLabel(cachedStaff.label) || req.headers['x-counter-id'] || '');
+    req.staffDevice = {
+      id: String(cachedStaff.id || tokenHash.slice(0, 8)),
+      label: cachedStaff.label || 'Counter PC',
+      counterId: resolvedCounterId
+    };
     return next();
   }
 
@@ -156,8 +173,10 @@ async function authenticateStaff(req, res, next) {
       if (rows && rows.length > 0) {
         const dev = rows[0].staff_devices;
         const isRevoked = dev.revoked === true || String(dev.revoked) === 'true';
+        const resolvedCounterId = extractCounterIdFromLabel(dev.label) || String(req.headers['x-counter-id'] || '');
         memStaffDevices.set(tokenHash, {
           id: String(dev.ROWID || tokenHash.slice(0, 8)),
+          counter_id: resolvedCounterId,
           label: dev.label || 'Counter PC',
           revoked: isRevoked,
           cachedAt: now,
@@ -173,7 +192,11 @@ async function authenticateStaff(req, res, next) {
           `UPDATE staff_devices SET last_seen_at = ${now} WHERE token_hash = '${tokenHash}'`
         ).catch(() => {});
 
-        req.staffDevice = { id: String(dev.ROWID || tokenHash.slice(0, 8)), label: dev.label || 'Counter PC' };
+        req.staffDevice = {
+          id: String(dev.ROWID || tokenHash.slice(0, 8)),
+          label: dev.label || 'Counter PC',
+          counterId: resolvedCounterId
+        };
         return next();
       }
     }
@@ -188,7 +211,12 @@ async function authenticateStaff(req, res, next) {
       return res.status(403).json({ error: 'Device access has been revoked' });
     }
     memDev.last_seen_at = nowSec();
-    req.staffDevice = { id: memDev.id, label: memDev.label };
+    const resolvedCounterId = String(memDev.counter_id || extractCounterIdFromLabel(memDev.label) || req.headers['x-counter-id'] || '');
+    req.staffDevice = {
+      id: memDev.id,
+      label: memDev.label,
+      counterId: resolvedCounterId
+    };
     return next();
   }
 
@@ -970,7 +998,17 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
     let itemStatus = itemRecord?.status || 'ready_to_print';
     let kind = itemRecord?.kind || 'document_bw';
 
-    if (['sending', 'printing', 'printed'].includes(itemStatus)) {
+    const activeStaleCutoff = now - 45;
+    let hasLiveActiveJob = false;
+    for (const pj of memPrintJobs.values()) {
+      if ((pj.item_id === itemId || pj.itemId === itemId) && ['queued', 'sending', 'printing'].includes(pj.status)) {
+        if (Number(pj.updated_at || pj.created_at || 0) >= activeStaleCutoff) {
+          hasLiveActiveJob = true;
+          break;
+        }
+      }
+    }
+    if (itemStatus === 'printed' || (['sending', 'printing'].includes(itemStatus) && hasLiveActiveJob)) {
       return res.status(409).json({ error: `Item is already in status '${itemStatus}'` });
     }
 
@@ -1071,36 +1109,57 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
       } catch (_) {}
     }
 
-    // 3. From order basket typedItems (if not yet in database)
+    // 3. Fallback from order basket typedItems ONLY for items not already in order_items
+    // (POST /orders stores order_items with UUIDs while typedItems uses spec IDs, so deduplicate by fileId/cloudId/kind!)
     let b = {};
     try { b = typeof order.basket === 'string' ? JSON.parse(order.basket || '{}') : (order.basket || {}); } catch (_) {}
     const typedItems = Array.isArray(b.typedItems) ? b.typedItems : [];
 
+    const existingSignatures = new Set();
+    for (const ex of orderItemsMap.values()) {
+      try {
+        const ep = typeof ex.payload === 'string' ? JSON.parse(ex.payload || '{}') : (ex.payload || {});
+        if (ep.cloudId) existingSignatures.add(`cid:${ep.cloudId}`);
+        if (ep.fileId) existingSignatures.add(`fid:${ep.fileId}`);
+        const refs = typeof ex.file_refs === 'string' ? JSON.parse(ex.file_refs || '[]') : (ex.file_refs || []);
+        for (const rf of (Array.isArray(refs) ? refs : [])) {
+          if (rf) existingSignatures.add(`ref:${rf}`);
+        }
+      } catch (_) {}
+    }
+
     for (const matched of typedItems) {
       if (!matched.id) continue;
-      if (!orderItemsMap.has(matched.id)) {
-        const fileRefList = matched.specifications?.fileId
-          ? [matched.specifications.fileId]
-          : (matched.cloudId ? [matched.cloudId] : (matched.specifications?.cloudId ? [matched.specifications.cloudId] : []));
-        const newItem = {
-          id: matched.id,
-          order_id: orderId,
-          order_number: order.order_number,
-          kind: matched.type || 'document_bw',
-          status: 'sending',
-          payload: JSON.stringify(matched.specifications || {}),
-          file_refs: JSON.stringify(fileRefList),
-          printer_role: matched.type?.includes('photo') ? 'photo' : (matched.type?.includes('colour') ? 'colour' : 'bw')
-        };
-        orderItemsMap.set(matched.id, newItem);
-        memOrderItems.set(matched.id, newItem);
-        if (zcql) {
-          const payloadStr = esc(newItem.payload);
-          const fileRefsStr = esc(newItem.file_refs);
-          await zcql.executeZCQLQuery(
-            `INSERT INTO order_items (id, order_id, kind, status, payload, price, file_refs, printer_role, created_at) VALUES ('${matched.id}', '${orderId}', '${newItem.kind}', 'sending', '${payloadStr}', ${Number(matched.computedPricing?.lineTotal || 0)}, '${fileRefsStr}', '${newItem.printer_role}', ${now})`
-          ).catch(() => {});
-        }
+      if (orderItemsMap.has(matched.id)) continue;
+      const mCid = matched.specifications?.cloudId || matched.cloudId;
+      const mFid = matched.specifications?.fileId;
+      if ((mCid && (existingSignatures.has(`cid:${mCid}`) || existingSignatures.has(`ref:${mCid}`))) ||
+          (mFid && (existingSignatures.has(`fid:${mFid}`) || existingSignatures.has(`ref:${mFid}`))) ||
+          (orderItemsMap.size > 0 && !mCid && !mFid)) {
+        continue;
+      }
+
+      const fileRefList = mCid
+        ? [mCid]
+        : (mFid ? [mFid] : []);
+      const newItem = {
+        id: matched.id,
+        order_id: orderId,
+        order_number: order.order_number,
+        kind: matched.type || 'document_bw',
+        status: 'sending',
+        payload: JSON.stringify(matched.specifications || {}),
+        file_refs: JSON.stringify(fileRefList),
+        printer_role: matched.type?.includes('photo') ? 'photo' : (matched.type?.includes('colour') ? 'colour' : 'bw')
+      };
+      orderItemsMap.set(matched.id, newItem);
+      memOrderItems.set(matched.id, newItem);
+      if (zcql) {
+        const payloadStr = esc(newItem.payload);
+        const fileRefsStr = esc(newItem.file_refs);
+        await zcql.executeZCQLQuery(
+          `INSERT INTO order_items (id, order_id, kind, status, payload, price, file_refs, printer_role, created_at) VALUES ('${matched.id}', '${orderId}', '${newItem.kind}', 'sending', '${payloadStr}', ${Number(matched.computedPricing?.lineTotal || 0)}, '${fileRefsStr}', '${newItem.printer_role}', ${now})`
+        ).catch(() => {});
       }
     }
 
@@ -1236,6 +1295,28 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         itemTargetPrinter = '';
       }
 
+      const approvingCounterId = String(req.staffDevice?.counterId || req.body?.counterId || req.headers?.['x-counter-id'] || '').trim();
+      const approvingStaffDeviceId = String(req.body?.device_id || req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
+      const printerRec = itemTargetPrinter && global.__printbk_printers ? global.__printbk_printers.get(itemTargetPrinter) : null;
+      const approvingCounterOwnsPrinter = Boolean(
+        approvingCounterId && printerRec && (
+          printerRec.ownersByCounter?.[approvingCounterId] ||
+          printerRec.ownerCounterId === approvingCounterId
+        )
+      );
+      let targetCounterId = approvingCounterId;
+      let targetAgentId = approvingCounterId ? (global.__printbk_paired_counters?.get(approvingCounterId)?.agent_device_id || '') : '';
+      if (printerRec && !approvingCounterOwnsPrinter) {
+        const ownerC = String(printerRec.ownerCounterId || '').trim();
+        const ownerFresh = now - Number(printerRec.last_seen || 0) < 90;
+        if (ownerC && ownerC !== approvingCounterId && ownerFresh) {
+          targetCounterId = ownerC;
+          targetAgentId = printerRec.ownerAgentId || '';
+        } else if (!targetCounterId && printerRec.ownerAgentId) {
+          targetAgentId = printerRec.ownerAgentId;
+        }
+      }
+
       const printJobId = crypto.randomUUID();
       const jobRecord = {
         id: printJobId,
@@ -1246,6 +1327,9 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         pages_done: 0,
         pages_total: 1,
         printer: itemTargetPrinter,
+        targetCounterId,
+        targetAgentId,
+        targetStaffDeviceId: approvingStaffDeviceId,
         created_at: now,
         updated_at: now
       };
@@ -1320,7 +1404,7 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
   }
 });
 
-// C. Retry Print Item (Allowed when failed)
+// C. Retry Print Item (Allowed when failed or stale sending)
 router.post(['/items/:id/retry-print', '/items/:id/retry'], async (req, res) => {
   try {
     const catalystApp = getCatalystApp(req);
@@ -1328,30 +1412,54 @@ router.post(['/items/:id/retry-print', '/items/:id/retry'], async (req, res) => 
     const itemId = req.params.id;
     const now = nowSec();
 
+    let prevJob = null;
+    for (const pj of memPrintJobs.values()) {
+      if ((pj.item_id === itemId || pj.itemId === itemId) && (!prevJob || Number(pj.created_at || 0) >= Number(prevJob.created_at || 0))) {
+        prevJob = pj;
+      }
+    }
+    const retryCounterId = String(req.staffDevice?.counterId || req.body?.counterId || req.headers?.['x-counter-id'] || prevJob?.targetCounterId || '').trim();
+    const retryPrinter = String(req.body?.targetPrinter || req.body?.printerName || prevJob?.printer || '').trim();
+    const retryAgentId = retryCounterId
+      ? (global.__printbk_paired_counters?.get(retryCounterId)?.agent_device_id || prevJob?.targetAgentId || '')
+      : (prevJob?.targetAgentId || '');
+
     const printJobId = crypto.randomUUID();
+    const nextAttempt = Number(prevJob?.attempt || 1) + 1;
     memPrintJobs.set(printJobId, {
       id: printJobId,
       item_id: itemId,
       itemId: itemId,
-      attempt: 2,
+      attempt: nextAttempt,
       status: 'queued',
       pages_done: 0,
       pages_total: 1,
+      printer: retryPrinter,
+      targetCounterId: retryCounterId,
+      targetAgentId: retryAgentId,
+      targetStaffDeviceId: String(req.headers?.['x-staff-device-id'] || req.staffDevice?.id || prevJob?.targetStaffDeviceId || ''),
       created_at: now,
       updated_at: now
     });
+    if (global.__printbk_epochs) {
+      global.__printbk_epochs._jobsDirty = true;
+    }
 
     const it = memOrderItems.get(itemId);
     if (it) it.status = 'sending';
 
     if (zcql) {
       await zcql.executeZCQLQuery(
-        `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemId)}', 2, 'queued', 0, 1, ${now}, ${now})`
+        `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, printer, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemId)}', ${nextAttempt}, 'queued', 0, 1, '${esc(retryPrinter)}', ${now}, ${now})`
       ).catch(() => {});
       await zcql.executeZCQLQuery(`UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemId)}'`).catch(() => {});
     }
 
-    res.json({ ok: true, itemId, status: 'sending' });
+    if (global.__printbk_invalidateCachedQueue) {
+      await global.__printbk_invalidateCachedQueue(catalystApp, 'all').catch(() => {});
+    }
+
+    res.json({ ok: true, itemId, status: 'sending', printJobId, printer: retryPrinter, targetCounterId: retryCounterId });
   } catch (err) {
     res.status(500).json({ error: 'Failed to retry print: ' + err.message });
   }

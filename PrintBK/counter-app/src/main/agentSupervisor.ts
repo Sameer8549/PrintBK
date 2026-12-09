@@ -19,6 +19,9 @@ export interface AgentSupervisorOptions {
   apiBase: string;
   agentToken: string;
   deviceLabel: string;
+  counterId?: string;
+  staffDeviceId?: string;
+  agentDeviceId?: string;
   sumatraPath?: string;
   libreOfficePath?: string;
   dryRun?: boolean;
@@ -67,10 +70,19 @@ export class AgentSupervisor extends EventEmitter {
     return this.status;
   }
 
-  public updateCredentials(token: string, label?: string, apiBase?: string, printers?: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string }): void {
+  public updateCredentials(
+    token: string,
+    label?: string,
+    apiBase?: string,
+    printers?: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string },
+    ids?: { counterId?: string; staffDeviceId?: string; agentDeviceId?: string }
+  ): void {
     this.options.agentToken = token;
     if (label) this.options.deviceLabel = label;
     if (apiBase) this.options.apiBase = apiBase;
+    if (ids?.counterId !== undefined) this.options.counterId = ids.counterId;
+    if (ids?.staffDeviceId !== undefined) this.options.staffDeviceId = ids.staffDeviceId;
+    if (ids?.agentDeviceId !== undefined) this.options.agentDeviceId = ids.agentDeviceId;
     if (printers) {
       if (printers.bw !== undefined) this.options.bwPrinter = printers.bw;
       if (printers.bw_small !== undefined) this.options.bwSmallPrinter = printers.bw_small;
@@ -216,6 +228,10 @@ export class AgentSupervisor extends EventEmitter {
       ELECTRON_RUN_AS_NODE: '1',
       DESKTOP_SUPERVISED: 'true'
     };
+
+    if (this.options.counterId) env.COUNTER_ID = this.options.counterId;
+    if (this.options.staffDeviceId) env.STAFF_DEVICE_ID = this.options.staffDeviceId;
+    if (this.options.agentDeviceId) env.AGENT_DEVICE_ID = this.options.agentDeviceId;
 
     if (this.options.bwPrinter) env.BW_PRINTER = this.options.bwPrinter;
     if (this.options.bwSmallPrinter) env.BW_SMALL_PRINTER = this.options.bwSmallPrinter;
