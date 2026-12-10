@@ -577,9 +577,12 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
       return true;
     };
 
-    // 0. Auto-Unstick Stale Leases (if an agent died mid-'sending' or 'preparing_active', recover automatically)
+    // 0. Auto-Unstick Stale Leases (if an agent died mid-'sending', 'printing', or 'preparing_active', recover automatically)
     for (const j of memPrintJobs.values()) {
-      if (j.status === 'sending' && (now - Number(j.updated_at || j.created_at || 0) >= 45)) {
+      const staleAge = now - Number(j.updated_at || j.created_at || 0);
+      const isStaleSending = j.status === 'sending' && staleAge >= 45;
+      const isStalePrinting = j.status === 'printing' && staleAge >= 180;
+      if (isStaleSending || isStalePrinting) {
         const nextAttempt = Number(j.attempt || 1) + 1;
         if (nextAttempt <= 3) {
           j.status = 'queued';
@@ -588,11 +591,13 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
           j.leasedCounterId = null;
           j.updated_at = now;
           const it = memOrderItems.get(j.item_id || j.itemId);
-          if (it && it.status === 'sending') it.status = 'ready_to_print';
+          if (it && (it.status === 'sending' || it.status === 'printing')) it.status = 'ready_to_print';
         } else {
           j.status = 'failed';
           j.error_code = 'LEASE_TIMEOUT';
-          j.error_message = 'Counter agent did not acknowledge job in time';
+          j.error_message = isStalePrinting
+            ? 'Print spooler stalled mid-printing and timed out'
+            : 'Counter agent did not acknowledge job in time';
           j.updated_at = now;
           const it = memOrderItems.get(j.item_id || j.itemId);
           if (it) it.status = 'failed';

@@ -151,7 +151,7 @@ async function runUnitTests() {
   assert.deepStrictEqual(docDoubleExpanded[1].pagesList, [4, 5]);
   const d0Pdf = await PDFDocument.load(docDoubleExpanded[0].pdfBytes);
   const d1Pdf = await PDFDocument.load(docDoubleExpanded[1].pdfBytes);
-  assert.strictEqual(d0Pdf.getPageCount(), 4, 'File 1 (3p 2-2) pads back face cleanly without blending File 2');
+  assert.strictEqual(d0Pdf.getPageCount(), 3, 'File 1 (3p 2-2) stays strictly 3 pages with zero trailing white waste page');
   assert.strictEqual(d1Pdf.getPageCount(), 2, 'File 2 (2p 2-2) stays strictly in its own job');
 
   // 6B: Merged Document 1-1 Single (File1 = 3p [1..3], File2 = 2p [4..5], separatorPages = [])
@@ -169,7 +169,7 @@ async function runUnitTests() {
   assert.strictEqual((await PDFDocument.load(docSingleExpanded[0].pdfBytes)).getPageCount(), 3);
   assert.strictEqual((await PDFDocument.load(docSingleExpanded[1].pdfBytes)).getPageCount(), 2);
 
-  // 6C: Report / Batch multi-file (3p 2-2 + 2p 2-2 same role/duplex must NOT merge back into one PDF)
+  // 6C: Report / Batch multi-file (3p 2-2 x2 copies + 2p 2-2 same role/duplex must isolate copies & files with zero white pages)
   const fA = await PDFDocument.create();
   for (let p = 0; p < 3; p++) fA.addPage([595, 842]);
   const fB = await PDFDocument.create();
@@ -177,10 +177,50 @@ async function runUnitTests() {
   const pA = await processDocumentLayout(await fA.save(), { colorMode: 'bw', sided: 'double', copies: 2 });
   const pB = await processDocumentLayout(await fB.save(), { colorMode: 'bw', sided: 'double', copies: 1 });
   const batchExpanded = await expandAndMergePdfParts([...pA.parts, ...pB.parts], 300, { insertSeparatorBetweenParts: false });
-  assert.strictEqual(batchExpanded.length, 2, 'Distinct Report/Batch files must stay isolated even when role+duplex match');
-  assert.strictEqual((await PDFDocument.load(batchExpanded[0].pdfBytes)).getPageCount(), 8, 'File A 2 copies x (3p + 1 back pad) = 8 pages');
-  assert.strictEqual((await PDFDocument.load(batchExpanded[1].pdfBytes)).getPageCount(), 2, 'File B remains completely separate 2-page job');
-  console.log('  ✓ Multi-file Document & Report isolation verified across 2-2 Back-to-Back and 1-1 Single');
+  assert.strictEqual(batchExpanded.length, 3, 'Odd-page duplex copies + File B isolate into 3 clean StartDoc/EndDoc jobs with zero white pages');
+  assert.strictEqual((await PDFDocument.load(batchExpanded[0].pdfBytes)).getPageCount(), 3, 'File A copy 1 stays 3p');
+  assert.strictEqual((await PDFDocument.load(batchExpanded[1].pdfBytes)).getPageCount(), 3, 'File A copy 2 stays 3p');
+  assert.strictEqual((await PDFDocument.load(batchExpanded[2].pdfBytes)).getPageCount(), 2, 'File B remains completely separate 2-page job');
+
+  // Test 7: A4 Paper Photo routing (B&W -> bw role, Colour -> photo role; 4x6 Passport -> photo role)
+  console.log('Test 7: A4 Photo B&W vs Colour routing and Custom Range filtering...');
+  const singlePhotoPdf = await PDFDocument.create();
+  singlePhotoPdf.addPage([595.28, 841.89]);
+  const singlePhotoBytes = await singlePhotoPdf.save();
+
+  const a4BwRes = await processDocumentLayout(singlePhotoBytes, {
+    kind: 'photo',
+    paper: 'A4',
+    photoLayout: 'a4_sheet',
+    colorMode: 'bw',
+  } as any);
+  assert.strictEqual(a4BwRes.parts[0].role, 'bw', 'A4 B&W photo must route to bw role, not colour/photo');
+
+  const a4BwMixedRes = await processDocumentLayout(singlePhotoBytes, {
+    kind: 'photo',
+    paper: 'A4',
+    photoLayout: 'a4_sheet',
+    colorMode: 'bw',
+    orientation: 'portrait',
+  } as any);
+  assert.strictEqual(a4BwMixedRes.parts[0].role, 'bw', 'A4 B&W photo slow-path must also route strictly to bw role');
+
+  const a4ColRes = await processDocumentLayout(singlePhotoBytes, {
+    kind: 'photo',
+    paper: 'A4',
+    photoLayout: 'a4_sheet',
+    colorMode: 'colour',
+  } as any);
+  assert.strictEqual(a4ColRes.parts[0].role, 'photo', 'A4 Colour photo routes to photo/colour role');
+
+  const rangeRes = await processDocumentLayout(mergedBytes, {
+    colorMode: 'bw',
+    sided: 'double',
+    range: '1-3',
+  });
+  assert.strictEqual(rangeRes.totalPages, 3, 'Custom range 1-3 on 5p doc prints only 3 pages with zero trailing white page');
+  assert.strictEqual((await PDFDocument.load(rangeRes.parts[0].pdfBytes)).getPageCount(), 3);
+  console.log('  ✓ Multi-file Document & Report isolation, A4 B&W routing, and Custom Range verified');
 
   console.log('\n🎉 All Agent Unit Tests passed successfully!\n');
 }

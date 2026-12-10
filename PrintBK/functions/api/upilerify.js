@@ -356,11 +356,31 @@ function buildUpilerifyRouter(deps) {
           const itemId = crypto.randomUUID();
           item.id = itemId;
           const kind = item.type;
-          const targetFile = (req.body.files || []).find(f => f.id === item.specifications?.fileId);
-          const resolvedCloudId = targetFile?.cloudId || item.specifications?.cloudId;
-          if (resolvedCloudId && item.specifications) item.specifications.cloudId = resolvedCloudId;
-          const rawFileRefs = resolvedCloudId ? [resolvedCloudId] : (item.specifications?.fileId ? [item.specifications.fileId] : []);
-          const printerRole = kind.includes('colour') ? 'colour' : (kind.includes('photo') ? 'photo' : (kind.includes('bw') ? 'bw' : 'none'));
+          const reqFiles = Array.isArray(req.body.files) ? req.body.files : [];
+          const specFiles = Array.isArray(item.specifications?.files) ? item.specifications.files : null;
+          let rawFileRefs = [];
+          if (specFiles && specFiles.length > 0) {
+            for (const sf of specFiles) {
+              const matchedReq = reqFiles.find(f => f.id === sf.fileId || (sf.cloudId && f.cloudId === sf.cloudId));
+              const cId = matchedReq?.cloudId || sf.cloudId || sf.fileId;
+              if (cId) {
+                sf.cloudId = cId;
+                rawFileRefs.push(cId);
+              }
+            }
+            if (rawFileRefs.length > 0 && item.specifications) {
+              item.specifications.cloudId = rawFileRefs[0];
+            }
+          } else {
+            const targetFile = reqFiles.find(f => f.id === item.specifications?.fileId) || reqFiles[0];
+            const resolvedCloudId = targetFile?.cloudId || item.specifications?.cloudId || reqFiles[0]?.cloudId;
+            if (resolvedCloudId && item.specifications) item.specifications.cloudId = resolvedCloudId;
+            rawFileRefs = resolvedCloudId ? [resolvedCloudId] : (item.specifications?.fileId ? [item.specifications.fileId] : []);
+          }
+          const spPaper = String(item.specifications?.paper || item.specifications?.size || '').toLowerCase();
+          const spColor = String(item.specifications?.colorMode || item.specifications?.colourMode || '').toLowerCase();
+          const isBwA4PhotoItem = kind.includes('photo') && spPaper !== '4x6' && spPaper !== 'passport' && (spColor === 'bw' || spColor.includes('b&w'));
+          const printerRole = kind.includes('colour') ? 'colour' : (isBwA4PhotoItem ? 'bw' : (kind.includes('photo') ? 'photo' : (kind.includes('bw') ? 'bw' : 'none')));
 
           const itemRecord = {
             id: itemId,

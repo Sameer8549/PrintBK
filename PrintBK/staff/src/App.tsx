@@ -29,7 +29,7 @@ import {
 } from "./api/client"
 import { useStaffLive, LiveItem, LivePrinter, LiveShop, LiveRecentlyPrinted } from "./api/useStaffLive"
 import { downloadQrPdf, previewQrPdf } from "./qrPosterPdf"
-import { downloadStaffReceiptPdf, computeStapleSheetMetrics, downloadFullReportsForJob } from "./staffReceiptPdf"
+import { downloadStaffReceiptPdf, computeStapleSheetMetrics, downloadFullReportsForJob, resolveStaffSelectedPagesCount } from "./staffReceiptPdf"
 import { DownloadPage } from "./DownloadPage"
 
 export type Payment = "paid" | "upi" | "cash_due" | "cash_collected"
@@ -276,7 +276,7 @@ function mapLiveItemToJob(item: LiveItem): Job {
   if (Array.isArray(pld.values) && pld.values.length > 0) {
     values = pld.values
   } else {
-    const docPages = Number(pld.pagesTotal || pld.pages || (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || 0), 0) : 0) || 0)
+    const docPages = resolveStaffSelectedPagesCount(pld)
     const copiesMult = Math.max(1, Number(pld.copies || 1))
 
     switch (service) {
@@ -341,8 +341,8 @@ function mapLiveItemToJob(item: LiveItem): Job {
     service,
     uploaded: formatUploadedWait(item.created_at),
     payment,
-    amount: (item as any).order_total ?? (item as any).orderTotal ?? item.price,
-    itemPrice: item.price,
+    amount: Number((item as any).order_total ?? (item as any).orderTotal ?? item.price ?? 0) || 0,
+    itemPrice: Number(item.price ?? 0) || 0,
     state,
     linked: !!item.linked_print_item_id,
     disabled: item.status === "waiting_for_print",
@@ -1454,22 +1454,42 @@ function PrinterSettingsPanel({
     if (role === "passport_photo") nextMapping.passport_photo = cleanName
     else if (selectedPassportPhoto || configuredPassportPhoto) nextMapping.passport_photo = selectedPassportPhoto || configuredPassportPhoto
 
+    let localAssigned = false
+    let settingsSaved = false
     try {
       const localCfg = await (window as any).printbkCounter?.getLocalPrintersConfig?.().catch?.(() => null)
       const deviceId = localCfg?.staffDeviceId || (typeof localStorage !== "undefined" ? localStorage.getItem("printbk_staff_device_id") : null) || undefined
-      await (window as any).printbkCounter?.updatePrinters?.(partialUpdate)
-      onLocalPrintersUpdated?.()
-      await updateShopSettings({
-        ...(deviceId ? { device_id: deviceId, device_printer_mapping: nextMapping } : { printer_mapping: nextMapping })
-      })
-      if (cleanName && !isOptionalRole) {
-        await addStaffPrinter(cleanName, role, undefined, undefined, undefined, deviceId)
+      if (typeof (window as any).printbkCounter?.updatePrinters === "function") {
+        await (window as any).printbkCounter.updatePrinters(partialUpdate)
+        localAssigned = true
+        onLocalPrintersUpdated?.()
       }
-      setSaved(true)
-      setTimeout(() => setSaved(false), 3000)
-      onRefreshLive()
+      try {
+        await updateShopSettings({
+          ...(deviceId ? { device_id: deviceId, device_printer_mapping: nextMapping } : { printer_mapping: nextMapping })
+        })
+        settingsSaved = true
+      } catch (settingsErr: any) {
+        if (!localAssigned) throw settingsErr
+        console.warn("[Staff] Printer saved locally; cloud settings sync will retry:", settingsErr?.message || settingsErr)
+      }
+      if (cleanName && !isOptionalRole && settingsSaved) {
+        // Best-effort printer directory registration — never trigger false assignment failure once mapping is saved
+        await addStaffPrinter(cleanName, role, undefined, undefined, undefined, deviceId).catch((regErr: any) => {
+          console.warn("[Staff] Printer directory sync skipped (printer already mapped):", regErr?.message || regErr)
+        })
+      }
+      if (localAssigned || settingsSaved) {
+        setSaved(true)
+        setTimeout(() => setSaved(false), 3000)
+        onRefreshLive()
+        return
+      }
+      throw new Error("Could not save printer mapping")
     } catch (err: any) {
-      alert("Failed to assign printer: " + err.message)
+      if (!localAssigned && !settingsSaved) {
+        alert("Failed to assign printer: " + (err?.message || "Unknown error"))
+      }
     }
   }
 
@@ -3045,7 +3065,9 @@ function OrderDetailPanel({
 
   const pld = job.payload || {}
   const copies = Number(pld.copies || 1)
-  const docPages = Number(pld.pagesTotal || pld.pages || (Array.isArray(pld.files) ? pld.files.reduce((sum: number, f: any) => sum + Number(f.pages || 0), 0) : 0) || 1)
+  const docPages = resolveStaffSelectedPagesCount(pld)
+  const customRangeStr = pld.range && String(pld.range).toLowerCase() !== "all" ? String(pld.range) : ""
+  const fullFilePages = Number(pld.fullFilePages || 0)
   const isDuplex = Boolean(pld.duplex || pld.sided === "double" || pld.sides === "double")
   const filePagesTotal = docPages * copies
   const physicalSheets = Number(pld.totalSheets) || Math.ceil(docPages / (isDuplex ? 2 : 1)) * copies
@@ -3127,7 +3149,7 @@ function OrderDetailPanel({
               ) : (
             <>
               <div className="spec-grid">
-                <div><span>Pages</span><b>{docPages}</b></div><div><span>Copies</span><b>{Array.isArray(pld.files) && pld.files.length > 1 ? "Per file" : copies}</b></div>
+                <div><span>Pages</span><b>{docPages}{customRangeStr ? ` (p.${customRangeStr}${fullFilePages > docPages ? ` of ${fullFilePages}` : ""})` : ""}</b></div><div><span>Copies</span><b>{Array.isArray(pld.files) && pld.files.length > 1 ? "Per file" : copies}</b></div>
                 <div><span>Sides</span><b>{isDuplex ? "2-2 Double" : "1-1 Single"}</b></div><div><span>Total sheets</span><b>{physicalSheets}</b></div>
               </div>
               <div className="detail-subhead">COLOUR PLAN</div>
@@ -3219,7 +3241,7 @@ function OrderDetailPanel({
                     Files in this Order ({pld.files.length} files):
                   </div>
                   {pld.files.map((f: any, idx: number) => {
-                    const fPages = Number(f.pageCount || f.pages || 1)
+                    const fPages = resolveStaffSelectedPagesCount(f)
                     const fCopies = Number(f.settings?.copies || f.copies || 1)
                     const fSided = f.settings?.sided || f.sided || "single"
                     const fIsDouble = fSided === "double"
@@ -3530,7 +3552,14 @@ function ServiceTable({
                   {(job.payment !== "cash_due" || config.action === "quote") && !job.state.startsWith("Sending") && !job.state.startsWith("Printing") && !isComplete && (
                     <ActionButton action={config.action === "print" ? (job.state.includes("Error") ? "retry" : "print") : config.action === "quote" ? (job.state === "Quote sent" ? "done" : "quote") : "done"} primary={job.key === nextKey} disabled={job.disabled} loading={isLoading} onClick={(event) => { event.stopPropagation(); onAction(job, "primary") }} />
                   )}
-                  {(job.state.startsWith("Sending") || job.state.startsWith("Printing")) && <div className="printing-progress"><span>{job.state}</span><i><b /></i></div>}
+                  {(job.state.startsWith("Sending") || job.state.startsWith("Printing")) && (
+                    <>
+                      <div className="printing-progress"><span>{job.state}</span><i><b /></i></div>
+                      {config.action === "print" && (
+                        <ActionButton action="retry" primary={false} loading={isLoading} onClick={(event) => { event.stopPropagation(); onAction(job, "primary") }} />
+                      )}
+                    </>
+                  )}
                   {isComplete && <div className="printed-flash">{job.state}</div>}
                   <Button
                     kind="receipt"

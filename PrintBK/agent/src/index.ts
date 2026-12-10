@@ -864,6 +864,7 @@ class PrintAgentDaemon {
         const queueGroups = new Map<string, PreparedSpool[]>();
 
         const explicitPhotoPaper = String(baseSettings.paper || (item.payload as any)?.paper || (item.payload as any)?.size || '').toLowerCase();
+        const itemColorMode = String(baseSettings.colorMode || baseSettings.colourMode || (item.payload as any)?.colorMode || baseSettings.colorPlan?.mode || '').toLowerCase();
         const isExplicitA4Photo =
           explicitPhotoPaper === 'a4' &&
           String((item.payload as any)?.size || '').toLowerCase() !== 'passport' &&
@@ -880,6 +881,11 @@ class PrintAgentDaemon {
                 ))
               )
             : false;
+        const isBwA4PhotoOrder =
+          (item.kind === 'photo' || item.kind.includes('photo')) &&
+          !isPassportPhotoOrder &&
+          explicitPhotoPaper !== '4x6' &&
+          (itemColorMode === 'bw' || itemColorMode.includes('b&w'));
 
         for (const part of finalParts) {
           partIdx++;
@@ -891,23 +897,26 @@ class PrintAgentDaemon {
           const profilePhoto = sanitizePrinterName(this.config.printerProfiles.photo || mapping.photo);
           const profilePassportPhoto = sanitizePrinterName(this.config.printerProfiles.passport_photo || mapping.passport_photo);
 
+          const isBwPart = part.role === 'bw' || isBwA4PhotoOrder;
           const totalPartPages = part.pageCount * Math.max(1, Number(part.copies || 1));
-          const isSmallBwPart = part.role === 'bw' && totalPartPages <= 10 && Boolean(profileBwSmall);
-          const isLargeBwPart = part.role === 'bw' && totalPartPages > 10;
+          const isSmallBwPart = isBwPart && totalPartPages <= 10 && Boolean(profileBwSmall);
+          const isLargeBwPart = isBwPart && totalPartPages > 10;
           const isSmallColourPart = part.role === 'colour' && totalPartPages <= 10 && Boolean(profileColourSmall);
           const isLargeColourPart = part.role === 'colour' && totalPartPages > 10;
 
           let targetPrinter = '';
-          if (part.role === 'photo' || item.kind.includes('photo')) {
+          if ((part.role === 'photo' || item.kind.includes('photo')) && !isBwPart) {
             if (isPassportPhotoOrder && profilePassportPhoto) {
               targetPrinter = profilePassportPhoto;
             } else {
               targetPrinter = profilePhoto || jobPrinterClean || profileColour;
             }
-          } else if (isSmallBwPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase())) {
+          } else if (isSmallBwPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase() || isBwA4PhotoOrder)) {
             targetPrinter = profileBwSmall;
-          } else if (isLargeBwPart && profileBw && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase() || jobPrinterClean.toLowerCase() === profileBw.toLowerCase())) {
+          } else if (isLargeBwPart && profileBw && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileBwSmall.toLowerCase() || jobPrinterClean.toLowerCase() === profileBw.toLowerCase() || isBwA4PhotoOrder)) {
             targetPrinter = profileBw;
+          } else if (isBwA4PhotoOrder) {
+            targetPrinter = profileBw || jobPrinterClean;
           } else if (isSmallColourPart && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileColour.toLowerCase() || jobPrinterClean.toLowerCase() === profileColourSmall.toLowerCase())) {
             targetPrinter = profileColourSmall;
           } else if (isLargeColourPart && profileColour && (!jobPrinterClean || jobPrinterClean.toLowerCase() === profileColourSmall.toLowerCase() || jobPrinterClean.toLowerCase() === profileColour.toLowerCase())) {
@@ -936,11 +945,13 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
-            const profileName = part.role === 'colour'
-              ? profileColour
-              : (part.role === 'photo'
-                ? (isPassportPhotoOrder && profilePassportPhoto ? profilePassportPhoto : profilePhoto)
-                : (isSmallBwPart ? profileBwSmall : profileBw));
+            const profileName = isBwPart
+              ? (isSmallBwPart ? profileBwSmall : profileBw)
+              : (part.role === 'colour'
+                ? profileColour
+                : (part.role === 'photo'
+                  ? (isPassportPhotoOrder && profilePassportPhoto ? profilePassportPhoto : profilePhoto)
+                  : profileBw));
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
                 || discoveredPrinters.find(p => p.name.toLowerCase().includes(profileName.toLowerCase()) || profileName.toLowerCase().includes(p.name.toLowerCase()));
@@ -949,7 +960,8 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
-            const roleMatch = discoveredPrinters.find(p => p.role === part.role)
+            const desiredRole = isBwPart ? 'bw' : part.role;
+            const roleMatch = discoveredPrinters.find(p => p.role === desiredRole)
               || discoveredPrinters.find(p => p.role === 'both');
             if (roleMatch) resolvedPrinter = roleMatch.name;
           }
@@ -979,7 +991,8 @@ class PrintAgentDaemon {
             || (Array.isArray(item.payload?.files) && item.payload.files.find((f: any) => f?.paper)?.paper)
             || 'A4'
           );
-          const isPhotoOrderOrPart = part.role === 'photo' || String(item.kind || '').includes('photo') || String(baseSettings.kind || '').includes('photo');
+          const isBwA4PhotoPart = isBwA4PhotoOrder || part.role === 'bw';
+          const isPhotoOrderOrPart = (part.role === 'photo' || String(item.kind || '').includes('photo') || String(baseSettings.kind || '').includes('photo')) && !isBwA4PhotoPart;
           const effectivePaper = isPassportPhotoOrder
             ? '4x6'
             : (isPhotoOrderOrPart && requestedPaper.toLowerCase() === '4x6')
@@ -993,21 +1006,22 @@ class PrintAgentDaemon {
           const resolvedIpTarget = ipTarget || this.resolveIpTarget(targetPrinter);
           const groupKey = targetPrinter.toLowerCase();
           const bucket = queueGroups.get(groupKey) || [];
-          bucket.push({ partIdx, part, targetPrinter, partFile, duplexMode, effectivePaper, remainingCopies, resolvedIpTarget, docTitle } as any);
+          const useMonochrome = isBwA4PhotoPart || (part.role !== 'colour' && part.role !== 'photo') || itemColorMode === 'bw';
+          bucket.push({ partIdx, part, targetPrinter, partFile, duplexMode, effectivePaper, remainingCopies, resolvedIpTarget, docTitle, useMonochrome } as any);
           queueGroups.set(groupKey, bucket);
         }
 
         await Promise.all(
           Array.from(queueGroups.values()).map(async (group) => {
             for (const sp of group as any[]) {
-              logger.info(`[Agent] Spooling part #${sp.partIdx} role=${sp.part.role} printer="${sp.targetPrinter}" pages=${sp.part.pageCount} copies=${sp.remainingCopies} duplex=${sp.duplexMode} docTitle="${sp.docTitle}"${sp.resolvedIpTarget ? ` ip=${sp.resolvedIpTarget.ip}:${sp.resolvedIpTarget.port}` : ''}`);
+              logger.info(`[Agent] Spooling part #${sp.partIdx} role=${sp.part.role} printer="${sp.targetPrinter}" pages=${sp.part.pageCount} copies=${sp.remainingCopies} duplex=${sp.duplexMode} color=${sp.useMonochrome ? 'monochrome' : 'color'} docTitle="${sp.docTitle}"${sp.resolvedIpTarget ? ` ip=${sp.resolvedIpTarget.ip}:${sp.resolvedIpTarget.port}` : ''}`);
               await executeSumatraPrint(
                 sp.partFile,
                 sp.targetPrinter,
                 {
                   copies: Math.max(1, sp.remainingCopies),
                   duplex: sp.duplexMode,
-                  color: (sp.part.role === 'colour' || sp.part.role === 'photo') ? 'color' : 'monochrome',
+                  color: sp.useMonochrome ? 'monochrome' : 'color',
                   paper: sp.effectivePaper,
                   scale: 'fit',
                   docTitle: sp.docTitle
@@ -1065,12 +1079,12 @@ class PrintAgentDaemon {
     }
 
     const results = await Promise.all(
-      fileRefs.map(async (ref): Promise<string | null> => {
+      fileRefs.map(async (ref, fileIdx): Promise<string | null> => {
         const fileId = typeof ref === 'string' ? ref : (ref.id || ref.cloudId);
         if (!fileId) return null;
 
         // Fast-path cache hit: reuse non-empty file already pre-downloaded by early_prepare
-        for (const cachedExt of ['.pdf', '.jpg', '.png', '.docx', '.pptx', '.jpeg']) {
+        for (const cachedExt of ['.pdf', '.jpg', '.png', '.docx', '.pptx', '.xlsx', '.doc', '.jpeg', '.webp', '.txt']) {
           const cachedCandidate = path.join(this.config.workDir, `${item.id}_${fileId}${cachedExt}`);
           try {
             if (fs.existsSync(cachedCandidate) && fs.statSync(cachedCandidate).size > 0) {
@@ -1082,6 +1096,8 @@ class PrintAgentDaemon {
         const fileUrl = `${this.config.apiBase}/server/api/files/${fileId}`;
         let buffer: Buffer | null = null;
         let lastStatus = 0;
+        let contentDispName = '';
+        let contentTypeHeader = '';
         for (let attempt = 1; attempt <= 5; attempt++) {
           try {
             const res = await agentFetch(fileUrl, {
@@ -1089,6 +1105,10 @@ class PrintAgentDaemon {
             }, 0, 60000);
             lastStatus = res.status;
             if (res.ok) {
+              const cd = res.headers?.get?.('content-disposition') || '';
+              const cdMatch = /filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i.exec(cd);
+              if (cdMatch?.[1]) contentDispName = decodeURIComponent(cdMatch[1]);
+              contentTypeHeader = String(res.headers?.get?.('content-type') || '').toLowerCase();
               const arrayBuf = typeof (res as any).arrayBuffer === 'function' ? await (res as any).arrayBuffer() : await (res as any).buffer();
               const candidateBuf = Buffer.from(arrayBuf);
               if (candidateBuf && candidateBuf.length > 0) {
@@ -1097,17 +1117,29 @@ class PrintAgentDaemon {
               }
             }
           } catch (e: any) {
-            console.warn(`[Agent] Download attempt ${attempt}/4 for file ${fileId} failed: ${e.message}`);
+            console.warn(`[Agent] Download attempt ${attempt}/5 for file ${fileId} failed: ${e.message}`);
           }
           await new Promise(r => setTimeout(r, Math.min(350 * attempt, 1500)));
         }
 
         if (!buffer || buffer.length === 0) {
-          console.warn(`[Agent] Failed to download non-empty file ${fileId} after 4 attempts (Last HTTP ${lastStatus})`);
+          console.warn(`[Agent] Failed to download non-empty file ${fileId} after 5 attempts (Last HTTP ${lastStatus})`);
           return null;
         }
 
-        // Detect authentic extension from magic bytes or payload
+        // Detect authentic extension from magic bytes, ZIP entries, per-file spec, or Content-Disposition
+        const specFileObj = Array.isArray(item.payload?.files) ? item.payload.files[fileIdx] : null;
+        const origName =
+          specFileObj?.name ||
+          specFileObj?.originalFilename ||
+          specFileObj?.fileName ||
+          (typeof ref === 'object' ? (ref.name || ref.originalFilename) : '') ||
+          contentDispName ||
+          item.payload?.originalFilename ||
+          item.payload?.fileName ||
+          '';
+        const extFromName = origName ? path.extname(origName).toLowerCase() : '';
+
         let detectedExt = '.pdf';
         const magic4 = buffer.slice(0, 4).toString('utf8');
         if (magic4.startsWith('%PDF')) {
@@ -1116,10 +1148,34 @@ class PrintAgentDaemon {
           detectedExt = '.jpg';
         } else if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
           detectedExt = '.png';
-        } else {
-          const origName = item.payload?.originalFilename || item.payload?.fileName || (typeof ref === 'object' ? ref.name : '');
-          const extFromName = origName ? path.extname(origName).toLowerCase() : '';
-          if (extFromName) detectedExt = extFromName;
+        } else if (buffer.length >= 12 && buffer.slice(0, 4).toString('ascii') === 'RIFF' && buffer.slice(8, 12).toString('ascii') === 'WEBP') {
+          detectedExt = '.webp';
+        } else if (buffer[0] === 0xD0 && buffer[1] === 0xCF && buffer[2] === 0x11 && buffer[3] === 0xE0) {
+          detectedExt = ['.doc', '.xls', '.ppt'].includes(extFromName) ? extFromName : '.doc';
+        } else if (buffer[0] === 0x50 && buffer[1] === 0x4B) {
+          if (['.docx', '.pptx', '.xlsx'].includes(extFromName)) {
+            detectedExt = extFromName;
+          } else {
+            const zipScan = buffer.slice(0, Math.min(buffer.length, 65536)).toString('latin1');
+            if (zipScan.includes('word/')) detectedExt = '.docx';
+            else if (zipScan.includes('ppt/')) detectedExt = '.pptx';
+            else if (zipScan.includes('xl/')) detectedExt = '.xlsx';
+            else detectedExt = extFromName || '.docx';
+          }
+        } else if (extFromName && extFromName !== '.bin') {
+          detectedExt = extFromName;
+        } else if (contentTypeHeader.includes('wordprocessingml')) {
+          detectedExt = '.docx';
+        } else if (contentTypeHeader.includes('presentationml')) {
+          detectedExt = '.pptx';
+        } else if (contentTypeHeader.includes('spreadsheetml')) {
+          detectedExt = '.xlsx';
+        } else if (contentTypeHeader.includes('png')) {
+          detectedExt = '.png';
+        } else if (contentTypeHeader.includes('jpeg') || contentTypeHeader.includes('jpg')) {
+          detectedExt = '.jpg';
+        } else if (contentTypeHeader.includes('text/plain')) {
+          detectedExt = '.txt';
         }
 
         const outName = `${item.id}_${fileId}${detectedExt}`;
@@ -1128,6 +1184,10 @@ class PrintAgentDaemon {
         return outPath;
       })
     );
+
+    if (fileRefs.length > 0 && results.some(r => !r)) {
+      throw new Error('One or more files in this order failed to download cleanly');
+    }
 
     for (const r of results) {
       if (r) downloaded.push(r);

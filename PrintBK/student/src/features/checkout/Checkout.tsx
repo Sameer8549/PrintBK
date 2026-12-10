@@ -3,6 +3,7 @@ import { Topbar, UpiLogo, GPayLogo, PhonePeLogo, PaytmLogo, BhimLogo, CashIcon }
 import { Screen, Sheet } from '../../lib/types';
 import { notify } from '../../lib/store';
 import { usePricing, useBasket, useHistory, rawFileMap } from '../../store/basket';
+import { resolveSelectedPagesCount } from '@printbk/shared';
 import { useShopConfig } from '../../store/shopConfig';
 import { api } from '../../services/api';
 
@@ -119,16 +120,19 @@ function Checkout({ go, setSheet, services }: {
         orderNumber: result.orderNumber,
         date: Date.now(),
         files: basket.files.map(f => f.name),
-        fileItems: basket.files.map(f => ({
-          id: f.id,
-          name: f.name,
-          pageCount: f.pageCount || (f as any).pages || 1,
-          color: f.settings?.colorMode || 'bw',
-          sided: f.settings?.sided || 'single',
-          copies: f.settings?.copies || 1,
-          paper: f.settings?.paper || 'A4',
-          totalSheets: (f.settings as any)?.totalSheets || (Math.ceil((f.pageCount || (f as any).pages || 1) / (f.settings?.sided === 'double' ? 2 : 1)) * (f.settings?.copies || 1))
-        })),
+        fileItems: basket.files.map(f => {
+          const effPages = resolveSelectedPagesCount(f);
+          return {
+            id: f.id,
+            name: f.name,
+            pageCount: effPages,
+            color: f.settings?.colorMode || 'bw',
+            sided: f.settings?.sided || 'single',
+            copies: f.settings?.copies || 1,
+            paper: f.settings?.paper || 'A4',
+            totalSheets: (f.settings as any)?.totalSheets || (Math.ceil(effPages / (f.settings?.sided === 'double' ? 2 : 1)) * (f.settings?.copies || 1))
+          };
+        }),
         total,
         pickupCode: result.pickupCode || '——',
         status: result.status || (isCash ? 'pending_cash' : 'PENDING'),
@@ -177,7 +181,7 @@ function Checkout({ go, setSheet, services }: {
                 {basket.files.length} {basket.files.length === 1 ? 'file' : 'files'}
               </span>
               <span style={{ background: '#f1f5f9', color: '#334155', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>
-                {basket.files.reduce((s, f) => s + f.pages, 0)} pages
+                {basket.files.reduce((s, f) => s + resolveSelectedPagesCount(f), 0)} pages
               </span>
               {basket.services.length > 0 && (
                 <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700 }}>

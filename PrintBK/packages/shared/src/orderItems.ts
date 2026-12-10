@@ -46,7 +46,7 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
 
     if (isPhoto) {
       // Photo Item strictly for Photos counter queue
-      const layoutKey = (file as any).photoLayout || ((s as any).photoSize === '8x8' ? '8×8 Square' : (s as any).photoSize === '4x6' ? '4×6' : 'Full Sheet Photo');
+      const layoutKey = (file as any).photoLayout || (s as any).photoLayout || ((s as any).photoSize === '8x8' ? '8×8 Square' : (s as any).photoSize === '4x6' ? '4×6' : 'Full Sheet Photo');
       const colorMode = s.colorPlan?.mode ?? s.colorMode ?? 'colour';
       const isPerPagePhoto = Boolean((file as any).perPagePhotoPricing);
 
@@ -185,8 +185,8 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
       physicalPages = Math.ceil(pages.length / 4) * 2;
     }
 
-    // Total printed sheets including blank separator sheets (so counter staples accurate physical sheets)
-    const printedPageCount = rawRangePages.length;
+    // Total printed sheets strictly from non-separator content pages
+    const printedPageCount = pages.length;
     let printedPhysicalPages = Math.ceil(printedPageCount / nUp);
     if (s.booklet) {
       printedPhysicalPages = Math.ceil(printedPageCount / 4) * 2;
@@ -256,8 +256,11 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
         cloudId: (file as any).cloudId,
         name: file.name,
         originalFilename: file.name,
-        pages: file.pages || 1,
+        pages: pages.length,
+        fullFilePages: file.pages || 1,
         contentPages: pages.length,
+        selectedPagesCount: pages.length,
+        pagesTotal: pages.length,
         copies,
         sides: sided,
         sided,
@@ -287,6 +290,8 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
           orientation,
           nUp,
           range: s.range ?? 'all',
+          fullFilePages: file.pages || 1,
+          selectedPagesCount: pages.length,
           pageRotations: s.pageRotations || {},
           totalSheets,
         },
@@ -299,8 +304,11 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
 
     if (hasColour) {
       const specs: DocumentColourSpecs = {
-        pages: file.pages || 1,
+        pages: pages.length,
+        fullFilePages: file.pages || 1,
         contentPages: pages.length,
+        selectedPagesCount: pages.length,
+        pagesTotal: pages.length,
         copies,
         sides: sided,
         sided,
@@ -353,8 +361,11 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
       items.push(OrderItemSchema.parse(item));
     } else {
       const specs: DocumentBwSpecs = {
-        pages: file.pages || 1,
+        pages: pages.length,
+        fullFilePages: file.pages || 1,
         contentPages: pages.length,
+        selectedPagesCount: pages.length,
+        pagesTotal: pages.length,
         copies,
         sides: sided,
         sided,
@@ -411,34 +422,62 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
     const bwItems = bwDocIndices.map(i => items[i]);
     const mergedFiles = bwItems.map((it) => {
       const sp: any = it.specifications || {};
+      const selPages = Number(sp.selectedPagesCount || sp.contentPages || sp.pagesTotal || sp.pages || 1);
+      const fullPages = Number(sp.fullFilePages || sp.pages || selPages || 1);
+      const fCopies = Number(sp.copies || it.quantity || 1);
+      const fSides = sp.sides || sp.sided || 'single';
+      const fSheets = Number(sp.totalSheets || Math.ceil(selPages / (fSides === 'double' ? 2 : 1)) * fCopies);
       return {
         id: sp.fileId || it.id,
         fileId: sp.fileId || it.id,
         cloudId: sp.cloudId,
         name: sp.originalFilename || it.title,
-        pages: Number(sp.pages || 1),
-        pageCount: Number(sp.pages || 1),
-        copies: Number(sp.copies || it.quantity || 1),
-        sides: sp.sides || sp.sided || 'single',
-        sided: sp.sides || sp.sided || 'single',
+        pages: selPages,
+        fullFilePages: fullPages,
+        pageCount: selPages,
+        contentPages: selPages,
+        selectedPagesCount: selPages,
+        pagesTotal: selPages,
+        copies: fCopies,
+        sides: fSides,
+        sided: fSides,
         paper: sp.paper || 'A4',
+        orientation: sp.orientation || 'auto',
+        nUp: sp.nUp || 1,
+        duplexEdge: sp.duplexEdge,
+        layout: sp.layout || 'standard',
         range: sp.range || 'all',
         pageRotations: sp.pageRotations || {},
-        totalSheets: Number(sp.totalSheets || Math.ceil(Number(sp.pages || 1) / ((sp.sides || sp.sided) === 'double' ? 2 : 1)) * Number(sp.copies || 1)),
+        isMergedDocument: sp.isMergedDocument,
+        hasPpt: sp.hasPpt,
+        separatorPages: sp.separatorPages,
+        mergedSegments: sp.mergedSegments,
+        totalSheets: fSheets,
         settings: {
-          copies: Number(sp.copies || it.quantity || 1),
+          copies: fCopies,
           colorMode: 'bw',
-          sided: sp.sides || sp.sided || 'single',
-          sides: sp.sides || sp.sided || 'single',
+          sided: fSides,
+          sides: fSides,
           paper: sp.paper || 'A4',
+          orientation: sp.orientation || 'auto',
+          nUp: sp.nUp || 1,
+          duplexEdge: sp.duplexEdge,
+          layout: sp.layout || 'standard',
           range: sp.range || 'all',
+          fullFilePages: fullPages,
+          selectedPagesCount: selPages,
           pageRotations: sp.pageRotations || {},
-          totalSheets: Number(sp.totalSheets || 1)
+          isMergedDocument: sp.isMergedDocument,
+          hasPpt: sp.hasPpt,
+          separatorPages: sp.separatorPages,
+          mergedSegments: sp.mergedSegments,
+          totalSheets: fSheets
         }
       };
     });
 
-    const totalPagesSum = mergedFiles.reduce((s, f) => s + f.pages, 0);
+    const totalPagesSum = mergedFiles.reduce((s, f) => s + f.selectedPagesCount, 0);
+    const fullPagesSum = mergedFiles.reduce((s, f) => s + f.fullFilePages, 0);
     const totalSheetsSum = mergedFiles.reduce((s, f) => s + f.totalSheets, 0);
     const totalBwAmount = Math.round(bwItems.reduce((s, it) => s + Number(it.computedPricing?.lineTotal || 0), 0) * 100) / 100;
     const allSidesDouble = mergedFiles.every(f => f.sides === 'double');
@@ -448,6 +487,12 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
 
     const mergedSpecs: DocumentBwSpecs = {
       pages: totalPagesSum,
+      fullFilePages: fullPagesSum,
+      contentPages: totalPagesSum,
+      selectedPagesCount: totalPagesSum,
+      pagesTotal: totalPagesSum,
+      bwPagesCount: totalPagesSum,
+      colourPagesCount: 0,
       copies: 1,
       sides: allSidesDouble ? 'double' : 'single',
       sided: allSidesDouble ? 'double' : 'single',
@@ -502,7 +547,8 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
     const reportBwTotal = Math.round(reportEntries.reduce((sum, r) => sum + Number(r.bwSubtotal || 0), 0) * 100) / 100;
     const reportColTotal = Math.round(reportEntries.reduce((sum, r) => sum + Number(r.colourSubtotal || 0), 0) * 100) / 100;
     const reportLineTotal = Math.round((reportBwTotal + reportColTotal) * 100) / 100;
-    const totalReportPages = reportEntries.reduce((sum, r) => sum + Number(r.contentPages || r.pages || 1), 0);
+    const totalReportPages = reportEntries.reduce((sum, r) => sum + Number(r.selectedPagesCount || r.contentPages || r.pages || 1), 0);
+    const totalReportFullPages = reportEntries.reduce((sum, r) => sum + Number(r.fullFilePages || r.pages || 1), 0);
     const totalReportSheets = reportEntries.reduce((sum, r) => sum + Number(r.totalSheets || 1), 0);
     const totalBwPages = reportEntries.reduce((sum, r) => sum + Number(r.bwPagesCount || 0), 0);
     const totalColourPages = reportEntries.reduce((sum, r) => sum + Number(r.colourPagesCount || 0), 0);
@@ -521,7 +567,10 @@ export function basketToOrderItems(basket: Basket, cfg?: ShopConfig): OrderItem[
         isReport: true,
         reportCount: reportEntries.length,
         pages: totalReportPages,
+        fullFilePages: totalReportFullPages,
         contentPages: totalReportPages,
+        selectedPagesCount: totalReportPages,
+        pagesTotal: totalReportPages,
         totalSheets: totalReportSheets,
         bwPagesCount: totalBwPages,
         colourPagesCount: totalColourPages,

@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const catalyst = require('zcatalyst-sdk-node');
 const { computePaymentStatus, getPaymentLabel } = require('./shared/paymentStatus');
 const { computeEffectiveShopStatus, getNextClosingTime } = require('./shared/shopStatus');
+const { resolveSelectedPagesCount } = require('./shared/parsePageRange');
 
 const router = express.Router();
 
@@ -1223,12 +1224,14 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         };
         let totalPagesCount = 11;
         let isPassportPhoto = false;
+        let isBwA4Photo = false;
         try {
           const itemPayload = typeof itemToPrint.payload === 'string' ? JSON.parse(itemToPrint.payload || '{}') : (itemToPrint.payload || {});
           const s = itemPayload.settings || itemPayload;
           const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
           const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
           const explicitPaper = String(itemPayload.paper || s.paper || itemPayload.size || '').toLowerCase();
+          const itemColorMode = String(s.colorMode || s.colourMode || itemPayload.colorMode || s.colorPlan?.mode || '').toLowerCase();
           const isExplicitA4 = explicitPaper === 'a4' && String(itemPayload.size || '').toLowerCase() !== 'passport' && String(s.photoSize || '').toLowerCase() !== 'passport';
           isPassportPhoto = isPhoto && !isExplicitA4 && (
             String(itemPayload.size || '').toLowerCase() === 'passport' ||
@@ -1240,37 +1243,38 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
               return fp !== 'a4' && fl.includes('passport');
             })
           );
-          let docPages = Number(
-            s.selectedPagesCount || s.billablePages || s.colourPagesCount || s.colorPagesCount ||
-            s.bwPagesCount || s.pagesTotal || s.pagesCount || s.pages || itemPayload.selectedPagesCount || itemPayload.pages || 0
-          );
-          if (!docPages && filesArr.length > 0) {
+          isBwA4Photo = isPhoto && !isPassportPhoto && explicitPaper !== '4x6' && (itemColorMode === 'bw' || itemColorMode.includes('b&w'));
+          let docPages = resolveSelectedPagesCount({ ...s, ...itemPayload });
+          if (filesArr.length > 0 && !itemPayload.isMergedDocument) {
             docPages = filesArr.reduce((acc, f) => {
               const fc = Math.max(1, Number(f?.settings?.copies || f?.copies || 1));
-              const fp = Number(f?.settings?.selectedPagesCount || f?.settings?.pagesCount || f?.pagesCount || f?.pages || 1);
+              const fp = resolveSelectedPagesCount(f);
               return acc + fp * fc;
             }, 0);
             docPages = docPages > 0 ? docPages : 1;
-            totalPagesCount = filesArr.some(f => f?.settings?.copies) ? docPages : (docPages * copies);
+            totalPagesCount = filesArr.some(f => f?.settings?.copies || f?.copies) ? docPages : (docPages * copies);
           } else if (docPages > 0) {
             totalPagesCount = docPages * copies;
           }
         } catch (_) {}
-        const useSmallBw = !isPhoto && !isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
+        const effectiveItemRole = isBwA4Photo ? 'bw' : itemRole;
+        const useSmallBw = (!isPhoto || isBwA4Photo) && !isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
         const useSmallColour = !isPhoto && isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.colour_small));
         itemTargetPrinter = cleanPrinter(
           isPassportPhoto
             ? (authoritativeMapping.passport_photo || authoritativeMapping.photo || authoritativeMapping.colour)
-            : isPhoto
-              ? (authoritativeMapping.photo || authoritativeMapping.colour)
-              : isColour
-                ? (useSmallColour ? authoritativeMapping.colour_small : authoritativeMapping.colour)
-                : (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
+            : isBwA4Photo
+              ? (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
+              : isPhoto
+                ? (authoritativeMapping.photo || authoritativeMapping.colour)
+                : isColour
+                  ? (useSmallColour ? authoritativeMapping.colour_small : authoritativeMapping.colour)
+                  : (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
         );
       }
       if (!itemTargetPrinter && zcql) {
         try {
-          const pRows = await zcql.executeZCQLQuery(`SELECT name, role FROM printers WHERE role = '${itemRole}' OR role = 'both' ORDER BY online DESC LIMIT 1`);
+          const pRows = await zcql.executeZCQLQuery(`SELECT name, role FROM printers WHERE role = '${effectiveItemRole}' OR role = 'both' ORDER BY online DESC LIMIT 1`);
           if (pRows && pRows.length > 0) itemTargetPrinter = cleanPrinter(pRows[0].printers.name);
         } catch (_) {}
       }
@@ -1278,13 +1282,13 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         for (const [pName, p] of global.__printbk_printers) {
           const candidate = cleanPrinter(p.name || pName);
           if (!candidate) continue;
-          if (isPhoto && (p.role === 'photo' || p.role === 'colour' || p.role === 'both')) {
+          if (isPhoto && !isBwA4Photo && (p.role === 'photo' || p.role === 'colour' || p.role === 'both')) {
             itemTargetPrinter = candidate;
             break;
           } else if (isColour && (p.role === 'colour' || p.role === 'both')) {
             itemTargetPrinter = candidate;
             break;
-          } else if (!isPhoto && !isColour && (p.role === 'bw' || p.role === 'both')) {
+          } else if ((!isPhoto || isBwA4Photo) && !isColour && (p.role === 'bw' || p.role === 'both')) {
             itemTargetPrinter = candidate;
             break;
           }
@@ -2204,7 +2208,7 @@ router.get('/history', async (req, res) => {
         time: created > 0 ? new Date(created * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
         code: b.pickupCode || (o.order_number ? String(o.order_number).slice(-4) : '—'),
         files: (b.files || []).map(f => f.name).join(' · ') || 'Document',
-        pages: (b.files || []).reduce((acc, f) => acc + (f.pages || 1), 0),
+        pages: (b.files || []).reduce((acc, f) => acc + resolveSelectedPagesCount(f), 0),
         payment: computePaymentStatus(o),
         payment_status: computePaymentStatus(o),
         amount: Number(o.total || 0),

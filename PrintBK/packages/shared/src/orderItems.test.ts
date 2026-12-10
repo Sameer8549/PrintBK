@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { basketToOrderItems } from './orderItems';
+import { resolveSelectedPagesCount } from './parsePageRange';
 import { OrderItemSchema, PhotoSpecsSchema, Basket } from './schemas';
 import { defaultShopConfig } from './defaultConfig';
 
@@ -228,5 +229,149 @@ describe('basketToOrderItems', () => {
     
     // Test individual specs schema rejection:
     expect(() => PhotoSpecsSchema.parse({ size: 'unknown_size' })).toThrow();
+  });
+
+  it('uses custom page range count instead of full PDF page count and preserves merged segments', () => {
+    expect(resolveSelectedPagesCount({ pages: 40, settings: { range: '1-5' } })).toBe(5);
+    expect(resolveSelectedPagesCount({ pages: 40, range: '2, 10-12' })).toBe(4);
+    expect(resolveSelectedPagesCount({ pages: 42, separatorPages: [4, 9], settings: { range: 'all' } })).toBe(40);
+
+    const basket: Basket = {
+      files: [{
+        id: 'range-file-1',
+        name: 'Textbook_40p.pdf',
+        size: 4096,
+        type: 'pdf',
+        pages: 40,
+        colorPages: 0,
+        colorDetection: 'done',
+        settings: {
+          copies: 1,
+          colorMode: 'bw',
+          sided: 'double',
+          paper: 'A4',
+          orientation: 'portrait',
+          nUp: 1,
+          layout: 'standard',
+          pageRotations: {},
+          range: '1-5',
+        },
+        cloudId: 'cloud-range-1',
+        mergedSegments: [
+          { name: 'Unit1.pdf', startPage: 1, endPage: 3 },
+          { name: 'Notes.docx', startPage: 4, endPage: 5 },
+        ],
+        isMergedDocument: true,
+        separatorPages: [],
+      } as any],
+      photos: [],
+      services: [],
+    };
+
+    const items = basketToOrderItems(basket, defaultShopConfig);
+    expect(items).toHaveLength(1);
+    expect(items[0].specifications.pages).toBe(5);
+    expect(items[0].specifications.selectedPagesCount).toBe(5);
+    expect(items[0].specifications.fullFilePages).toBe(40);
+    expect(items[0].specifications.mergedSegments).toHaveLength(2);
+    expect(items[0].specifications.isMergedDocument).toBe(true);
+
+    // Multi-file B&W batch also preserves custom ranges + mergedSegments in specifications.files
+    const batchBasket: Basket = {
+      files: [
+        basket.files[0],
+        {
+          id: 'range-file-2',
+          name: 'Extra_12p.pdf',
+          size: 2048,
+          type: 'pdf',
+          pages: 12,
+          colorPages: 0,
+          colorDetection: 'done',
+          settings: {
+            copies: 1,
+            colorMode: 'bw',
+            sided: 'double',
+            paper: 'A4',
+            orientation: 'portrait',
+            nUp: 1,
+            layout: 'standard',
+            pageRotations: {},
+            range: '2-4',
+          },
+          cloudId: 'cloud-range-2',
+        } as any,
+      ],
+      services: [],
+    };
+    const batchItems = basketToOrderItems(batchBasket, defaultShopConfig);
+    expect(batchItems).toHaveLength(1);
+    expect(batchItems[0].specifications.pages).toBe(8);
+    expect(batchItems[0].specifications.selectedPagesCount).toBe(8);
+    expect(batchItems[0].specifications.files?.[0]?.pages).toBe(5);
+    expect(batchItems[0].specifications.files?.[0]?.fullFilePages).toBe(40);
+    expect(batchItems[0].specifications.files?.[0]?.mergedSegments).toHaveLength(2);
+    expect(batchItems[0].specifications.files?.[1]?.pages).toBe(3);
+    expect(batchItems[0].specifications.files?.[1]?.fullFilePages).toBe(12);
+  });
+
+  it('preserves B&W colorMode for A4 paper photo separately from 4x6 passport photos', () => {
+    const basket: Basket = {
+      files: [
+        {
+          id: 'a4-bw-photo',
+          name: 'ScanDoc_A4.png',
+          size: 2048,
+          type: 'image',
+          pages: 1,
+          colorPages: 0,
+          isPhotoSheet: true,
+          cloudId: 'cloud-a4-bw',
+          settings: {
+            copies: 1,
+            colorMode: 'bw',
+            sided: 'single',
+            paper: 'A4',
+            photoLayout: 'A4 Single',
+            orientation: 'portrait',
+            nUp: 1,
+            layout: 'standard',
+            pageRotations: {},
+          },
+        } as any,
+        {
+          id: 'passport-4x6',
+          name: 'Passport_Face.jpg',
+          size: 1024,
+          type: 'image',
+          pages: 1,
+          colorPages: 1,
+          isPhotoSheet: true,
+          cloudId: 'cloud-passport',
+          settings: {
+            copies: 1,
+            colorMode: 'colour',
+            sided: 'single',
+            paper: '4x6',
+            photoLayout: 'Passport 8-up',
+            orientation: 'landscape',
+            nUp: 1,
+            layout: 'standard',
+            pageRotations: {},
+          },
+        } as any,
+      ],
+      services: [],
+    };
+
+    const items = basketToOrderItems(basket, defaultShopConfig);
+    expect(items).toHaveLength(2);
+    expect(items[0].type).toBe('photo');
+    expect(items[0].specifications.paper).toBe('A4');
+    expect(items[0].specifications.colorMode).toBe('bw');
+    expect(items[1].type).toBe('photo');
+    expect(items[1].specifications.paper).toBe('4x6');
+    expect(items[1].specifications.size).toBe('passport');
+    expect(items[1].specifications.colorMode).toBe('colour');
   });
 });

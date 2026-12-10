@@ -1440,7 +1440,10 @@ app.post('/orders', async (req, res) => {
       const payloadStr = esc(JSON.stringify(item.specifications || {}));
       const price = Number(item.computedPricing?.lineTotal || 0);
       const fileRefs = esc(JSON.stringify(rawFileRefs));
-      const printerRole = kind.includes('colour') ? 'colour' : (kind.includes('photo') ? 'photo' : (kind.includes('bw') ? 'bw' : 'none'));
+      const spPaper = String(item.specifications?.paper || item.specifications?.size || '').toLowerCase();
+      const spColor = String(item.specifications?.colorMode || item.specifications?.colourMode || '').toLowerCase();
+      const isBwA4PhotoItem = kind.includes('photo') && spPaper !== '4x6' && spPaper !== 'passport' && (spColor === 'bw' || spColor.includes('b&w'));
+      const printerRole = kind.includes('colour') ? 'colour' : (isBwA4PhotoItem ? 'bw' : (kind.includes('photo') ? 'photo' : (kind.includes('bw') ? 'bw' : 'none')));
 
       const itemRecord = {
         id: itemId,

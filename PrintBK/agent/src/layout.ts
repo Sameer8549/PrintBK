@@ -106,8 +106,15 @@ export async function processDocumentLayout(
   const sourceDoc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
   const originalPageCount = sourceDoc.getPageCount();
 
-  // 1. Filter pages by range
-  const activePageNumbers = parsePageRange(options.range || 'all', originalPageCount);
+  // 1. Filter pages by range & strip any explicit non-printable separator indices
+  const separatorPageSet = new Set<number>(Array.isArray(options.separatorPages) ? options.separatorPages : []);
+  const rawActivePageNumbers = parsePageRange(options.range || 'all', originalPageCount);
+  const activePageNumbers = separatorPageSet.size > 0
+    ? rawActivePageNumbers.filter(p => !separatorPageSet.has(p))
+    : rawActivePageNumbers;
+  if (activePageNumbers.length === 0 && rawActivePageNumbers.length > 0) {
+    activePageNumbers.push(...rawActivePageNumbers);
+  }
 
   // If multiple merged documents exist (without requiring separator sheets), split them per segment
   // so each file prints as its own isolated StartDoc/EndDoc spool job and never bleeds onto the previous file's back side.
@@ -168,7 +175,6 @@ async function processPageSubset(
   const hasRotations = Boolean(options.pageRotations && Object.values(options.pageRotations).some(v => Number(v || 0) !== 0));
   const isFullRange = activePageNumbers.length === originalPageCount && activePageNumbers.every((n, idx) => n === idx + 1);
   const needsOrientationForce = options.orientation === 'portrait' || options.orientation === 'landscape';
-  const needsDuplexPadPre = effectiveSidesPre === 'double' && originalPageCount % 2 !== 0;
 
   // Lightning Fast-Path: for uniform single-PDF docs (including large multi-MB PDFs),
   // skip heavy PDFDocument.create() + copyPages() + save() serialization completely!
@@ -178,25 +184,27 @@ async function processPageSubset(
     !isCustomColourPre &&
     !hasRotations &&
     !needsOrientationForce &&
-    !needsDuplexPadPre &&
     (!options.nUp || options.nUp <= 1) &&
     (!options.layout || options.layout === 'standard')
   ) {
-    const isPhotoItemFast = options.kind === 'photo';
+    const isPhotoItemFast = options.kind === 'photo' || String(options.kind || '').includes('photo');
+    const isBwPhotoFast = isPhotoItemFast && !isPhoto4x6Target && (colorModePre === 'bw' || colorModePre.includes('b&w'));
     const isColourFast =
-      isPhotoItemFast ||
-      options.kind === 'document_colour' ||
-      colorModePre === 'colour' ||
-      colorModePre === 'color' ||
-      colorModePre === 'all' ||
-      (colorModePre !== 'bw' && Number(options.colourPagesCount || 0) > 0);
+      !isBwPhotoFast && (
+        isPhotoItemFast ||
+        options.kind === 'document_colour' ||
+        colorModePre === 'colour' ||
+        colorModePre === 'color' ||
+        colorModePre === 'all' ||
+        (colorModePre !== 'bw' && Number(options.colourPagesCount || 0) > 0)
+      );
     const duplexFast: 'simplex' | 'duplexlong' | 'duplexshort' =
       effectiveSidesPre === 'double'
         ? (options.duplexEdge === 'short' ? 'duplexshort' : 'duplexlong')
         : 'simplex';
     return {
       parts: [{
-        role: isPhotoItemFast ? 'photo' : (isColourFast ? 'colour' : 'bw'),
+        role: (isPhotoItemFast && !isBwPhotoFast) ? 'photo' : (isColourFast ? 'colour' : 'bw'),
         duplex: duplexFast,
         copies: Math.max(1, Math.floor(Number(options.copies || 1))),
         pdfBytes: pdfBuffer instanceof Uint8Array ? pdfBuffer : new Uint8Array(pdfBuffer),
@@ -337,13 +345,6 @@ async function processPageSubset(
         const colourPages = await colourDoc.copyPages(processedDoc, colourIndices);
         colourPages.forEach(p => colourDoc.addPage(p));
 
-        // Duplex sheet boundary padding: ensure colour portion finishes on a complete physical sheet
-        if (effectiveSides === 'double' && colourDoc.getPageCount() % 2 !== 0) {
-          const lastP = colourDoc.getPage(colourDoc.getPageCount() - 1);
-          const { width, height } = lastP.getSize();
-          colourDoc.addPage([width, height]);
-        }
-
         const bytes = await colourDoc.save();
         parts.push({
           role: 'colour',
@@ -362,13 +363,6 @@ async function processPageSubset(
         const bwPages = await bwDoc.copyPages(processedDoc, bwIndices);
         bwPages.forEach(p => bwDoc.addPage(p));
 
-        // Duplex sheet boundary padding: ensure B&W portion finishes on a complete physical sheet
-        if (effectiveSides === 'double' && bwDoc.getPageCount() % 2 !== 0) {
-          const lastP = bwDoc.getPage(bwDoc.getPageCount() - 1);
-          const { width, height } = lastP.getSize();
-          bwDoc.addPage([width, height]);
-        }
-
         const bytes = await bwDoc.save();
         parts.push({
           role: 'bw',
@@ -386,12 +380,7 @@ async function processPageSubset(
         totalPages: finalPageCount
       };
     } else {
-      // Mixed mode: Send everything to colour printer
-      if (effectiveSides === 'double' && processedDoc.getPageCount() % 2 !== 0) {
-        const lastP = processedDoc.getPage(processedDoc.getPageCount() - 1);
-        const { width, height } = lastP.getSize();
-        processedDoc.addPage([width, height]);
-      }
+      // Mixed mode: Send everything to colour printer (StartDoc/EndDoc isolates sheets without blank padding)
       const bytes = await processedDoc.save();
       return {
         parts: [{
@@ -408,28 +397,24 @@ async function processPageSubset(
   }
 
   // Uniform document (Photo Sheet, All Colour, or All B&W)
-  const isPhotoItem = options.kind === 'photo';
+  // A4 paper photos chosen as B&W must route strictly to B&W printer; 4x6 / Colour photos stay on Photo/Colour.
+  const isPhotoItem = options.kind === 'photo' || String(options.kind || '').includes('photo');
+  const isBwPhoto = isPhotoItem && !isPhoto4x6Target && (colorModeStr === 'bw' || colorModeStr.includes('b&w'));
   const isColour =
-    isPhotoItem ||
-    options.kind === 'document_colour' ||
-    colorModeStr === 'colour' ||
-    colorModeStr === 'color' ||
-    colorModeStr === 'all' ||
-    (colorModeStr !== 'bw' && Number(options.colourPagesCount || 0) > 0);
-
-  // Duplex sheet boundary padding: ensure uniform document finishes on a complete physical sheet
-  // so any subsequent document in a batch or multi-copy spool NEVER prints on the same sheet
-  if (effectiveSides === 'double' && processedDoc.getPageCount() % 2 !== 0) {
-    const lastP = processedDoc.getPage(processedDoc.getPageCount() - 1);
-    const { width, height } = lastP.getSize();
-    processedDoc.addPage([width, height]);
-  }
+    !isBwPhoto && (
+      isPhotoItem ||
+      options.kind === 'document_colour' ||
+      colorModeStr === 'colour' ||
+      colorModeStr === 'color' ||
+      colorModeStr === 'all' ||
+      (colorModeStr !== 'bw' && Number(options.colourPagesCount || 0) > 0)
+    );
 
   const bytes = await processedDoc.save();
 
   return {
     parts: [{
-      role: isPhotoItem ? 'photo' : (isColour ? 'colour' : 'bw'),
+      role: (isPhotoItem && !isBwPhoto) ? 'photo' : (isColour ? 'colour' : 'bw'),
       duplex: effectiveDuplex,
       copies: requestedCopies,
       pdfBytes: bytes,
@@ -441,9 +426,10 @@ async function processPageSubset(
 }
 
 /**
- * Expands multi-copy PDF parts into duplicated physical pages (guaranteeing exact copies even when
- * Windows printer drivers ignore SumatraPDF -print-settings Nx) and merges B&W parts sharing the same
- * duplex mode into a single sheet-boundary-safe PDF spool so consecutive files never land on the same page/sheet.
+ * Expands multi-copy PDF parts safely without inserting trailing blank white pages:
+ * - Odd-page duplex parts with copies > 1 are emitted as isolated StartDoc/EndDoc copies
+ *   so Copy 2 never lands on Copy 1's back face AND zero blank separator/padding sheets are wasted.
+ * - Even-page or simplex parts duplicate pages cleanly within maxExpandedPages.
  */
 export async function expandAndMergePdfParts(
   parts: PrintPart[],
@@ -452,7 +438,7 @@ export async function expandAndMergePdfParts(
 ): Promise<PrintPart[]> {
   if (!parts || parts.length === 0) return [];
 
-  // 1. Expand copies in PDF bytes when safe within maxExpandedPages
+  // 1. Expand copies cleanly within maxExpandedPages
   const expanded: PrintPart[] = [];
   for (const part of parts) {
     const copies = Math.max(1, Math.floor(Number(part.copies || 1)));
@@ -465,23 +451,33 @@ export async function expandAndMergePdfParts(
 
     const srcDoc = await PDFDocument.load(part.pdfBytes);
     const baseCount = srcDoc.getPageCount();
+    const needIsolateCopies = duplex !== 'simplex' && baseCount % 2 !== 0;
+
+    // Odd-page duplex copies: split into separate StartDoc/EndDoc print jobs so hardware ejects the last sheet cleanly with ZERO blank white waste pages.
+    if (needIsolateCopies && copies <= 50) {
+      for (let c = 0; c < copies; c++) {
+        expanded.push({
+          ...part,
+          duplex,
+          copies: 1,
+          pdfBytes: part.pdfBytes,
+          pageCount: baseCount,
+        });
+      }
+      continue;
+    }
+
     if (baseCount === 0 || baseCount * copies > maxExpandedPages) {
       expanded.push({ ...part, duplex, copies });
       continue;
     }
 
-    const needPad = duplex !== 'simplex' && baseCount % 2 !== 0;
     const outDoc = await PDFDocument.create();
     const indices = srcDoc.getPageIndices();
 
     for (let c = 0; c < copies; c++) {
       const copied = await outDoc.copyPages(srcDoc, indices);
       copied.forEach(p => outDoc.addPage(p));
-      if (needPad) {
-        const lastP = outDoc.getPage(outDoc.getPageCount() - 1);
-        const { width, height } = lastP.getSize();
-        outDoc.addPage([width, height]);
-      }
     }
 
     const expandedBytes = await outDoc.save();

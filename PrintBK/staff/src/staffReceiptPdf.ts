@@ -9,17 +9,82 @@ function safeAscii(text: string): string {
     .replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
 }
 
+export function parseStaffPageRange(text: string, pageCount: number): number[] {
+  const maxP = Math.max(1, Number(pageCount || 1));
+  const t = String(text || '').trim().toLowerCase();
+  if (!t || t === 'all' || t === 'custom') {
+    return Array.from({ length: maxP }, (_, i) => i + 1);
+  }
+  if (t === 'last') return [maxP];
+  if (t.startsWith('last ')) {
+    const n = parseInt(t.replace('last ', ''), 10);
+    if (!isNaN(n) && n > 0) {
+      const start = Math.max(1, maxP - n + 1);
+      return Array.from({ length: maxP - start + 1 }, (_, i) => start + i);
+    }
+  }
+  const normalized = t
+    .replace(/pages?/g, '')
+    .replace(/ and /g, ',')
+    .replace(/ to /g, '-')
+    .replace(/–/g, '-')
+    .replace(/\.\./g, '-')
+    .replace(/;/g, ',')
+    .replace(/\s+/g, '');
+  const set = new Set<number>();
+  for (const part of normalized.split(',').filter(Boolean)) {
+    if (part.includes('-')) {
+      const idx = part.indexOf('-');
+      let start = part.slice(0, idx) === '' ? 1 : parseInt(part.slice(0, idx), 10);
+      let end = part.slice(idx + 1) === '' ? maxP : parseInt(part.slice(idx + 1), 10);
+      if (isNaN(start) || isNaN(end)) continue;
+      if (start > end) { const tmp = start; start = end; end = tmp; }
+      start = Math.max(1, start);
+      end = Math.min(maxP, end);
+      for (let p = start; p <= end; p++) set.add(p);
+    } else {
+      const p = parseInt(part, 10);
+      if (!isNaN(p) && p >= 1 && p <= maxP) set.add(p);
+    }
+  }
+  return set.size > 0 ? Array.from(set).sort((a, b) => a - b) : Array.from({ length: maxP }, (_, i) => i + 1);
+}
+
+export function resolveStaffSelectedPagesCount(specOrFile: any): number {
+  if (!specOrFile || typeof specOrFile !== 'object') return 1;
+  const s = specOrFile.settings && typeof specOrFile.settings === 'object' ? specOrFile.settings : specOrFile;
+  const filesArr = Array.isArray(specOrFile.files) ? specOrFile.files : null;
+  if (filesArr && filesArr.length > 0 && !specOrFile.isMergedDocument) {
+    const sum = filesArr.reduce((acc: number, f: any) => acc + resolveStaffSelectedPagesCount(f), 0);
+    if (sum > 0) return sum;
+  }
+  const rawRange = String(s.range ?? specOrFile.range ?? '').trim();
+  const fullTotal = Math.max(
+    1,
+    Number(specOrFile.fullFilePages || specOrFile.totalFilePages || s.fullFilePages || specOrFile.pages || specOrFile.pageCount || specOrFile.pagesTotal || 1)
+  );
+  const sepList: number[] = Array.isArray(specOrFile.separatorPages)
+    ? specOrFile.separatorPages
+    : (Array.isArray(s.separatorPages) ? s.separatorPages : []);
+  const sepSet = sepList.length > 0 ? new Set(sepList) : null;
+  if (rawRange && rawRange.toLowerCase() !== 'all' && rawRange.toLowerCase() !== 'custom') {
+    const parsed = parseStaffPageRange(rawRange, fullTotal);
+    const filtered = sepSet ? parsed.filter((p) => !sepSet.has(p)) : parsed;
+    if (filtered.length > 0) return filtered.length;
+  }
+  const explicit = Number(
+    specOrFile.selectedPagesCount || s.selectedPagesCount || specOrFile.contentPages || s.contentPages || specOrFile.pagesTotal || s.pagesTotal || 0
+  );
+  if (explicit > 0) return explicit;
+  const fallback = Number(specOrFile.pageCount || specOrFile.pages || 1);
+  return Math.max(1, fallback - (sepSet ? sepSet.size : 0));
+}
+
 export function computeStapleSheetMetrics(job: { payload?: any; amount?: number; values?: string[]; service?: string }) {
   const pld = job.payload || {};
   const copies = Math.max(1, Number(pld.copies || 1));
   const filesArr = Array.isArray(pld.files) ? pld.files : [];
-  const rawTotalPages = Number(
-    pld.pagesTotal ||
-      pld.pages ||
-      (filesArr.length > 0 ? filesArr.reduce((sum: number, f: any) => sum + Number(f.pages || f.pageCount || 0), 0) : 0) ||
-      1
-  );
-  const contentPages = Number(pld.contentPages) || Math.max(1, rawTotalPages);
+  const contentPages = Math.max(1, resolveStaffSelectedPagesCount(pld));
   const isDuplex = Boolean(pld.duplex || pld.sided === 'double' || pld.sides === 'double');
   const physicalSheets =
     Number(pld.totalSheets) || Math.ceil(contentPages / (isDuplex ? 2 : 1)) * copies;
@@ -34,10 +99,10 @@ export function computeStapleSheetMetrics(job: { payload?: any; amount?: number;
   } else if (Array.isArray(pld.colorPlan?.colorPages) && pld.colorPlan.colorPages.length > 0) {
     colourPages = pld.colorPlan.colorPages.length * copies;
     bwPages = Math.max(0, contentPages * copies - colourPages);
-  } else if (filesArr.length > 0 && filesArr.some((f: any) => f.settings?.colorMode || f.settings?.colorPlan)) {
+  } else if (filesArr.length > 0 && filesArr.some((f: any) => f.settings?.colorMode || f.settings?.colorPlan || f.colorMode)) {
     for (const f of filesArr) {
       const fCopies = Math.max(1, Number(f.settings?.copies || f.copies || copies || 1));
-      const fPages = Number(f.settings?.selectedPagesCount || f.pageCount || f.pages || 1);
+      const fPages = resolveStaffSelectedPagesCount(f);
       const mode = String(f.settings?.colorMode || f.colorMode || (job.service === 'colour' ? 'colour' : 'bw')).toLowerCase();
       if (mode === 'custom' && Array.isArray(f.settings?.colorPlan?.colorPages)) {
         const cp = f.settings.colorPlan.colorPages.length * fCopies;
@@ -208,7 +273,7 @@ export async function downloadStaffReceiptPdf(job: {
     for (let i = 0; i < metrics.files.length; i++) {
       ensureSpace(36);
       const f = metrics.files[i];
-      const fPages = Number(f.settings?.selectedPagesCount || f.pageCount || f.pages || 1);
+      const fPages = resolveStaffSelectedPagesCount(f);
       const fCopies = Number(f.settings?.copies || f.copies || metrics.copies || 1);
       const fDuplex = (f.settings?.sided || f.sided) === 'double' || metrics.isDuplex;
       const fSheets = Number(f.settings?.totalSheets || f.totalSheets) || Math.ceil(fPages / (fDuplex ? 2 : 1)) * fCopies;

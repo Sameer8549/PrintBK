@@ -134,39 +134,117 @@ function wrapTextLines(text: string, maxChars: number): string[] {
   return lines.length > 0 ? lines : [' '];
 }
 
+function decodeXmlText(str: string): string {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code) || 32))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16) || 32));
+}
+
 async function appendDocxOrTextToPdf(targetDoc: PDFDocument, raw: File): Promise<number> {
   const font = await targetDoc.embedFont(StandardFonts.Helvetica);
   const boldFont = await targetDoc.embedFont(StandardFonts.HelveticaBold);
   const nameLower = raw.name.toLowerCase();
   let pageBlocks: string[][] = [];
+  let mediaImagePagesAdded = 0;
 
-  if (nameLower.endsWith('.docx') || nameLower.endsWith('.doc')) {
+  if (nameLower.endsWith('.docx') || nameLower.endsWith('.doc') || nameLower.endsWith('.xlsx')) {
     try {
       const buf = await raw.arrayBuffer();
       const bytes = new Uint8Array(buf);
       if (bytes[0] === 0x50 && bytes[1] === 0x4B) {
         const JSZip = (await import('jszip')).default;
         const zip = await JSZip.loadAsync(buf);
-        const docKey = Object.keys(zip.files).find(k =>
-          k.replace(/\\/g, '/').toLowerCase().endsWith('word/document.xml')
-        );
-        if (docKey) {
-          const xml = await zip.files[docKey].async('text');
-          const explicitSections = xml.split(/<w:br\s+[^>]*w:type=["']page["'][^>]*\/?>/gi);
-          for (const section of explicitSections) {
-            const pMatches = Array.from(section.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi));
-            const sectionLines: string[] = [];
-            for (const m of pMatches) {
-              const t = Array.from(m[1].matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/gi))
-                .map(x => x[1])
-                .join('');
-              if (t.trim()) {
-                sectionLines.push(...wrapTextLines(t, 84));
-              } else {
-                sectionLines.push('');
+        const allKeys = Object.keys(zip.files);
+
+        if (nameLower.endsWith('.xlsx')) {
+          const ssKey = allKeys.find(k => k.replace(/\\/g, '/').toLowerCase().endsWith('xl/sharedstrings.xml'));
+          const ssXml = ssKey ? await zip.files[ssKey].async('text') : '';
+          const sharedStrings = Array.from(ssXml.matchAll(/<si>([\s\S]*?)<\/si>/gi)).map(m =>
+            Array.from(m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/gi)).map(tm => decodeXmlText(tm[1])).join('')
+          );
+          const sheetKeys = allKeys
+            .filter(k => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k.replace(/\\/g, '/')))
+            .sort((a, b) => Number(a.match(/\d+/)?.[0] || 0) - Number(b.match(/\d+/)?.[0] || 0));
+          const sheetLines: string[] = [];
+          for (const sk of sheetKeys) {
+            const sXml = await zip.files[sk].async('text');
+            for (const rowMatch of sXml.matchAll(/<row[^>]*>([\s\S]*?)<\/row>/gi)) {
+              const vals: string[] = [];
+              for (const cellMatch of rowMatch[1].matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>/gi)) {
+                const attrs = cellMatch[1];
+                const body = cellMatch[2];
+                const tMatch = /t="([^"]+)"/i.exec(attrs);
+                const cellType = tMatch ? tMatch[1] : '';
+                const vMatch = /<v>([\s\S]*?)<\/v>/i.exec(body);
+                const isMatch = /<is>[\s\S]*?<t[^>]*>([\s\S]*?)<\/t>[\s\S]*?<\/is>/i.exec(body);
+                let val = '';
+                if (isMatch) val = decodeXmlText(isMatch[1]);
+                else if (vMatch) val = cellType === 's' ? (sharedStrings[Number(vMatch[1])] ?? '') : decodeXmlText(vMatch[1]);
+                if (val.trim()) vals.push(val.trim());
+              }
+              if (vals.length > 0) sheetLines.push(...wrapTextLines(vals.join(' | '), 84));
+            }
+          }
+          if (sheetLines.some(l => l.trim().length > 0)) {
+            pageBlocks.push(sheetLines);
+          }
+        } else {
+          const docKey = allKeys.find(k =>
+            k.replace(/\\/g, '/').toLowerCase().endsWith('word/document.xml')
+          );
+          if (docKey) {
+            const xml = await zip.files[docKey].async('text');
+            const explicitSections = xml.split(/<w:br\s+[^>]*w:type=["']page["'][^>]*\/?>/gi);
+            for (const section of explicitSections) {
+              const pMatches = Array.from(section.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi));
+              const sectionLines: string[] = [];
+              for (const m of pMatches) {
+                const t = Array.from(m[1].matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>|<a:t[^>]*>([\s\S]*?)<\/a:t>/gi))
+                  .map(x => decodeXmlText(x[1] ?? x[2] ?? ''))
+                  .join('');
+                if (t.trim()) {
+                  sectionLines.push(...wrapTextLines(t, 84));
+                } else if (sectionLines.length > 0 && sectionLines[sectionLines.length - 1] !== '') {
+                  sectionLines.push('');
+                }
+              }
+              while (sectionLines.length > 0 && !sectionLines[sectionLines.length - 1].trim()) {
+                sectionLines.pop();
+              }
+              if (sectionLines.some(l => l.trim().length > 0)) {
+                pageBlocks.push(sectionLines);
               }
             }
-            if (sectionLines.length > 0) pageBlocks.push(sectionLines);
+          }
+
+          // If image-only .docx (or scanned page inside Word doc) had no extractable text, embed word/media/* directly
+          if (pageBlocks.length === 0) {
+            const mediaKeys = allKeys
+              .filter(k => /^word\/media\/.+\.(png|jpe?g)$/i.test(k.replace(/\\/g, '/')))
+              .sort();
+            for (const mk of mediaKeys) {
+              try {
+                const imgBytes = await zip.files[mk].async('uint8array');
+                const img = mk.toLowerCase().endsWith('.png')
+                  ? await targetDoc.embedPng(imgBytes)
+                  : await targetDoc.embedJpg(imgBytes);
+                const { width, height } = img.scale(1);
+                const page = targetDoc.addPage(A4_PORTRAIT);
+                const [pw, ph] = A4_PORTRAIT;
+                const scale = Math.min((pw - 40) / width, (ph - 40) / height);
+                const dw = width * scale;
+                const dh = height * scale;
+                page.drawImage(img, { x: (pw - dw) / 2, y: (ph - dh) / 2, width: dw, height: dh });
+                mediaImagePagesAdded++;
+              } catch {
+                // ignore unreadable embedded image
+              }
+            }
           }
         }
       }
@@ -175,7 +253,15 @@ async function appendDocxOrTextToPdf(targetDoc: PDFDocument, raw: File): Promise
     }
   } else {
     const txt = await raw.text();
-    pageBlocks = [wrapTextLines(txt, 84)];
+    const lines = wrapTextLines(txt, 84);
+    while (lines.length > 0 && !lines[lines.length - 1].trim()) lines.pop();
+    if (lines.some(l => l.trim().length > 0)) {
+      pageBlocks = [lines];
+    }
+  }
+
+  if (mediaImagePagesAdded > 0 && pageBlocks.length === 0) {
+    return mediaImagePagesAdded;
   }
 
   if (pageBlocks.length === 0) {
@@ -187,13 +273,19 @@ async function appendDocxOrTextToPdf(targetDoc: PDFDocument, raw: File): Promise
   const marginY = 52;
   const lineH = 15;
   const maxLinesPerPage = Math.floor((ph - marginY * 2 - 20) / lineH);
-  let added = 0;
+  let added = mediaImagePagesAdded;
 
   for (const block of pageBlocks) {
-    for (let i = 0; i < Math.max(1, block.length); i += maxLinesPerPage) {
+    while (block.length > 0 && !block[block.length - 1].trim()) {
+      block.pop();
+    }
+    if (block.length === 0) continue;
+
+    for (let i = 0; i < block.length; i += maxLinesPerPage) {
+      const chunk = block.slice(i, i + maxLinesPerPage);
+      if (added > 0 && !chunk.some(l => l.trim().length > 0)) continue;
       const page = targetDoc.addPage(A4_PORTRAIT);
       added++;
-      const chunk = block.slice(i, i + maxLinesPerPage);
       let y = ph - marginY;
       if (added === 1) {
         page.drawText(toWinAnsiSafe(raw.name).slice(0, 80), {

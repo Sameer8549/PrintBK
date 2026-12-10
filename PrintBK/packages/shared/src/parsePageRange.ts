@@ -84,3 +84,55 @@ export function parsePageRange(text: string, pageCount: number): { pages: number
 
   return { pages, message: msg };
 }
+
+/**
+ * Resolves the effective billable/printable page count for any file/order specification,
+ * honoring custom page ranges and excluding any non-printable separator indices.
+ */
+export function resolveSelectedPagesCount(specOrFile: any): number {
+  if (!specOrFile || typeof specOrFile !== 'object') return 1;
+  const s = specOrFile.settings && typeof specOrFile.settings === 'object' ? specOrFile.settings : specOrFile;
+  const filesArr = Array.isArray(specOrFile.files) ? specOrFile.files : null;
+  if (filesArr && filesArr.length > 0 && !specOrFile.isMergedDocument) {
+    const sum = filesArr.reduce((acc: number, f: any) => acc + resolveSelectedPagesCount(f), 0);
+    if (sum > 0) return sum;
+  }
+
+  const rawRange = String(s.range ?? specOrFile.range ?? '').trim();
+  const fullTotal = Math.max(
+    1,
+    Number(
+      specOrFile.fullFilePages ||
+      specOrFile.totalFilePages ||
+      s.fullFilePages ||
+      specOrFile.pages ||
+      specOrFile.pageCount ||
+      specOrFile.pagesTotal ||
+      1
+    )
+  );
+  const sepList: number[] = Array.isArray(specOrFile.separatorPages)
+    ? specOrFile.separatorPages
+    : (Array.isArray(s.separatorPages) ? s.separatorPages : []);
+  const sepSet = sepList.length > 0 ? new Set(sepList) : null;
+
+  if (rawRange && rawRange.toLowerCase() !== 'all' && rawRange.toLowerCase() !== 'custom') {
+    const parsed = parsePageRange(rawRange, fullTotal).pages;
+    const filtered = sepSet ? parsed.filter((p) => !sepSet.has(p)) : parsed;
+    if (filtered.length > 0) return filtered.length;
+  }
+
+  const explicitSelected = Number(
+    specOrFile.selectedPagesCount ||
+    s.selectedPagesCount ||
+    specOrFile.contentPages ||
+    s.contentPages ||
+    specOrFile.pagesTotal ||
+    s.pagesTotal ||
+    0
+  );
+  if (explicitSelected > 0) return explicitSelected;
+
+  const fallback = Number(specOrFile.pageCount || specOrFile.pages || 1);
+  return Math.max(1, fallback - (sepSet ? sepSet.size : 0));
+}
