@@ -1540,12 +1540,14 @@ function PrinterSettingsPanel({
     customServices?: typeof services,
     customPayments?: typeof payments,
     customShopDetails?: typeof shopDetails,
-    recordUndo = true
+    recordUndo = true,
+    customMixedMode?: string
   ) => {
     const r = customRates || rates
     const sv = customServices || services
     const pm = customPayments || payments
     const sd = customShopDetails || shopDetails
+    const effectiveMixedMode = customMixedMode || mixedMode
 
     // Validate only numeric rate inputs (skip metadata strings inherited from server rates)
     for (const [k, v] of Object.entries(r)) {
@@ -1659,7 +1661,7 @@ function PrinterSettingsPanel({
           ...(deviceId ? {} : { printer_mapping: currentPcMapping }),
         },
         announcement: sd.announcement,
-        mixed_colour_mode: mixedMode,
+        mixed_colour_mode: effectiveMixedMode,
         delete_delay_minutes: delMinutes,
       }
 
@@ -1910,8 +1912,8 @@ function PrinterSettingsPanel({
 
               <section className="setting-card">
                 <div className="setting-card-title"><div><span>MIXED COLOUR DOCUMENTS</span><strong>Choose how pages are routed</strong></div></div>
-                <label className={`choice-card ${mixedMode === "split" ? "selected" : ""}`}><input type="radio" checked={mixedMode === "split"} onChange={() => { setMixedMode("split"); saveSettings() }} /><div><strong>Split between both printers</strong><span>Colour pages use the colour printer; the rest use B&amp;W.</span></div></label>
-                <label className={`choice-card ${mixedMode === "colour" ? "selected" : ""}`}><input type="radio" checked={mixedMode === "colour"} onChange={() => { setMixedMode("colour"); saveSettings() }} /><div><strong>Print everything on the colour printer</strong><span>The whole document stays together and uses one printer.</span></div></label>
+                <label className={`choice-card ${mixedMode === "split" ? "selected" : ""}`}><input type="radio" checked={mixedMode === "split"} onChange={() => { setMixedMode("split"); saveSettings(undefined, undefined, undefined, undefined, true, "split") }} /><div><strong>Split between both printers</strong><span>Colour pages use the colour printer; the rest use B&amp;W.</span></div></label>
+                <label className={`choice-card ${mixedMode === "colour" ? "selected" : ""}`}><input type="radio" checked={mixedMode === "colour"} onChange={() => { setMixedMode("colour"); saveSettings(undefined, undefined, undefined, undefined, true, "colour") }} /><div><strong>Print everything on the colour printer</strong><span>The whole document stays together and uses one printer.</span></div></label>
               </section>
             </div>
           )}
@@ -3118,9 +3120,11 @@ function OrderDetailPanel({
               (Array.isArray(pld.files) && pld.files.some((f: any) => String(f?.settings?.paper || f?.paper || "").toLowerCase() === "4x6"))
             )
           );
-          const detailHeadingLabel = isPhoto ? (isPassportDetail ? "PASSPORT PHOTO (4×6)" : (is4x6Detail ? "4×6 PHOTO SHEET" : "A4 PHOTO SHEET")) : isDocument ? "DOCUMENT" : serviceConfig?.title.toUpperCase();
-          const defaultSheetSpec = is4x6Detail ? '10×15 cm (4×6")' : "A4 (210×297 mm)";
-          const defaultPaperLoad = is4x6Detail ? '10×15 cm (4×6") Photo Paper' : "A4 Photo Paper";
+          const photoColorRaw = String(pld.colorMode || pld.colourMode || (Array.isArray(pld.files) && (pld.files[0]?.settings?.colorMode || pld.files[0]?.colorMode)) || "").toLowerCase();
+          const isBwPhotoDetail = photoColorRaw === "bw" || photoColorRaw.includes("b&w");
+          const detailHeadingLabel = isPhoto ? (isPassportDetail ? `PASSPORT PHOTO (${isBwPhotoDetail ? "B&W" : "4×6 COLOUR"})` : (is4x6Detail ? "4×6 PHOTO SHEET" : "A4 PHOTO SHEET")) : isDocument ? "DOCUMENT" : serviceConfig?.title.toUpperCase();
+          const defaultSheetSpec = is4x6Detail && !isBwPhotoDetail ? '10×15 cm (4×6")' : "A4 (210×297 mm)";
+          const defaultPaperLoad = isBwPhotoDetail ? "A4 Paper (B&W Printer)" : (is4x6Detail ? '10×15 cm (4×6") Photo Paper' : "A4 Photo Paper");
           const photoFileName = String(
             pld.fileName ||
             pld.originalFilename ||
@@ -3133,6 +3137,12 @@ function OrderDetailPanel({
           const photoCountLabel = String(
             pld.photoCount || (isPassportDetail ? "8 (4×2 sheet)" : (job.values[0] || "1 sheet"))
           );
+          const colorPlanMode = String(pld.colorPlan?.mode || pld.colorMode || "").toLowerCase();
+          const customColSet = new Set<number>(Array.isArray(pld.colorPlan?.colorPages) ? pld.colorPlan.colorPages : []);
+          const docColourCount = Number(pld.colourPagesCount || 0);
+          const docBwCount = Number(pld.bwPagesCount || 0);
+          const hasAnyColourDoc = isColour || docColourCount > 0 || colorPlanMode === "colour" || colorPlanMode === "color" || colorPlanMode === "all" || (colorPlanMode === "custom" && customColSet.size > 0);
+          const isAllColourDoc = hasAnyColourDoc && docBwCount === 0 && colorPlanMode !== "custom";
           return (
             <section className="detail-block">
               <div className="detail-heading"><span>{isDocument || isPhoto ? "WHAT TO PRINT" : "SERVICE DETAILS"}</span><b>{detailHeadingLabel}</b></div>
@@ -3144,7 +3154,7 @@ function OrderDetailPanel({
               ) : isPhoto ? (
                 <div className="spec-grid">
                   <div><span>Preset</span><b>{photoPresetLabel}</b></div><div><span>Photos</span><b>{photoCountLabel}</b></div>
-                  <div><span>Sheet specification</span><b>{String(pld.sheetLayout || defaultSheetSpec)}</b></div><div><span>Paper to load</span><b>{defaultPaperLoad}</b></div>
+                  <div><span>Colour mode</span><b>{isBwPhotoDetail ? "Black & White (→ B&W Printer)" : (isPassportDetail ? "Natural Colour (→ Passport)" : "Natural Colour (→ Photo)")}</b></div><div><span>Paper to load</span><b>{defaultPaperLoad}</b></div>
                 </div>
               ) : (
             <>
@@ -3154,8 +3164,19 @@ function OrderDetailPanel({
               </div>
               <div className="detail-subhead">COLOUR PLAN</div>
               <div className="colour-plan">
-                {Array.from({ length: Math.min(6, docPages) }, (_, index) => <PageChip page={index + 1} colour={isColour && index === 0} key={index} />)}
-                <b>{isColour ? (pld.colourPagesCount ? `Colour: ${pld.colourPagesCount} pages` : "All colour") : "All B&W"}</b>
+                {Array.from({ length: Math.min(6, docPages) }, (_, index) => {
+                  const chipCol = isAllColourDoc || (hasAnyColourDoc && (customColSet.size > 0 ? customColSet.has(index + 1) : true));
+                  return <PageChip page={index + 1} colour={chipCol} key={index} />;
+                })}
+                <b>
+                  {!hasAnyColourDoc
+                    ? "All B&W"
+                    : docColourCount > 0 && docBwCount > 0
+                      ? `${docColourCount}p Colour + ${docBwCount}p B&W (split)`
+                      : docColourCount > 0
+                        ? `Colour: ${docColourCount} pages`
+                        : "All colour"}
+                </b>
               </div>
             </>
               )}

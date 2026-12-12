@@ -4,6 +4,7 @@ import assert from 'assert';
 import { PDFDocument } from 'pdf-lib';
 import { buildSumatraSettings } from './sumatra';
 import { parsePageRange, processDocumentLayout, expandAndMergePdfParts } from './layout';
+import { resolveTargetPrinterForPart } from './index';
 import { cleanJobFiles, sweepTempDirectory } from './sweeper';
 import { executeDryRunPrint } from './dryrun';
 
@@ -221,6 +222,132 @@ async function runUnitTests() {
   assert.strictEqual(rangeRes.totalPages, 3, 'Custom range 1-3 on 5p doc prints only 3 pages with zero trailing white page');
   assert.strictEqual((await PDFDocument.load(rangeRes.parts[0].pdfBytes)).getPageCount(), 3);
   console.log('  ✓ Multi-file Document & Report isolation, A4 B&W routing, and Custom Range verified');
+
+  // Test 8: Complete Printer Routing Matrix (Passport B&W vs Colour, Custom Range Colour vs B&W, Mixed Split, & Reports)
+  console.log('Test 8: Deterministic printer routing across Passport, Custom Range, Split Colour, and Reports...');
+  const profiles = {
+    bw: 'HP-BW-Main',
+    bw_small: 'HP-BW-Small',
+    colour: 'Epson-Colour-Main',
+    colour_small: 'Canon-Colour-Small',
+    photo: 'Epson-Photo-A4',
+    passport_photo: 'Selphy-Passport-4x6',
+  };
+
+  // 8A: Passport B&W vs Passport Colour
+  const passportBwLayout = await processDocumentLayout(singlePhotoBytes, {
+    kind: 'photo',
+    paper: '4x6',
+    photoLayout: 'Passport 8-up',
+    photoSize: 'passport',
+    colorMode: 'bw',
+  } as any);
+  assert.strictEqual(passportBwLayout.parts[0].role, 'bw', 'Passport B&W must emit role=bw (NOT photo/colour)');
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: passportBwLayout.parts[0].role,
+      totalPartPages: 1,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: true,
+      jobPrinter: 'Selphy-Passport-4x6',
+      profiles,
+    }),
+    'HP-BW-Small',
+    'Passport B&W (1p) must go to B&W printer, even if job.printer said Passport/Colour'
+  );
+
+  const passportColourLayout = await processDocumentLayout(singlePhotoBytes, {
+    kind: 'photo',
+    paper: '4x6',
+    photoLayout: 'Passport 8-up',
+    photoSize: 'passport',
+    colorMode: 'colour',
+  } as any);
+  assert.strictEqual(passportColourLayout.parts[0].role, 'photo', 'Passport Colour emits role=photo');
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: passportColourLayout.parts[0].role,
+      totalPartPages: 1,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: true,
+      isBwPhotoOrder: false,
+      jobPrinter: '',
+      profiles,
+    }),
+    'Selphy-Passport-4x6',
+    'Passport Colour goes strictly to Passport 4x6 printer'
+  );
+
+  // 8B: Custom Range (2-4) with Colour & Custom Split Colour
+  const customRangeColour = await processDocumentLayout(mergedBytes, {
+    colorMode: 'color',
+    sided: 'single',
+    range: '2-4',
+  });
+  assert.strictEqual(customRangeColour.parts[0].role, 'colour', 'Custom range 2-4 full colour must keep role=colour');
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'colour',
+      totalPartPages: 3,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'HP-BW-Main',
+      profiles,
+    }),
+    'Canon-Colour-Small',
+    'Colour custom range (3p) must go to Colour (<=10p) printer even if stale jobPrinter was B&W'
+  );
+
+  const customSplit = await processDocumentLayout(mergedBytes, {
+    colorMode: 'custom',
+    colorPlan: { mode: 'custom', colorPages: [3] },
+    sided: 'single',
+    range: '2-4',
+  }, 'split');
+  assert.strictEqual(customSplit.parts.length, 2, 'Custom range 2-4 with p.3 colour splits into Colour + B&W parts');
+  assert.strictEqual(customSplit.parts[0].role, 'colour');
+  assert.deepStrictEqual(customSplit.parts[0].pagesList, [3]);
+  assert.strictEqual(customSplit.parts[1].role, 'bw');
+  assert.deepStrictEqual(customSplit.parts[1].pagesList, [2, 4]);
+
+  // 8C: Mixed mode='colour' when range excludes all custom colour pages must STILL go to B&W
+  const rangeNoCol = await processDocumentLayout(mergedBytes, {
+    colorMode: 'custom',
+    colorPlan: { mode: 'custom', colorPages: [1] },
+    range: '3-5',
+  }, 'colour');
+  assert.strictEqual(rangeNoCol.parts[0].role, 'bw', 'If custom range excludes all colour pages, route to B&W');
+
+  // 8D: Large Colour vs Large B&W routing (>10 pages)
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'colour',
+      totalPartPages: 15,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'HP-BW-Small',
+      profiles,
+    }),
+    'Epson-Colour-Main',
+    '15p Colour report/document must route to Main Colour printer, NOT <=10p or B&W'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'bw',
+      totalPartPages: 15,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'Epson-Colour-Main',
+      profiles,
+    }),
+    'HP-BW-Main',
+    '15p B&W report/document must route to Main B&W printer, even if job.printer said Colour'
+  );
+  console.log('  ✓ Complete Passport, Custom Range, Split Colour, and Report routing matrix verified');
 
   console.log('\n🎉 All Agent Unit Tests passed successfully!\n');
 }

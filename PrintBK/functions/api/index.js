@@ -1440,10 +1440,11 @@ app.post('/orders', async (req, res) => {
       const payloadStr = esc(JSON.stringify(item.specifications || {}));
       const price = Number(item.computedPricing?.lineTotal || 0);
       const fileRefs = esc(JSON.stringify(rawFileRefs));
-      const spPaper = String(item.specifications?.paper || item.specifications?.size || '').toLowerCase();
       const spColor = String(item.specifications?.colorMode || item.specifications?.colourMode || '').toLowerCase();
-      const isBwA4PhotoItem = kind.includes('photo') && spPaper !== '4x6' && spPaper !== 'passport' && (spColor === 'bw' || spColor.includes('b&w'));
-      const printerRole = kind.includes('colour') ? 'colour' : (isBwA4PhotoItem ? 'bw' : (kind.includes('photo') ? 'photo' : (kind.includes('bw') ? 'bw' : 'none')));
+      const isBwPhotoItem = kind.includes('photo') && (spColor === 'bw' || spColor.includes('b&w'));
+      const isReportColourItem = kind === 'report' && Number(item.specifications?.colourPagesCount || 0) > 0;
+      const isReportMixedItem = kind === 'report' && isReportColourItem && Number(item.specifications?.bwPagesCount || 0) > 0;
+      const printerRole = kind.includes('colour') ? 'colour' : (isBwPhotoItem ? 'bw' : (kind.includes('photo') ? 'photo' : (isReportMixedItem ? 'both' : (isReportColourItem ? 'colour' : ((kind.includes('bw') || kind === 'report') ? 'bw' : 'none')))));
 
       const itemRecord = {
         id: itemId,

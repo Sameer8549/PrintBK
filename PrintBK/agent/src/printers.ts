@@ -23,8 +23,11 @@ function inferRole(name: string, fallbackProfiles?: Record<string, string>): 'bw
   const lower = name.toLowerCase();
   if (fallbackProfiles) {
     if (fallbackProfiles.bw && fallbackProfiles.bw.trim().toLowerCase() === lower) return 'bw';
+    if (fallbackProfiles.bw_small && fallbackProfiles.bw_small.trim().toLowerCase() === lower) return 'bw';
     if (fallbackProfiles.colour && fallbackProfiles.colour.trim().toLowerCase() === lower) return 'colour';
+    if (fallbackProfiles.colour_small && fallbackProfiles.colour_small.trim().toLowerCase() === lower) return 'colour';
     if (fallbackProfiles.photo && fallbackProfiles.photo.trim().toLowerCase() === lower) return 'photo';
+    if (fallbackProfiles.passport_photo && fallbackProfiles.passport_photo.trim().toLowerCase() === lower) return 'photo';
   }
   if (lower.includes('photo') || lower.includes('l805') || lower.includes('g570') || lower.includes('pixma')) {
     return 'photo';

@@ -152,6 +152,35 @@ export async function processDocumentLayout(
   return processPageSubset(sourceDoc, pdfBuffer, activePageNumbers, originalPageCount, options, mixedColourMode, orderContext);
 }
 
+async function drawFittedPageOrBlank(
+  targetDoc: PDFDocument,
+  sourcePage: any,
+  targetW: number,
+  targetH: number,
+  margin: number
+): Promise<void> {
+  const outPage = targetDoc.addPage([targetW, targetH]);
+  // pdf-lib defers MissingPageContentsEmbeddingError until save() if source page has no /Contents stream
+  const hasContents = typeof sourcePage?.node?.Contents === 'function'
+    ? Boolean(sourcePage.node.Contents())
+    : Boolean(sourcePage?.node?.get?.((sourcePage as any).doc?.context?.obj?.('Contents')));
+  if (!hasContents) {
+    return;
+  }
+  const embedded = await targetDoc.embedPage(sourcePage);
+  const availW = Math.max(1, targetW - margin * 2);
+  const availH = Math.max(1, targetH - margin * 2);
+  const scale = Math.min(availW / embedded.width, availH / embedded.height);
+  const drawW = embedded.width * scale;
+  const drawH = embedded.height * scale;
+  outPage.drawPage(embedded, {
+    x: (targetW - drawW) / 2,
+    y: (targetH - drawH) / 2,
+    width: drawW,
+    height: drawH,
+  });
+}
+
 async function processPageSubset(
   sourceDoc: PDFDocument,
   pdfBuffer: Buffer | Uint8Array,
@@ -171,7 +200,7 @@ async function processPageSubset(
   );
   const effectiveSidesPre = options.sided || options.sides || 'single';
   const colorModePre = String(options.colorMode || options.colorPlan?.mode || options.colourMode || '').toLowerCase();
-  const isCustomColourPre = colorModePre === 'custom' && (options.colorPlan?.colorPages?.length || 0) > 0;
+  const isCustomColourPre = colorModePre === 'custom' && (Array.isArray(options.colorPlan?.colorPages) || Number(options.colourPagesCount || 0) > 0);
   const hasRotations = Boolean(options.pageRotations && Object.values(options.pageRotations).some(v => Number(v || 0) !== 0));
   const isFullRange = activePageNumbers.length === originalPageCount && activePageNumbers.every((n, idx) => n === idx + 1);
   const needsOrientationForce = options.orientation === 'portrait' || options.orientation === 'landscape';
@@ -188,7 +217,8 @@ async function processPageSubset(
     (!options.layout || options.layout === 'standard')
   ) {
     const isPhotoItemFast = options.kind === 'photo' || String(options.kind || '').includes('photo');
-    const isBwPhotoFast = isPhotoItemFast && !isPhoto4x6Target && (colorModePre === 'bw' || colorModePre.includes('b&w'));
+    // ANY photo selected as B&W (Passport, 4x6, or A4) routes strictly to B&W printer
+    const isBwPhotoFast = isPhotoItemFast && (colorModePre === 'bw' || colorModePre.includes('b&w'));
     const isColourFast =
       !isBwPhotoFast && (
         isPhotoItemFast ||
@@ -196,7 +226,7 @@ async function processPageSubset(
         colorModePre === 'colour' ||
         colorModePre === 'color' ||
         colorModePre === 'all' ||
-        (colorModePre !== 'bw' && Number(options.colourPagesCount || 0) > 0)
+        (colorModePre !== 'bw' && colorModePre !== 'custom' && Number(options.colourPagesCount || 0) > 0)
       );
     const duplexFast: 'simplex' | 'duplexlong' | 'duplexshort' =
       effectiveSidesPre === 'double'
@@ -258,48 +288,12 @@ async function processPageSubset(
       if (already4x6) {
         processedDoc.addPage(page);
       } else {
-        const embedded = await processedDoc.embedPage(page);
-        const scale = Math.min(targetW / embedded.width, targetH / embedded.height);
-        const drawW = embedded.width * scale;
-        const drawH = embedded.height * scale;
-        const outPage = processedDoc.addPage([targetW, targetH]);
-        outPage.drawPage(embedded, {
-          x: (targetW - drawW) / 2,
-          y: (targetH - drawH) / 2,
-          width: drawW,
-          height: drawH,
-        });
+        await drawFittedPageOrBlank(processedDoc, page, targetW, targetH, 0);
       }
     } else if (options.orientation === 'portrait' && effW > effH) {
-      const targetW = 595.28;
-      const targetH = 841.89;
-      const margin = 18;
-      const embedded = await processedDoc.embedPage(page);
-      const scale = Math.min((targetW - margin * 2) / embedded.width, (targetH - margin * 2) / embedded.height);
-      const drawW = embedded.width * scale;
-      const drawH = embedded.height * scale;
-      const outPage = processedDoc.addPage([targetW, targetH]);
-      outPage.drawPage(embedded, {
-        x: (targetW - drawW) / 2,
-        y: (targetH - drawH) / 2,
-        width: drawW,
-        height: drawH,
-      });
+      await drawFittedPageOrBlank(processedDoc, page, 595.28, 841.89, 18);
     } else if (options.orientation === 'landscape' && effW < effH) {
-      const targetW = 841.89;
-      const targetH = 595.28;
-      const margin = 18;
-      const embedded = await processedDoc.embedPage(page);
-      const scale = Math.min((targetW - margin * 2) / embedded.width, (targetH - margin * 2) / embedded.height);
-      const drawW = embedded.width * scale;
-      const drawH = embedded.height * scale;
-      const outPage = processedDoc.addPage([targetW, targetH]);
-      outPage.drawPage(embedded, {
-        x: (targetW - drawW) / 2,
-        y: (targetH - drawH) / 2,
-        width: drawW,
-        height: drawH,
-      });
+      await drawFittedPageOrBlank(processedDoc, page, 841.89, 595.28, 18);
     } else {
       processedDoc.addPage(page);
     }
@@ -380,11 +374,12 @@ async function processPageSubset(
         totalPages: finalPageCount
       };
     } else {
-      // Mixed mode: Send everything to colour printer (StartDoc/EndDoc isolates sheets without blank padding)
+      // Mixed mode: send to colour printer ONLY if at least one active page in range is actually marked colour; otherwise B&W
+      const hasAnyColourInRange = activePageNumbers.some(p => colorPagesSet.has(p));
       const bytes = await processedDoc.save();
       return {
         parts: [{
-          role: 'colour',
+          role: hasAnyColourInRange ? 'colour' : 'bw',
           duplex: effectiveDuplex,
           copies: requestedCopies,
           pdfBytes: bytes,
@@ -397,9 +392,9 @@ async function processPageSubset(
   }
 
   // Uniform document (Photo Sheet, All Colour, or All B&W)
-  // A4 paper photos chosen as B&W must route strictly to B&W printer; 4x6 / Colour photos stay on Photo/Colour.
+  // ANY photo selected as B&W (Passport, 4x6, or A4) must route strictly to B&W printer; Colour photos stay on Photo/Passport.
   const isPhotoItem = options.kind === 'photo' || String(options.kind || '').includes('photo');
-  const isBwPhoto = isPhotoItem && !isPhoto4x6Target && (colorModeStr === 'bw' || colorModeStr.includes('b&w'));
+  const isBwPhoto = isPhotoItem && (colorModeStr === 'bw' || colorModeStr.includes('b&w'));
   const isColour =
     !isBwPhoto && (
       isPhotoItem ||
@@ -407,7 +402,7 @@ async function processPageSubset(
       colorModeStr === 'colour' ||
       colorModeStr === 'color' ||
       colorModeStr === 'all' ||
-      (colorModeStr !== 'bw' && Number(options.colourPagesCount || 0) > 0)
+      (colorModeStr !== 'bw' && colorModeStr !== 'custom' && Number(options.colourPagesCount || 0) > 0)
     );
 
   const bytes = await processedDoc.save();

@@ -1183,22 +1183,111 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
     for (const itemToPrint of printableItems) {
       if (['printed'].includes(itemToPrint.status)) continue;
 
-      const itemKind = itemToPrint.kind || 'document_bw';
+      const itemKind = String(itemToPrint.kind || 'document_bw').toLowerCase();
       const isPhoto = itemKind.includes('photo');
-      const isColour = itemKind.includes('colour') && !isPhoto;
-      const itemRole = isPhoto ? 'photo' : (isColour ? 'colour' : 'bw');
+      const isReport = itemKind === 'report' || itemKind === 'reports';
+      let itemColourFlag = itemKind.includes('colour') && !isPhoto;
+      let isMixedSplit = false;
 
       const cleanPrinter = (name) => {
         const s = String(name || '').trim();
         const lower = s.toLowerCase();
-        if (!s || ['none', 'null', 'undefined', 'unassigned', 'bw', 'colour', 'color', 'photo', 'both', 'default printer', 'b&w printer', 'bw printer', 'colour printer', 'color printer', 'photo printer', 'no b&w printer', 'no bw printer', 'no colour printer', 'no color printer', 'no photo printer'].includes(lower)) {
+        if (!s || ['none', 'null', 'undefined', 'unassigned', 'bw', 'bw_small', 'colour', 'colour_small', 'color', 'photo', 'passport_photo', 'both', 'default printer', 'b&w printer', 'bw printer', 'colour printer', 'color printer', 'photo printer', 'no b&w printer', 'no bw printer', 'no colour printer', 'no color printer', 'no photo printer'].includes(lower)) {
           return '';
         }
         return s;
       };
 
+      let totalPagesCount = 11;
+      let isPassportPhoto = false;
+      let isBwPhoto = false;
+      let itemPayload = {};
+      try {
+        itemPayload = typeof itemToPrint.payload === 'string' ? JSON.parse(itemToPrint.payload || '{}') : (itemToPrint.payload || {});
+        const s = itemPayload.settings || itemPayload;
+        const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
+        const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
+        const explicitPaper = String(itemPayload.paper || s.paper || itemPayload.size || '').toLowerCase();
+        const perFileColorModes = filesArr
+          .map((f) => String(f?.settings?.colorMode || f?.colorMode || f?.colourMode || '').toLowerCase())
+          .filter(Boolean);
+        const itemColorMode = String(
+          s.colorMode ||
+          s.colourMode ||
+          itemPayload.colorMode ||
+          s.colorPlan?.mode ||
+          (perFileColorModes.length === 1 ? perFileColorModes[0] : '') ||
+          ''
+        ).toLowerCase();
+
+        isBwPhoto = isPhoto && (
+          itemColorMode === 'bw' ||
+          itemColorMode.includes('b&w') ||
+          (perFileColorModes.length > 0 && perFileColorModes.every((cm) => cm === 'bw' || cm.includes('b&w')))
+        );
+        const isExplicitA4 = explicitPaper === 'a4' && String(itemPayload.size || '').toLowerCase() !== 'passport' && String(s.photoSize || '').toLowerCase() !== 'passport';
+        isPassportPhoto = isPhoto && !isBwPhoto && !isExplicitA4 && (
+          String(itemPayload.size || '').toLowerCase() === 'passport' ||
+          String(s.photoSize || '').toLowerCase() === 'passport' ||
+          String(itemPayload.photoLayout || s.photoLayout || s.layout || '').toLowerCase().includes('passport') ||
+          filesArr.some((f) => {
+            const fp = String(f?.settings?.paper || f?.paper || '').toLowerCase();
+            const fl = String(f?.settings?.photoLayout || f?.photoLayout || f?.settings?.photoSize || f?.cropMeta?.layout || '').toLowerCase();
+            return fp !== 'a4' && fl.includes('passport');
+          })
+        );
+
+        let docPages = resolveSelectedPagesCount({ ...s, ...itemPayload });
+        if (filesArr.length > 0 && !itemPayload.isMergedDocument) {
+          docPages = filesArr.reduce((acc, f) => {
+            const fc = Math.max(1, Number(f?.settings?.copies || f?.copies || 1));
+            const fp = resolveSelectedPagesCount(f);
+            return acc + fp * fc;
+          }, 0);
+          docPages = docPages > 0 ? docPages : 1;
+          totalPagesCount = filesArr.some(f => f?.settings?.copies || f?.copies) ? docPages : (docPages * copies);
+        } else if (docPages > 0) {
+          totalPagesCount = docPages * copies;
+        }
+
+        // Determine accurate colour vs B&W vs mixed routing for Reports & Documents
+        if (isReport || !isPhoto) {
+          const hasColourFiles = filesArr.some((f) => {
+            const fm = String(f?.settings?.colorMode || f?.colorMode || f?.colourMode || '').toLowerCase();
+            const fcp = Number(f?.colourPagesCount || f?.settings?.colourPagesCount || 0);
+            const fPlanLen = Array.isArray(f?.settings?.colorPlan?.colorPages) ? f.settings.colorPlan.colorPages.length : 0;
+            return fm === 'colour' || fm === 'color' || fm === 'all' || fcp > 0 || (fm === 'custom' && fPlanLen > 0);
+          });
+          const hasBwFiles = filesArr.some((f) => {
+            const fm = String(f?.settings?.colorMode || f?.colorMode || f?.colourMode || '').toLowerCase();
+            const fbp = Number(f?.bwPagesCount || f?.settings?.bwPagesCount || 0);
+            const fcp = Number(f?.colourPagesCount || f?.settings?.colourPagesCount || 0);
+            return fm === 'bw' || fbp > 0 || (fm === 'custom' && resolveSelectedPagesCount(f) > fcp);
+          });
+
+          if (isReport) {
+            const colCnt = Number(itemPayload.colourPagesCount || 0);
+            const bwCnt = Number(itemPayload.bwPagesCount || 0);
+            if ((hasColourFiles && hasBwFiles) || (colCnt > 0 && bwCnt > 0)) {
+              isMixedSplit = true;
+              itemColourFlag = true;
+            } else if (hasColourFiles || colCnt > 0 || itemColorMode === 'colour' || itemColorMode === 'color') {
+              itemColourFlag = true;
+            } else {
+              itemColourFlag = false;
+            }
+          } else if (itemColourFlag) {
+            const colCnt = Number(itemPayload.colourPagesCount || 0);
+            const bwCnt = Number(itemPayload.bwPagesCount || 0);
+            if (colCnt > 0 && bwCnt > 0) isMixedSplit = true;
+          }
+        }
+      } catch (_) {}
+
+      const effectiveItemRole = isBwPhoto ? 'bw' : (isPhoto ? 'photo' : (isMixedSplit ? 'both' : (itemColourFlag ? 'colour' : 'bw')));
+
       let itemTargetPrinter = cleanPrinter(req.body?.targetPrinter || req.body?.printerName || '');
-      if (!itemTargetPrinter) {
+      if (!itemTargetPrinter && !isMixedSplit) {
         const memShop = global.__printbk_shop_settings || {};
         const memInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
         let dbInfo = {};
@@ -1222,73 +1311,37 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           ...perDeviceMap,
           ...reqMapping
         };
-        let totalPagesCount = 11;
-        let isPassportPhoto = false;
-        let isBwA4Photo = false;
-        try {
-          const itemPayload = typeof itemToPrint.payload === 'string' ? JSON.parse(itemToPrint.payload || '{}') : (itemToPrint.payload || {});
-          const s = itemPayload.settings || itemPayload;
-          const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
-          const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
-          const explicitPaper = String(itemPayload.paper || s.paper || itemPayload.size || '').toLowerCase();
-          const itemColorMode = String(s.colorMode || s.colourMode || itemPayload.colorMode || s.colorPlan?.mode || '').toLowerCase();
-          const isExplicitA4 = explicitPaper === 'a4' && String(itemPayload.size || '').toLowerCase() !== 'passport' && String(s.photoSize || '').toLowerCase() !== 'passport';
-          isPassportPhoto = isPhoto && !isExplicitA4 && (
-            String(itemPayload.size || '').toLowerCase() === 'passport' ||
-            String(s.photoSize || '').toLowerCase() === 'passport' ||
-            String(itemPayload.photoLayout || s.photoLayout || s.layout || '').toLowerCase().includes('passport') ||
-            filesArr.some((f) => {
-              const fp = String(f?.settings?.paper || f?.paper || '').toLowerCase();
-              const fl = String(f?.settings?.photoLayout || f?.photoLayout || f?.settings?.photoSize || f?.cropMeta?.layout || '').toLowerCase();
-              return fp !== 'a4' && fl.includes('passport');
-            })
-          );
-          isBwA4Photo = isPhoto && !isPassportPhoto && explicitPaper !== '4x6' && (itemColorMode === 'bw' || itemColorMode.includes('b&w'));
-          let docPages = resolveSelectedPagesCount({ ...s, ...itemPayload });
-          if (filesArr.length > 0 && !itemPayload.isMergedDocument) {
-            docPages = filesArr.reduce((acc, f) => {
-              const fc = Math.max(1, Number(f?.settings?.copies || f?.copies || 1));
-              const fp = resolveSelectedPagesCount(f);
-              return acc + fp * fc;
-            }, 0);
-            docPages = docPages > 0 ? docPages : 1;
-            totalPagesCount = filesArr.some(f => f?.settings?.copies || f?.copies) ? docPages : (docPages * copies);
-          } else if (docPages > 0) {
-            totalPagesCount = docPages * copies;
-          }
-        } catch (_) {}
-        const effectiveItemRole = isBwA4Photo ? 'bw' : itemRole;
-        const useSmallBw = (!isPhoto || isBwA4Photo) && !isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
-        const useSmallColour = !isPhoto && isColour && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.colour_small));
+        const useSmallBw = (!isPhoto || isBwPhoto) && !itemColourFlag && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.bw_small));
+        const useSmallColour = !isPhoto && itemColourFlag && totalPagesCount <= 10 && Boolean(cleanPrinter(authoritativeMapping.colour_small));
         itemTargetPrinter = cleanPrinter(
-          isPassportPhoto
-            ? (authoritativeMapping.passport_photo || authoritativeMapping.photo || authoritativeMapping.colour)
-            : isBwA4Photo
-              ? (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
+          isBwPhoto
+            ? (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
+            : isPassportPhoto
+              ? (authoritativeMapping.passport_photo || authoritativeMapping.photo || authoritativeMapping.colour)
               : isPhoto
                 ? (authoritativeMapping.photo || authoritativeMapping.colour)
-                : isColour
+                : itemColourFlag
                   ? (useSmallColour ? authoritativeMapping.colour_small : authoritativeMapping.colour)
                   : (useSmallBw ? authoritativeMapping.bw_small : authoritativeMapping.bw)
         );
       }
-      if (!itemTargetPrinter && zcql) {
+      if (!itemTargetPrinter && !isMixedSplit && zcql) {
         try {
           const pRows = await zcql.executeZCQLQuery(`SELECT name, role FROM printers WHERE role = '${effectiveItemRole}' OR role = 'both' ORDER BY online DESC LIMIT 1`);
           if (pRows && pRows.length > 0) itemTargetPrinter = cleanPrinter(pRows[0].printers.name);
         } catch (_) {}
       }
-      if (!itemTargetPrinter && global.__printbk_printers) {
+      if (!itemTargetPrinter && !isMixedSplit && global.__printbk_printers) {
         for (const [pName, p] of global.__printbk_printers) {
           const candidate = cleanPrinter(p.name || pName);
           if (!candidate) continue;
-          if (isPhoto && !isBwA4Photo && (p.role === 'photo' || p.role === 'colour' || p.role === 'both')) {
+          if (isPhoto && !isBwPhoto && (p.role === 'photo' || p.role === 'colour' || p.role === 'both')) {
             itemTargetPrinter = candidate;
             break;
-          } else if (isColour && (p.role === 'colour' || p.role === 'both')) {
+          } else if (itemColourFlag && (p.role === 'colour' || p.role === 'both')) {
             itemTargetPrinter = candidate;
             break;
-          } else if ((!isPhoto || isBwA4Photo) && !isColour && (p.role === 'bw' || p.role === 'both')) {
+          } else if ((!isPhoto || isBwPhoto) && !itemColourFlag && (p.role === 'bw' || p.role === 'both')) {
             itemTargetPrinter = candidate;
             break;
           }
@@ -2257,7 +2310,7 @@ router.get('/today', async (req, res) => {
         else upi += tot;
 
         for (const f of (b.files || [])) {
-          totalPages += Number(f.pages || 1) * Number(f.settings?.copies || 1);
+          totalPages += resolveSelectedPagesCount(f) * Number(f.settings?.copies || 1);
         }
 
         const created = Number(o.created_at || 0);

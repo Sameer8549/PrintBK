@@ -374,4 +374,93 @@ describe('basketToOrderItems', () => {
     expect(items[1].specifications.size).toBe('passport');
     expect(items[1].specifications.colorMode).toBe('colour');
   });
+
+  it('routes B&W Passport photo cleanly with bwSubtotal and separates mixed Report colour/bw files', () => {
+    const basket: Basket = {
+      files: [
+        {
+          id: 'passport-bw-1',
+          name: 'Passport_BW.jpg',
+          size: 1024,
+          type: 'image',
+          pages: 1,
+          colorPages: 0,
+          isPhotoSheet: true,
+          cloudId: 'cloud-passport-bw',
+          settings: {
+            copies: 1,
+            colorMode: 'bw',
+            sided: 'single',
+            paper: '4x6',
+            photoLayout: 'Passport 8-up',
+            orientation: 'landscape',
+            nUp: 1,
+            layout: 'standard',
+            pageRotations: {},
+          },
+        } as any,
+        {
+          id: 'rep-bw-1',
+          name: 'Report_Body.pdf',
+          size: 2048,
+          type: 'pdf',
+          pages: 10,
+          colorPages: 0,
+          isReport: true,
+          cloudId: 'cloud-rep-bw',
+          settings: {
+            copies: 1,
+            colorMode: 'bw',
+            sided: 'double',
+            paper: 'A4',
+            orientation: 'portrait',
+            nUp: 1,
+            layout: 'standard',
+            pageRotations: {},
+            range: '1-4',
+          },
+        } as any,
+        {
+          id: 'rep-col-1',
+          name: 'Report_Charts.pdf',
+          size: 2048,
+          type: 'pdf',
+          pages: 8,
+          colorPages: 8,
+          isReport: true,
+          cloudId: 'cloud-rep-col',
+          settings: {
+            copies: 1,
+            colorMode: 'color',
+            sided: 'single',
+            paper: 'A4',
+            orientation: 'portrait',
+            nUp: 1,
+            layout: 'standard',
+            pageRotations: {},
+            range: '2-4',
+          },
+        } as any,
+      ],
+      services: [],
+    };
+
+    const items = basketToOrderItems(basket, defaultShopConfig);
+    expect(items).toHaveLength(2);
+    expect(items[0].type).toBe('photo');
+    expect(items[0].specifications.size).toBe('passport');
+    expect(items[0].specifications.colorMode).toBe('bw');
+    expect(items[0].computedPricing.bwSubtotal).toBeGreaterThan(0);
+    expect(items[0].computedPricing.colourSubtotal).toBe(0);
+
+    const rep = items[1];
+    expect(rep.type).toBe('report');
+    expect(rep.specifications.pages).toBe(7); // 4 + 3 selected pages
+    expect(rep.specifications.bwPagesCount).toBe(4);
+    expect(rep.specifications.colourPagesCount).toBe(3);
+    expect(rep.specifications.files?.[0]?.colorMode).toBe('bw');
+    expect(rep.specifications.files?.[0]?.range).toBe('1-4');
+    expect(rep.specifications.files?.[1]?.colorMode).toBe('color');
+    expect(rep.specifications.files?.[1]?.range).toBe('2-4');
+  });
 });
