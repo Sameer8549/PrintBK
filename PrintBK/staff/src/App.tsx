@@ -664,6 +664,8 @@ function Header({
   onRefresh,
   updateInfo,
   onOpenUpdate,
+  view,
+  onPrinters,
   onSettings,
   onToday,
   onOrders,
@@ -678,6 +680,8 @@ function Header({
   onRefresh?: () => void
   updateInfo?: any
   onOpenUpdate?: () => void
+  view?: string
+  onPrinters: () => void
   onSettings: () => void
   onToday: () => void
   onOrders: () => void
@@ -744,7 +748,10 @@ function Header({
         <Button kind="ghost" className={sound ? "is-active" : ""} onClick={() => setSound(!sound)}>
           <Icon name="volume" /><span>{sound ? "Sound on" : "Sound off"}</span>
         </Button>
-        <Button kind="ghost" onClick={onToday}><Icon name="analytics" /><span>Today</span></Button>
+        <Button kind="ghost" className={view === "printers" ? "is-active" : ""} onClick={onPrinters}>
+          <Icon name="printer" /><span>Printers</span>
+        </Button>
+        <Button kind="ghost" className={view === "today" || view === "history" ? "is-active" : ""} onClick={onToday}><Icon name="analytics" /><span>Today</span></Button>
         <Button kind="ghost" onClick={onSettings}><Icon name="settings" /><span>Settings</span></Button>
       </nav>
     </header>
@@ -1116,15 +1123,423 @@ function ToggleRow({
   )
 }
 
-function PrinterSettingsPanel({
+function PrintersSelectionPage({
   printers,
+  shop,
+  onBack,
+  onRefreshLive,
+  onLocalPrintersUpdated,
+}: {
+  printers: LivePrinter[]
+  shop: LiveShop
+  onBack: () => void
+  onRefreshLive: () => void
+  onLocalPrintersUpdated?: () => void
+}) {
+  const configuredBw = (shop as any)?.printer_mapping?.bw || (shop as any)?.shop_info?.printer_mapping?.bw || ""
+  const configuredBwSmall = (shop as any)?.printer_mapping?.bw_small || (shop as any)?.shop_info?.printer_mapping?.bw_small || ""
+  const configuredColour = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
+  const configuredColourSmall = (shop as any)?.printer_mapping?.colour_small || (shop as any)?.shop_info?.printer_mapping?.colour_small || ""
+  const configuredPhoto = (shop as any)?.printer_mapping?.photo || (shop as any)?.shop_info?.printer_mapping?.photo || ""
+  const configuredPassportPhoto = (shop as any)?.printer_mapping?.passport_photo || (shop as any)?.shop_info?.printer_mapping?.passport_photo || ""
+
+  const [selectedBw, setSelectedBw] = useState<string>(configuredBw)
+  const [selectedBwSmall, setSelectedBwSmall] = useState<string>(configuredBwSmall)
+  const [selectedColour, setSelectedColour] = useState<string>(configuredColour)
+  const [selectedColourSmall, setSelectedColourSmall] = useState<string>(configuredColourSmall)
+  const [selectedPhoto, setSelectedPhoto] = useState<string>(configuredPhoto)
+  const [selectedPassportPhoto, setSelectedPassportPhoto] = useState<string>(configuredPassportPhoto)
+  const [mixedMode, setMixedMode] = useState(shop.mixed_colour_mode || "split")
+  const [localSystemPrinters, setLocalSystemPrinters] = useState<LivePrinter[]>([])
+  const [scanningSystem, setScanningSystem] = useState(false)
+  const [testStatus, setTestStatus] = useState<Record<string, string>>({})
+  const [saveBanner, setSaveBanner] = useState<string | null>(null)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+
+  const scanSystemPrinters = async () => {
+    setScanningSystem(true)
+    try {
+      if (typeof window !== "undefined" && (window as any).printbkCounter?.getDiscoveredPrinters) {
+        const sys = await (window as any).printbkCounter.getDiscoveredPrinters()
+        if (Array.isArray(sys) && sys.length > 0) {
+          const mapped: LivePrinter[] = sys.map((p: any) => ({
+            id: p.name,
+            name: p.name,
+            role: p.role || "both",
+            online: p.online !== false,
+            status: p.status || "ready",
+            paper_info: p.paper_info || { A4: true, Legal: true, A3: false },
+          }))
+          setLocalSystemPrinters(mapped)
+        }
+      }
+    } catch (e) {
+      console.warn("Scan system printers warning:", e)
+    } finally {
+      setScanningSystem(false)
+    }
+  }
+
+  useEffect(() => {
+    scanSystemPrinters()
+  }, [])
+
+  useEffect(() => {
+    if (configuredBw !== undefined) setSelectedBw(configuredBw)
+  }, [configuredBw])
+  useEffect(() => {
+    if (configuredBwSmall !== undefined) setSelectedBwSmall(configuredBwSmall)
+  }, [configuredBwSmall])
+  useEffect(() => {
+    if (configuredColour !== undefined) setSelectedColour(configuredColour)
+  }, [configuredColour])
+  useEffect(() => {
+    if (configuredColourSmall !== undefined) setSelectedColourSmall(configuredColourSmall)
+  }, [configuredColourSmall])
+  useEffect(() => {
+    if (configuredPhoto !== undefined) setSelectedPhoto(configuredPhoto)
+  }, [configuredPhoto])
+  useEffect(() => {
+    if (configuredPassportPhoto !== undefined) setSelectedPassportPhoto(configuredPassportPhoto)
+  }, [configuredPassportPhoto])
+  useEffect(() => {
+    if (shop.mixed_colour_mode) setMixedMode(shop.mixed_colour_mode)
+  }, [shop.mixed_colour_mode])
+
+  const mergedPrintersMap = new Map<string, LivePrinter>()
+  for (const p of printers) {
+    if (p && p.name) mergedPrintersMap.set(p.name, p)
+  }
+  for (const p of localSystemPrinters) {
+    if (p && p.name && !mergedPrintersMap.has(p.name)) {
+      mergedPrintersMap.set(p.name, p)
+    }
+  }
+  const allPrinters = Array.from(mergedPrintersMap.values())
+
+  const bwPrinter = selectedBw ? (allPrinters.find((p) => p.name === selectedBw) || { id: selectedBw, name: selectedBw, role: "bw", online: true }) : allPrinters.find((p) => p.role === "bw")
+  const bwSmallPrinter = selectedBwSmall ? (allPrinters.find((p) => p.name === selectedBwSmall) || { id: selectedBwSmall, name: selectedBwSmall, role: "bw_small", online: true }) : null
+  const colourPrinter = selectedColour ? (allPrinters.find((p) => p.name === selectedColour) || { id: selectedColour, name: selectedColour, role: "colour", online: true }) : allPrinters.find((p) => p.role === "colour")
+  const colourSmallPrinter = selectedColourSmall ? (allPrinters.find((p) => p.name === selectedColourSmall) || { id: selectedColourSmall, name: selectedColourSmall, role: "colour_small", online: true }) : null
+  const photoPrinter = selectedPhoto ? (allPrinters.find((p) => p.name === selectedPhoto) || { id: selectedPhoto, name: selectedPhoto, role: "photo", online: true }) : allPrinters.find((p) => p.role === "photo")
+  const passportPhotoPrinter = selectedPassportPhoto ? (allPrinters.find((p) => p.name === selectedPassportPhoto) || { id: selectedPassportPhoto, name: selectedPassportPhoto, role: "passport_photo", online: true }) : null
+
+  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo", name: string) => {
+    const cleanName = String(name || "").trim()
+    const isOptionalRole = role === "bw_small" || role === "colour_small" || role === "passport_photo"
+    if (!cleanName && !isOptionalRole) return
+    if (role === "bw") setSelectedBw(cleanName)
+    if (role === "bw_small") setSelectedBwSmall(cleanName)
+    if (role === "colour") setSelectedColour(cleanName)
+    if (role === "colour_small") setSelectedColourSmall(cleanName)
+    if (role === "photo") setSelectedPhoto(cleanName)
+    if (role === "passport_photo") setSelectedPassportPhoto(cleanName)
+
+    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string } = { [role]: cleanName }
+    const nextMapping: Record<string, string> = {
+      bw: role === "bw" ? cleanName : (selectedBw || configuredBw || bwPrinter?.name || ""),
+      bw_small: role === "bw_small" ? cleanName : (selectedBwSmall || configuredBwSmall || ""),
+      colour: role === "colour" ? cleanName : (selectedColour || configuredColour || colourPrinter?.name || ""),
+      colour_small: role === "colour_small" ? cleanName : (selectedColourSmall || configuredColourSmall || ""),
+      photo: role === "photo" ? cleanName : (selectedPhoto || configuredPhoto || photoPrinter?.name || ""),
+      passport_photo: role === "passport_photo" ? cleanName : (selectedPassportPhoto || configuredPassportPhoto || ""),
+    }
+
+    let localAssigned = false
+    let settingsSaved = false
+    setErrorMsg(null)
+    try {
+      const localCfg = await (window as any).printbkCounter?.getLocalPrintersConfig?.().catch?.(() => null)
+      const deviceId = localCfg?.staffDeviceId || (typeof localStorage !== "undefined" ? localStorage.getItem("printbk_staff_device_id") : null) || undefined
+      if (typeof (window as any).printbkCounter?.updatePrinters === "function") {
+        await (window as any).printbkCounter.updatePrinters(partialUpdate)
+        localAssigned = true
+        onLocalPrintersUpdated?.()
+      }
+      try {
+        await updateShopSettings({
+          ...(deviceId ? { device_id: deviceId, device_printer_mapping: nextMapping } : { printer_mapping: nextMapping })
+        })
+        settingsSaved = true
+      } catch (settingsErr: any) {
+        if (!localAssigned) throw settingsErr
+      }
+      if (cleanName && !isOptionalRole && settingsSaved) {
+        await addStaffPrinter(cleanName, role, undefined, undefined, undefined, deviceId).catch(() => {})
+      }
+      if (localAssigned || settingsSaved) {
+        setSaveBanner(cleanName ? `✓ Saved "${cleanName}" for ${role.replace("_", " ").toUpperCase()} on this PC` : `✓ Cleared optional slot ${role.replace("_", " ").toUpperCase()}`)
+        setTimeout(() => setSaveBanner(null), 3500)
+        onRefreshLive()
+        return
+      }
+      throw new Error("Could not save printer mapping")
+    } catch (err: any) {
+      if (!localAssigned && !settingsSaved) {
+        setErrorMsg("Failed to assign printer: " + (err?.message || "Unknown error"))
+      }
+    }
+  }
+
+  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo" = "bw") => {
+    const target = printerIdOrName || (allPrinters[0]?.name || allPrinters[0]?.id)
+    if (!target) {
+      setErrorMsg("No printer selected to test. Choose a printer from the dropdown first.")
+      return
+    }
+    try {
+      setTestStatus((prev) => ({ ...prev, [target]: "Sending test print…" }))
+      if (typeof window !== "undefined" && (window as any).printbkCounter?.triggerTestPrint) {
+        const desktopRes = await (window as any).printbkCounter.triggerTestPrint(role, target)
+        if (desktopRes && (desktopRes.success || desktopRes.ok)) {
+          setTestStatus((prev) => ({ ...prev, [target]: "Sent to local printer queue successfully" }))
+          return
+        }
+      }
+      await testPrintPrinter(target, target)
+      setTestStatus((prev) => ({ ...prev, [target]: "Sent to printer successfully" }))
+    } catch (err: any) {
+      setTestStatus((prev) => ({ ...prev, [target]: err.message || "Test print failed" }))
+    }
+  }
+
+  const handleMixedModeChange = async (mode: "split" | "colour") => {
+    setMixedMode(mode)
+    try {
+      await updateShopSettings({ mixed_colour_mode: mode })
+      setSaveBanner(mode === "split" ? "✓ Mixed documents split between Colour & B&W printers" : "✓ Mixed documents routed completely to Colour printer")
+      setTimeout(() => setSaveBanner(null), 3500)
+      onRefreshLive()
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to update mixed colour mode")
+    }
+  }
+
+  const effBwBig = selectedBw || bwPrinter?.name || "Not selected"
+  const effBwSmall = selectedBwSmall || effBwBig
+  const effColBig = selectedColour || colourPrinter?.name || "Not selected"
+  const effColSmall = selectedColourSmall || effColBig
+  const effPhotoA4 = selectedPhoto || effColSmall || effColBig
+  const effPassport = selectedPassportPhoto || effPhotoA4 || effColSmall || effColBig
+
+  return (
+    <main className="printers-page" style={{ maxWidth: 1180, margin: "0 auto", padding: "22px 24px 48px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 16, flexWrap: "wrap", marginBottom: 18 }}>
+        <div>
+          <span className="eyebrow">DEDICATED PRINTER SELECTION · ZERO CROSS-ROUTING</span>
+          <h1 className="page-title" style={{ margin: "4px 0 6px" }}>Counter Printers &amp; Strict Routing</h1>
+          <p style={{ margin: 0, color: "var(--muted, #64748b)", fontSize: 13.5 }}>
+            Only the printers selected below are used on this Counter PC. Changes apply strictly to this PC — other connected counter PCs keep their own printer selections.
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <Button kind="plain" onClick={() => { onRefreshLive(); scanSystemPrinters(); }}>
+            {scanningSystem ? "SCANNING…" : "⟳ REFRESH PRINTERS"}
+          </Button>
+          {typeof window !== "undefined" && (window as any).printbkCounter?.openWindowsPrinterSettings && (
+            <Button kind="ghost" onClick={() => (window as any).printbkCounter.openWindowsPrinterSettings()}>
+              WINDOWS PRINTERS
+            </Button>
+          )}
+          <Button kind="primary" onClick={onBack}>← BACK TO ORDERS</Button>
+        </div>
+      </div>
+
+      {saveBanner && (
+        <div role="status" style={{ background: "#ecfdf5", border: "1.5px solid #10b981", color: "#065f46", padding: "10px 14px", borderRadius: 10, fontSize: 13, fontWeight: 700, marginBottom: 14 }}>
+          {saveBanner}
+        </div>
+      )}
+      {errorMsg && (
+        <div role="alert" style={{ background: "#fef2f2", border: "1.5px solid #ef4444", color: "#991b1b", padding: "10px 14px", borderRadius: 10, fontSize: 13, fontWeight: 700, marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span>⚠ {errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} style={{ background: "none", border: "none", color: "#991b1b", fontWeight: 800, cursor: "pointer" }}>✕</button>
+        </div>
+      )}
+
+      <div className={`printer-agent-status ${printers.some((p) => p.online) ? "online" : "offline"}`} style={{ marginBottom: 18 }}>
+        <span className={`status-badge ${printers.some((p) => p.online) ? "live" : "offline"}`}>
+          {printers.some((p) => p.online) ? "● PRINT AGENT ONLINE" : "● PRINT AGENT OFFLINE"}
+        </span>
+        <p style={{ margin: "4px 0 0" }}>
+          {printers.some((p) => p.online)
+            ? `${allPrinters.length} printer${allPrinters.length === 1 ? "" : "s"} detected on this workstation. Jobs dispatch strictly to the assigned slots below.`
+            : "Print agent is offline or awaiting heartbeat. Detected Windows printers still save locally and sync automatically when online."}
+        </p>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14, marginBottom: 18 }}>
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>Black &amp; White (&gt;10 Pages) printer</span>
+              <strong><i className="status-dot" /> {bwPrinter ? (bwPrinter.online ? "Online · Main B&W" : "Ready · Main B&W") : selectedBw ? "Configured" : "None"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>B&amp;W Docs &gt;10p · B&amp;W Reports &gt;10p · A4 B&amp;W Photo &gt;10p</small>
+            </div>
+            <Icon name="printer" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedBw || bwPrinter?.name || ""}
+            printers={allPrinters}
+            role="bw"
+            onSelect={(name) => handleAssignPrinter("bw", name)}
+            onTest={() => handleTestPrint(selectedBw || bwPrinter?.name || bwPrinter?.id, "bw")}
+          />
+          {(selectedBw || bwPrinter?.name || bwPrinter?.id) && testStatus[selectedBw || bwPrinter?.name || bwPrinter?.id || ""] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedBw || bwPrinter?.name || bwPrinter?.id || ""]}</div>
+          )}
+        </section>
+
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>Black &amp; White (≤10 Pages) printer</span>
+              <strong><i className="status-dot" /> {bwSmallPrinter ? (bwSmallPrinter.online ? "Online · ≤10p B&W" : "Ready · ≤10p B&W") : "Optional (uses main B&W printer)"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>B&amp;W Docs ≤10p · B&amp;W Custom Range ≤10p · A4 B&amp;W Photo ≤10p</small>
+            </div>
+            <Icon name="printer" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedBwSmall || ""}
+            printers={allPrinters}
+            role="bw_small"
+            allowEmpty={true}
+            emptyLabel="— None (use main B&W printer) —"
+            onSelect={(name) => handleAssignPrinter("bw_small", name)}
+            onTest={() => handleTestPrint(selectedBwSmall || bwPrinter?.name, "bw_small")}
+          />
+          {selectedBwSmall && testStatus[selectedBwSmall] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedBwSmall]}</div>
+          )}
+        </section>
+
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>Colour (&gt;10 Pages) printer</span>
+              <strong><i className="status-dot" /> {colourPrinter ? (colourPrinter.online ? "Online · Main Colour" : "Ready · Main Colour") : selectedColour ? "Configured" : "None"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>Colour Docs &gt;10p · Colour Reports &gt;10p · Colour Split Parts</small>
+            </div>
+            <Icon name="colour" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedColour || colourPrinter?.name || ""}
+            printers={allPrinters}
+            role="colour"
+            onSelect={(name) => handleAssignPrinter("colour", name)}
+            onTest={() => handleTestPrint(selectedColour || colourPrinter?.name || colourPrinter?.id, "colour")}
+          />
+          {(selectedColour || colourPrinter?.name || colourPrinter?.id) && testStatus[selectedColour || colourPrinter?.name || colourPrinter?.id || ""] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedColour || colourPrinter?.name || colourPrinter?.id || ""]}</div>
+          )}
+        </section>
+
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>Colour (≤10 Pages) printer</span>
+              <strong><i className="status-dot" /> {colourSmallPrinter ? (colourSmallPrinter.online ? "Online · ≤10p Colour" : "Ready · ≤10p Colour") : "Optional (uses main Colour printer)"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>Colour Docs ≤10p · Colour Custom Range ≤10p</small>
+            </div>
+            <Icon name="colour" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedColourSmall || ""}
+            printers={allPrinters}
+            role="colour_small"
+            allowEmpty={true}
+            emptyLabel="— None (use main Colour printer) —"
+            onSelect={(name) => handleAssignPrinter("colour_small", name)}
+            onTest={() => handleTestPrint(selectedColourSmall || colourPrinter?.name, "colour_small")}
+          />
+          {selectedColourSmall && testStatus[selectedColourSmall] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedColourSmall]}</div>
+          )}
+        </section>
+
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>A4 Photo (Colour) printer</span>
+              <strong><i className="status-dot" /> {photoPrinter ? (photoPrinter.online ? "Online · A4 Photo" : "Ready · A4 Photo") : selectedPhoto ? "Configured" : "None (uses Colour printer)"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>A4 Colour Photo Sheets (B&amp;W A4 Photos always go to B&amp;W printer)</small>
+            </div>
+            <Icon name="photo" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedPhoto || photoPrinter?.name || ""}
+            printers={allPrinters}
+            role="photo"
+            onSelect={(name) => handleAssignPrinter("photo", name)}
+            onTest={() => handleTestPrint(selectedPhoto || photoPrinter?.name || photoPrinter?.id, "photo")}
+          />
+          {(selectedPhoto || photoPrinter?.name || photoPrinter?.id) && testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""]}</div>
+          )}
+        </section>
+
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>Passport Photo (4×6&quot; / 10×15 cm) printer</span>
+              <strong><i className="status-dot" /> {passportPhotoPrinter ? (passportPhotoPrinter.online ? "Online · 4×6 Passport" : "Ready · 4×6 Passport") : "Optional (uses Photo printer)"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>Passport 8-up 4×6&quot; Colour Sheets (B&amp;W Passport goes to B&amp;W)</small>
+            </div>
+            <Icon name="photo" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedPassportPhoto || ""}
+            printers={allPrinters}
+            role="passport_photo"
+            allowEmpty={true}
+            emptyLabel="— None (use A4 Photo printer) —"
+            onSelect={(name) => handleAssignPrinter("passport_photo", name)}
+            onTest={() => handleTestPrint(selectedPassportPhoto || photoPrinter?.name || colourPrinter?.name, "passport_photo")}
+          />
+          {selectedPassportPhoto && testStatus[selectedPassportPhoto] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedPassportPhoto]}</div>
+          )}
+        </section>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14 }}>
+        <section className="setting-card">
+          <div className="setting-card-title"><div><span>MIXED COLOUR DOCUMENTS &amp; REPORTS</span><strong>Choose how mixed pages are routed</strong></div></div>
+          <label className={`choice-card ${mixedMode === "split" ? "selected" : ""}`}>
+            <input type="radio" checked={mixedMode === "split"} onChange={() => handleMixedModeChange("split")} />
+            <div><strong>Split between Colour &amp; B&amp;W printers</strong><span>Colour pages go ONLY to Colour printer; B&amp;W pages go ONLY to B&amp;W printer.</span></div>
+          </label>
+          <label className={`choice-card ${mixedMode === "colour" ? "selected" : ""}`}>
+            <input type="radio" checked={mixedMode === "colour"} onChange={() => handleMixedModeChange("colour")} />
+            <div><strong>Print whole mixed file on Colour printer</strong><span>Document stays together on the selected Colour printer.</span></div>
+          </label>
+        </section>
+
+        <section className="setting-card">
+          <div className="setting-card-title"><div><span>ACTIVE STRICT ROUTING TABLE</span><strong>Guaranteed destination per order type</strong></div></div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 12px", fontSize: 12.5 }}>
+            <div><strong>A4 Photo B&amp;W:</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effBwSmall}</div>
+            <div><strong>A4 Photo Colour:</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effPhotoA4}</div>
+            <div><strong>Passport Colour (4×6&quot;):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effPassport}</div>
+            <div><strong>B&amp;W (≤10p / Custom):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effBwSmall}</div>
+            <div><strong>B&amp;W (&gt;10p / Bulk):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effBwBig}</div>
+            <div><strong>Colour (≤10p / Custom):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effColSmall}</div>
+            <div><strong>Colour (&gt;10p):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effColBig}</div>
+          </div>
+        </section>
+      </div>
+    </main>
+  )
+}
+
+function PrinterSettingsPanel({
   shop,
   studentUrl,
   onClose,
   onOpenQrModal,
   onRefreshLive,
 }: {
-  printers: LivePrinter[]
+  printers?: LivePrinter[]
   shop: LiveShop
   studentUrl: string
   onClose: () => void
@@ -1134,7 +1549,6 @@ function PrinterSettingsPanel({
 }) {
   const [tab, setTab] = useState(0)
   const [saved, setSaved] = useState(false)
-  const [testStatus, setTestStatus] = useState<Record<string, string>>({})
   const [mixedMode, setMixedMode] = useState(shop.mixed_colour_mode || "split")
   const [version, setVersion] = useState<number>(shop.version || 1)
   const [undoable, setUndoable] = useState<any | null>(null)
@@ -1353,169 +1767,6 @@ function PrinterSettingsPanel({
   const configuredPhoto = (shop as any)?.printer_mapping?.photo || (shop as any)?.shop_info?.printer_mapping?.photo || ""
   const configuredPassportPhoto = (shop as any)?.printer_mapping?.passport_photo || (shop as any)?.shop_info?.printer_mapping?.passport_photo || ""
 
-  const [selectedBw, setSelectedBw] = useState<string>(configuredBw)
-  const [selectedBwSmall, setSelectedBwSmall] = useState<string>(configuredBwSmall)
-  const [selectedColour, setSelectedColour] = useState<string>(configuredColour)
-  const [selectedColourSmall, setSelectedColourSmall] = useState<string>(configuredColourSmall)
-  const [selectedPhoto, setSelectedPhoto] = useState<string>(configuredPhoto)
-  const [selectedPassportPhoto, setSelectedPassportPhoto] = useState<string>(configuredPassportPhoto)
-  const [localSystemPrinters, setLocalSystemPrinters] = useState<LivePrinter[]>([])
-  const [scanningSystem, setScanningSystem] = useState(false)
-
-  const scanSystemPrinters = async () => {
-    setScanningSystem(true)
-    try {
-      if (typeof window !== "undefined" && (window as any).printbkCounter?.getDiscoveredPrinters) {
-        const sys = await (window as any).printbkCounter.getDiscoveredPrinters()
-        if (Array.isArray(sys) && sys.length > 0) {
-          const mapped: LivePrinter[] = sys.map((p: any) => ({
-            id: p.name,
-            name: p.name,
-            role: p.role || "both",
-            online: p.online !== false,
-            status: p.status || "ready",
-            paper_info: p.paper_info || { A4: true, Legal: true, A3: false },
-          }))
-          setLocalSystemPrinters(mapped)
-        }
-      }
-    } catch (e) {
-      console.warn("Scan system printers warning:", e)
-    } finally {
-      setScanningSystem(false)
-    }
-  }
-
-  useEffect(() => {
-    scanSystemPrinters()
-  }, [])
-
-  // Combine server live feed printers with detected local Windows printers
-  const mergedPrintersMap = new Map<string, LivePrinter>()
-  for (const p of printers) {
-    if (p && p.name) mergedPrintersMap.set(p.name, p)
-  }
-  for (const p of localSystemPrinters) {
-    if (p && p.name && !mergedPrintersMap.has(p.name)) {
-      mergedPrintersMap.set(p.name, p)
-    }
-  }
-  const allPrinters = Array.from(mergedPrintersMap.values())
-
-  useEffect(() => {
-    if (configuredBw !== undefined) setSelectedBw(configuredBw)
-  }, [configuredBw])
-  useEffect(() => {
-    if (configuredBwSmall !== undefined) setSelectedBwSmall(configuredBwSmall)
-  }, [configuredBwSmall])
-  useEffect(() => {
-    if (configuredColour !== undefined) setSelectedColour(configuredColour)
-  }, [configuredColour])
-  useEffect(() => {
-    if (configuredColourSmall !== undefined) setSelectedColourSmall(configuredColourSmall)
-  }, [configuredColourSmall])
-  useEffect(() => {
-    if (configuredPhoto !== undefined) setSelectedPhoto(configuredPhoto)
-  }, [configuredPhoto])
-  useEffect(() => {
-    if (configuredPassportPhoto !== undefined) setSelectedPassportPhoto(configuredPassportPhoto)
-  }, [configuredPassportPhoto])
-
-  const bwPrinter = selectedBw ? (allPrinters.find((p) => p.name === selectedBw) || { id: selectedBw, name: selectedBw, role: "bw", online: true }) : allPrinters.find((p) => p.role === "bw")
-  const bwSmallPrinter = selectedBwSmall ? (allPrinters.find((p) => p.name === selectedBwSmall) || { id: selectedBwSmall, name: selectedBwSmall, role: "bw_small", online: true }) : null
-  const colourPrinter = selectedColour ? (allPrinters.find((p) => p.name === selectedColour) || { id: selectedColour, name: selectedColour, role: "colour", online: true }) : allPrinters.find((p) => p.role === "colour")
-  const colourSmallPrinter = selectedColourSmall ? (allPrinters.find((p) => p.name === selectedColourSmall) || { id: selectedColourSmall, name: selectedColourSmall, role: "colour_small", online: true }) : null
-  const photoPrinter = selectedPhoto ? (allPrinters.find((p) => p.name === selectedPhoto) || { id: selectedPhoto, name: selectedPhoto, role: "photo", online: true }) : allPrinters.find((p) => p.role === "photo")
-  const passportPhotoPrinter = selectedPassportPhoto ? (allPrinters.find((p) => p.name === selectedPassportPhoto) || { id: selectedPassportPhoto, name: selectedPassportPhoto, role: "passport_photo", online: true }) : null
-
-  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo", name: string) => {
-    const cleanName = String(name || "").trim()
-    const isOptionalRole = role === "bw_small" || role === "colour_small" || role === "passport_photo"
-    if (!cleanName && !isOptionalRole) return
-    if (role === "bw") setSelectedBw(cleanName)
-    if (role === "bw_small") setSelectedBwSmall(cleanName)
-    if (role === "colour") setSelectedColour(cleanName)
-    if (role === "colour_small") setSelectedColourSmall(cleanName)
-    if (role === "photo") setSelectedPhoto(cleanName)
-    if (role === "passport_photo") setSelectedPassportPhoto(cleanName)
-
-    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string } = { [role]: cleanName }
-    const nextMapping: Record<string, string> = {}
-    if (role === "bw") nextMapping.bw = cleanName
-    else if (selectedBw || configuredBw || bwPrinter?.name) nextMapping.bw = selectedBw || configuredBw || bwPrinter?.name || ""
-    if (role === "bw_small") nextMapping.bw_small = cleanName
-    else if (selectedBwSmall || configuredBwSmall) nextMapping.bw_small = selectedBwSmall || configuredBwSmall
-    if (role === "colour") nextMapping.colour = cleanName
-    else if (selectedColour || configuredColour || colourPrinter?.name) nextMapping.colour = selectedColour || configuredColour || colourPrinter?.name || ""
-    if (role === "colour_small") nextMapping.colour_small = cleanName
-    else if (selectedColourSmall || configuredColourSmall) nextMapping.colour_small = selectedColourSmall || configuredColourSmall
-    if (role === "photo") nextMapping.photo = cleanName
-    else if (selectedPhoto || configuredPhoto || photoPrinter?.name) nextMapping.photo = selectedPhoto || configuredPhoto || photoPrinter?.name || ""
-    if (role === "passport_photo") nextMapping.passport_photo = cleanName
-    else if (selectedPassportPhoto || configuredPassportPhoto) nextMapping.passport_photo = selectedPassportPhoto || configuredPassportPhoto
-
-    let localAssigned = false
-    let settingsSaved = false
-    try {
-      const localCfg = await (window as any).printbkCounter?.getLocalPrintersConfig?.().catch?.(() => null)
-      const deviceId = localCfg?.staffDeviceId || (typeof localStorage !== "undefined" ? localStorage.getItem("printbk_staff_device_id") : null) || undefined
-      if (typeof (window as any).printbkCounter?.updatePrinters === "function") {
-        await (window as any).printbkCounter.updatePrinters(partialUpdate)
-        localAssigned = true
-        onLocalPrintersUpdated?.()
-      }
-      try {
-        await updateShopSettings({
-          ...(deviceId ? { device_id: deviceId, device_printer_mapping: nextMapping } : { printer_mapping: nextMapping })
-        })
-        settingsSaved = true
-      } catch (settingsErr: any) {
-        if (!localAssigned) throw settingsErr
-        console.warn("[Staff] Printer saved locally; cloud settings sync will retry:", settingsErr?.message || settingsErr)
-      }
-      if (cleanName && !isOptionalRole && settingsSaved) {
-        // Best-effort printer directory registration — never trigger false assignment failure once mapping is saved
-        await addStaffPrinter(cleanName, role, undefined, undefined, undefined, deviceId).catch((regErr: any) => {
-          console.warn("[Staff] Printer directory sync skipped (printer already mapped):", regErr?.message || regErr)
-        })
-      }
-      if (localAssigned || settingsSaved) {
-        setSaved(true)
-        setTimeout(() => setSaved(false), 3000)
-        onRefreshLive()
-        return
-      }
-      throw new Error("Could not save printer mapping")
-    } catch (err: any) {
-      if (!localAssigned && !settingsSaved) {
-        alert("Failed to assign printer: " + (err?.message || "Unknown error"))
-      }
-    }
-  }
-
-  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo" = "bw") => {
-    const target = printerIdOrName || (allPrinters[0]?.name || allPrinters[0]?.id)
-    if (!target) {
-      alert("No printer available to test. Please add or connect a printer first.")
-      return
-    }
-    try {
-      setTestStatus((prev) => ({ ...prev, [target]: "Sending test print…" }))
-      // If running inside desktop counter app (Electron bridge):
-      if (typeof window !== "undefined" && (window as any).printbkCounter?.triggerTestPrint) {
-        const desktopRes = await (window as any).printbkCounter.triggerTestPrint(role, target)
-        if (desktopRes && (desktopRes.success || desktopRes.ok)) {
-          setTestStatus((prev) => ({ ...prev, [target]: "Sent to local printer queue successfully" }))
-          return
-        }
-      }
-      await testPrintPrinter(target, target)
-      setTestStatus((prev) => ({ ...prev, [target]: "Sent to printer successfully" }))
-    } catch (err: any) {
-      setTestStatus((prev) => ({ ...prev, [target]: err.message || "Test print failed" }))
-    }
-  }
-
   const handleUndo = async () => {
     if (!undoable) return
     const prev = undoable
@@ -1580,12 +1831,12 @@ function PrinterSettingsPanel({
       const localCfg = await (window as any).printbkCounter?.getLocalPrintersConfig?.().catch?.(() => null)
       const deviceId = localCfg?.staffDeviceId || (typeof localStorage !== "undefined" ? localStorage.getItem("printbk_staff_device_id") : null) || undefined
       const currentPcMapping = {
-        bw: selectedBw || configuredBw || bwPrinter?.name || "",
-        bw_small: selectedBwSmall ?? configuredBwSmall ?? "",
-        colour: selectedColour || configuredColour || colourPrinter?.name || "",
-        colour_small: selectedColourSmall ?? configuredColourSmall ?? "",
-        photo: selectedPhoto || configuredPhoto || photoPrinter?.name || "",
-        passport_photo: selectedPassportPhoto ?? configuredPassportPhoto ?? "",
+        bw: configuredBw || "",
+        bw_small: configuredBwSmall || "",
+        colour: configuredColour || "",
+        colour_small: configuredColourSmall || "",
+        photo: configuredPhoto || "",
+        passport_photo: configuredPassportPhoto || "",
       }
       const payload: any = {
         expected_version: latestVersionRef.current,
@@ -1699,7 +1950,7 @@ function PrinterSettingsPanel({
   const [loadingCounters, setLoadingCounters] = useState(false)
 
   useEffect(() => {
-    if (tab === 4) {
+    if (tab === 3) {
       setLoadingCounters(true)
       getPairedCounters()
         .then(setCounters)
@@ -1708,14 +1959,14 @@ function PrinterSettingsPanel({
     }
   }, [tab])
 
-  const tabs = ["Printers", "Pricing & payment", "Shop info", "QR & counter", "Paired PCs"]
+  const tabs = ["Pricing & payment", "Shop info", "QR & counter", "Paired PCs"]
 
   return (
     <>
       <div className="settings-scrim" onClick={onClose} />
       <aside className="printer-settings-panel">
         <header className="settings-header">
-          <div><span>SETTINGS</span><strong>Counter settings</strong><small>Live shop PC configuration</small></div>
+          <div><span>SETTINGS</span><strong>Counter settings</strong><small>Pricing, shop info, QR &amp; paired PCs (use Printers page for printer selection)</small></div>
           <button type="button" onClick={onClose} aria-label="Close printer settings">×</button>
         </header>
                 <nav className="settings-tabs">{tabs.map((label, index) => <button type="button" className={tab === index ? "active" : ""} onClick={() => setTab(index)} key={label}>{label}</button>)}</nav>
@@ -1728,197 +1979,6 @@ function PrinterSettingsPanel({
 
         <div className="settings-content">
           {tab === 0 && (
-            <div className="settings-tab">
-              <div className="settings-intro"><span>PRINTERS ON THIS PC</span><strong>Choose where each job goes</strong><p>PrintBK sends orders directly to these shop printers.</p></div>
-
-              <div className={`printer-agent-status ${printers.some((p) => p.online) ? "online" : "offline"}`}>
-                <span className={`status-badge ${printers.some((p) => p.online) ? "live" : "offline"}`}>
-                  {printers.some((p) => p.online) ? "● PRINT AGENT ONLINE" : "● PRINT AGENT OFFLINE"}
-                </span>
-                <p>
-                  {printers.some((p) => p.online)
-                    ? "Connected to shop PC background agent. Print jobs dispatch directly to local printers."
-                    : "Print agent is offline. Run `node agent.js` on the counter PC to connect local USB/Network printers."}
-                </p>
-              </div>
-
-              <div className="printer-discovery">
-                <div><i className="status-dot" /><span>{allPrinters.length > 0 ? `${allPrinters.length} printer${allPrinters.length > 1 ? "s" : ""} detected` : "No printers reported yet"}</span></div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button type="button" onClick={() => { onRefreshLive(); scanSystemPrinters(); }}>{scanningSystem ? "SCANNING…" : "REFRESH"}</button>
-                  {typeof window !== "undefined" && (window as any).printbkCounter?.openWindowsPrinterSettings && (
-                    <button type="button" onClick={() => (window as any).printbkCounter.openWindowsPrinterSettings()} style={{ background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: 6, fontSize: 11, fontWeight: 700, padding: "4px 8px", cursor: "pointer" }}>
-                      WINDOWS PRINTERS
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <section className="setting-card printer-choice">
-                <div className="setting-card-title"><div><span>Black &amp; White printer</span><strong><i className="status-dot" /> {bwPrinter ? (bwPrinter.online ? "Online" : "Ready / Spooler") : selectedBw ? "Configured" : "None"}</strong></div><Icon name="printer" size={28} /></div>
-                <PrinterDropdownRow
-                  value={selectedBw || bwPrinter?.name || ""}
-                  printers={allPrinters}
-                  role="bw"
-                  onSelect={(name) => handleAssignPrinter("bw", name)}
-                  onTest={() => handleTestPrint(selectedBw || bwPrinter?.name || bwPrinter?.id, "bw")}
-                />
-                {(selectedBw || bwPrinter?.name || bwPrinter?.id) && testStatus[selectedBw || bwPrinter?.name || bwPrinter?.id || ""] && (
-                  <div className="test-result success"><Icon name="check" />{testStatus[selectedBw || bwPrinter?.name || bwPrinter?.id || ""]}</div>
-                )}
-              </section>
-
-              <section className="setting-card printer-choice">
-                <div className="setting-card-title">
-                  <div>
-                    <span>Black &amp; White (≤10 Pages) printer</span>
-                    <strong>
-                      <i className="status-dot" /> {bwSmallPrinter ? (bwSmallPrinter.online ? "Online · ≤10 pg auto-route" : "Ready / Spooler · ≤10 pg") : "Optional (uses main B&W printer)"}
-                    </strong>
-                  </div>
-                  <Icon name="printer" size={28} />
-                </div>
-                <PrinterDropdownRow
-                  value={selectedBwSmall || ""}
-                  printers={allPrinters}
-                  role="bw_small"
-                  allowEmpty={true}
-                  emptyLabel="— None (use main B&W printer) —"
-                  onSelect={(name) => handleAssignPrinter("bw_small", name)}
-                  onTest={() => handleTestPrint(selectedBwSmall || bwPrinter?.name, "bw_small")}
-                />
-                {selectedBwSmall && testStatus[selectedBwSmall] && (
-                  <div className="test-result success"><Icon name="check" />{testStatus[selectedBwSmall]}</div>
-                )}
-              </section>
-
-              <section className="setting-card printer-choice">
-                <div className="setting-card-title"><div><span>Colour printer</span><strong><i className="status-dot" /> {colourPrinter ? (colourPrinter.online ? "Online" : "Ready / Spooler") : selectedColour ? "Configured" : "None"}</strong></div><Icon name="colour" size={28} /></div>
-                <PrinterDropdownRow
-                  value={selectedColour || colourPrinter?.name || ""}
-                  printers={allPrinters}
-                  role="colour"
-                  onSelect={(name) => handleAssignPrinter("colour", name)}
-                  onTest={() => handleTestPrint(selectedColour || colourPrinter?.name || colourPrinter?.id, "colour")}
-                />
-                {(selectedColour || colourPrinter?.name || colourPrinter?.id) && testStatus[selectedColour || colourPrinter?.name || colourPrinter?.id || ""] && (
-                  <div className="test-result success"><Icon name="check" />{testStatus[selectedColour || colourPrinter?.name || colourPrinter?.id || ""]}</div>
-                )}
-              </section>
-
-              <section className="setting-card printer-choice">
-                <div className="setting-card-title">
-                  <div>
-                    <span>Colour (≤10 Pages) printer</span>
-                    <strong>
-                      <i className="status-dot" /> {colourSmallPrinter ? (colourSmallPrinter.online ? "Online · ≤10 pg auto-route" : "Ready / Spooler · ≤10 pg") : "Optional (uses main Colour printer)"}
-                    </strong>
-                  </div>
-                  <Icon name="colour" size={28} />
-                </div>
-                <PrinterDropdownRow
-                  value={selectedColourSmall || ""}
-                  printers={allPrinters}
-                  role="colour_small"
-                  allowEmpty={true}
-                  emptyLabel="— None (use main Colour printer) —"
-                  onSelect={(name) => handleAssignPrinter("colour_small", name)}
-                  onTest={() => handleTestPrint(selectedColourSmall || colourPrinter?.name, "colour_small")}
-                />
-                {selectedColourSmall && testStatus[selectedColourSmall] && (
-                  <div className="test-result success"><Icon name="check" />{testStatus[selectedColourSmall]}</div>
-                )}
-              </section>
-
-              <section className="setting-card printer-choice">
-                <div className="setting-card-title"><div><span>Photo printer</span><strong><i className="status-dot" /> {photoPrinter ? (photoPrinter.online ? "Online" : "Ready / Spooler") : selectedPhoto ? "Configured" : "None"}</strong></div><Icon name="photo" size={28} /></div>
-                <PrinterDropdownRow
-                  value={selectedPhoto || photoPrinter?.name || ""}
-                  printers={allPrinters}
-                  role="photo"
-                  onSelect={(name) => handleAssignPrinter("photo", name)}
-                  onTest={() => handleTestPrint(selectedPhoto || photoPrinter?.name || photoPrinter?.id, "photo")}
-                />
-                {(selectedPhoto || photoPrinter?.name || photoPrinter?.id) && testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""] && (
-                  <div className="test-result success"><Icon name="check" />{testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""]}</div>
-                )}
-              </section>
-
-              <section className="setting-card printer-choice">
-                <div className="setting-card-title">
-                  <div>
-                    <span>Passport Photo printer</span>
-                    <strong>
-                      <i className="status-dot" /> {passportPhotoPrinter ? (passportPhotoPrinter.online ? "Online · 8-up passport sheet" : "Ready / Spooler · Passport") : "Optional (uses Photo printer)"}
-                    </strong>
-                  </div>
-                  <Icon name="photo" size={28} />
-                </div>
-                <PrinterDropdownRow
-                  value={selectedPassportPhoto || ""}
-                  printers={allPrinters}
-                  role="passport_photo"
-                  allowEmpty={true}
-                  emptyLabel="— None (use main Photo printer) —"
-                  onSelect={(name) => handleAssignPrinter("passport_photo", name)}
-                  onTest={() => handleTestPrint(selectedPassportPhoto || photoPrinter?.name || colourPrinter?.name, "passport_photo")}
-                />
-                {selectedPassportPhoto && testStatus[selectedPassportPhoto] && (
-                  <div className="test-result success"><Icon name="check" />{testStatus[selectedPassportPhoto]}</div>
-                )}
-              </section>
-
-              <section className="setting-card qr-print-card">
-                <div><span>SHOP QR POSTER</span><strong>Print your QR</strong><p>Students scan this to start an order.</p><Button onClick={onOpenQrModal}>PRINT YOUR QR</Button></div>
-                <div className="mini-poster" onClick={onOpenQrModal} style={{ cursor: "pointer" }}><img src="./hkbk-logo.jpg" alt="" /><RealQRCode text={studentUrl} size={64} /><b>SCAN TO PRINT</b></div>
-              </section>
-
-              <details className="setting-card printer-setup-guide">
-                <summary><span>HOW TO CONNECT PRINTERS</span><strong>Printer setup guide</strong></summary>
-                <div className="setup-guide-body">
-                  <p>The <strong>PrintBK Print Agent</strong> is a small background program you run on the counter PC. It discovers your local USB and network printers and sends jobs directly — no dialogs, no manual steps.</p>
-                  <ol>
-                    <li>
-                      <strong>Step 1 — Open a terminal on the counter PC</strong>
-                      <p>Press <kbd>Win + R</kbd>, type <code>cmd</code>, press Enter.</p>
-                    </li>
-                    <li>
-                      <strong>Step 2 — Navigate to the agent folder</strong>
-                      <p>Type: <code>cd C:\PrintBK\agent</code> (adjust if installed elsewhere).</p>
-                    </li>
-                    <li>
-                      <strong>Step 3 — Start the agent</strong>
-                      <p>Run: <code>pnpm start</code> or <code>node agent.js</code></p>
-                      <p style={{ color: "var(--muted)", fontSize: 13 }}>Keep this terminal window open while the shop is running. Your printers will appear here within 10 seconds of the agent starting.</p>
-                    </li>
-                    <li>
-                      <strong>Step 4 — Verify connection</strong>
-                      <p>Click <strong>REFRESH</strong> above. The status will change to <span style={{ color: "var(--success)", fontWeight: 700 }}>● PRINT AGENT ONLINE</span> and your printers will be listed.</p>
-                    </li>
-                  </ol>
-                  <div className="setup-guide-tips">
-                    <strong>Student Settings &amp; Real Document Printing</strong>
-                    <ul>
-                      <li>When students submit documents, all their selected settings (<strong>Double-sided / Duplex</strong>, <strong>Copies</strong>, <strong>Paper Size A4/A3</strong>, <strong>Orientation</strong>, and <strong>Page Ranges</strong>) are passed directly to the printer spooler.</li>
-                      <li>Clicking <strong>APPROVE &amp; PRINT</strong> sends the exact file to the local printer queue immediately. No manual print dialogs needed.</li>
-                      <li>USB printers: Connect directly to the counter PC — the agent picks them up automatically.</li>
-                      <li>Network/WiFi printers: Make sure the printer is on the same local network and is added in Windows Settings → Printers &amp; scanners.</li>
-                      <li>To start the agent automatically on boot, create a shortcut to <code>agent.js</code> in your Windows Startup folder (<kbd>Win + R</kbd> → <code>shell:startup</code>).</li>
-                      <li>If a printer appears offline, power-cycle the printer and click REFRESH.</li>
-                    </ul>
-                  </div>
-                </div>
-              </details>
-
-              <section className="setting-card">
-                <div className="setting-card-title"><div><span>MIXED COLOUR DOCUMENTS</span><strong>Choose how pages are routed</strong></div></div>
-                <label className={`choice-card ${mixedMode === "split" ? "selected" : ""}`}><input type="radio" checked={mixedMode === "split"} onChange={() => { setMixedMode("split"); saveSettings(undefined, undefined, undefined, undefined, true, "split") }} /><div><strong>Split between both printers</strong><span>Colour pages use the colour printer; the rest use B&amp;W.</span></div></label>
-                <label className={`choice-card ${mixedMode === "colour" ? "selected" : ""}`}><input type="radio" checked={mixedMode === "colour"} onChange={() => { setMixedMode("colour"); saveSettings(undefined, undefined, undefined, undefined, true, "colour") }} /><div><strong>Print everything on the colour printer</strong><span>The whole document stays together and uses one printer.</span></div></label>
-              </section>
-            </div>
-          )}
-
-          {tab === 1 && (
             <div className="settings-tab">
               <div className="settings-intro"><span>PRICING &amp; PAYMENT</span><strong>All campus services rates</strong></div>
 
@@ -2240,7 +2300,7 @@ function PrinterSettingsPanel({
             </div>
           )}
 
-          {tab === 2 && (
+          {tab === 1 && (
             <div className="settings-tab">
               <div className="settings-intro"><span>SHOP INFO</span><strong>What students see before ordering</strong></div>
               <section className="setting-card shop-fields">
@@ -2295,7 +2355,7 @@ function PrinterSettingsPanel({
             </div>
           )}
 
-          {tab === 3 && (
+          {tab === 2 && (
             <div className="settings-tab">
               <div className="settings-intro"><span>QR &amp; COUNTER</span><strong>Make ordering obvious &amp; keep Counter updated</strong></div>
               <section className="setting-card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap", background: "#f8fafc", border: "1.5px solid #cbd5e1", borderRadius: 12, padding: "14px 16px" }}>
@@ -2350,7 +2410,7 @@ function PrinterSettingsPanel({
               </section>
             </div>
           )}
-          {tab === 4 && (
+          {tab === 3 && (
             <div className="settings-tab">
               <div className="settings-intro">
                 <span>CONNECTED WORKSTATIONS</span>
@@ -3778,7 +3838,12 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [qrModalOpen, setQrModalOpen] = useState(false)
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({})
-  const [view, setView] = useState<"orders" | "today" | "history" | "components">(() => new URLSearchParams(window.location.search).get("view") === "components" && import.meta.env.DEV ? "components" : "orders")
+  const [view, setView] = useState<"orders" | "printers" | "today" | "history" | "components">(() => {
+    const v = new URLSearchParams(window.location.search).get("view")
+    if (v === "components" && import.meta.env.DEV) return "components"
+    if (v === "printers") return "printers"
+    return "orders"
+  })
   const [historyJob, setHistoryJob] = useState<Job | null>(null)
   const [phoneOwnerView, setPhoneOwnerView] = useState(() => window.matchMedia("(max-width: 520px)").matches)
   const [isCounterApp] = useState(() => isDesktopCounterApp())
@@ -4252,6 +4317,8 @@ export default function App() {
         onRefresh={() => { refreshLive() }}
         updateInfo={counterUpdate}
         onOpenUpdate={() => setUpdateModalDismissed(false)}
+        view={view}
+        onPrinters={() => { setView("printers"); setExpanded(""); setHistoryJob(null) }}
         onOrders={() => { setView("orders"); setHistoryJob(null) }}
         onToday={() => { setView("today"); setExpanded(""); setHistoryJob(null) }}
         onSettings={() => { setExpanded(""); setHistoryJob(null); setSettingsOpen(true) }}
@@ -4374,6 +4441,15 @@ export default function App() {
         </>
       )}
 
+      {view === "printers" && (
+        <PrintersSelectionPage
+          printers={activePrinters}
+          shop={scopedShop}
+          onBack={() => { setView("orders"); setHistoryJob(null) }}
+          onRefreshLive={refreshLive}
+          onLocalPrintersUpdated={refreshLocalPrinterConfig}
+        />
+      )}
       {view === "today" && <TodayView onHistory={() => setView("history")} onOrders={() => { setView("orders"); setHistoryJob(null) }} />}
       {view === "history" && <HistoryView onBack={() => { setView("today"); setHistoryJob(null) }} onOrders={() => { setView("orders"); setHistoryJob(null) }} onOpen={setHistoryJob} />}
       {view === "components" && import.meta.env.DEV && (

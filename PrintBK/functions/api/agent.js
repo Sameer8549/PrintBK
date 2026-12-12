@@ -577,12 +577,64 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
       return true;
     };
 
-    // 0. Auto-Unstick Stale Leases (if an agent died mid-'sending', 'printing', or 'preparing_active', recover automatically)
+    // 0. Auto-Unstick Stale Leases ONLY if the item & order are still genuinely unfinished
+    const isItemOrOrderFinished = async (rawItemId) => {
+      const targetId = String(rawItemId || '').trim();
+      if (!targetId || targetId.startsWith('test-print-') || targetId.startsWith('print-qr-')) {
+        return false;
+      }
+      let it = memOrderItems.get(targetId);
+      if (!it && zcql) {
+        try {
+          const rows = await zcql.executeZCQLQuery(`SELECT id, order_id, status FROM order_items WHERE id = '${esc(targetId)}' LIMIT 1`);
+          if (rows && rows.length > 0) {
+            it = rows[0].order_items;
+            memOrderItems.set(it.id, it);
+          }
+        } catch (_) {}
+      }
+      if (it && ['printed', 'done', 'cancelled', 'rejected'].includes(String(it.status || '').toLowerCase())) {
+        return true;
+      }
+      const oid = it?.order_id;
+      if (oid) {
+        let ord = memOrders.get(oid);
+        if (!ord && zcql) {
+          try {
+            const oRows = await zcql.executeZCQLQuery(`SELECT id, status FROM orders WHERE id = '${esc(oid)}' LIMIT 1`);
+            if (oRows && oRows.length > 0) {
+              ord = oRows[0].orders;
+            }
+          } catch (_) {}
+        }
+        if (ord && ['ready', 'printed', 'completed', 'done', 'cancelled', 'rejected'].includes(String(ord.status || '').toLowerCase())) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const retireFinishedJob = async (j) => {
+      if (!j) return;
+      j.status = 'completed';
+      j.updated_at = now;
+      if (zcql && j.id) {
+        await zcql.executeZCQLQuery(
+          `UPDATE print_jobs SET status = 'completed', updated_at = ${now} WHERE id = '${esc(j.id)}'`
+        ).catch(() => {});
+      }
+    };
+
     for (const j of memPrintJobs.values()) {
       const staleAge = now - Number(j.updated_at || j.created_at || 0);
       const isStaleSending = j.status === 'sending' && staleAge >= 45;
       const isStalePrinting = j.status === 'printing' && staleAge >= 180;
       if (isStaleSending || isStalePrinting) {
+        const jItemId = j.item_id || j.itemId;
+        if (await isItemOrOrderFinished(jItemId)) {
+          await retireFinishedJob(j);
+          continue;
+        }
         const nextAttempt = Number(j.attempt || 1) + 1;
         if (nextAttempt <= 3) {
           j.status = 'queued';
@@ -590,7 +642,7 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
           j.leasedAgentId = null;
           j.leasedCounterId = null;
           j.updated_at = now;
-          const it = memOrderItems.get(j.item_id || j.itemId);
+          const it = memOrderItems.get(jItemId);
           if (it && (it.status === 'sending' || it.status === 'printing')) it.status = 'ready_to_print';
         } else {
           j.status = 'failed';
@@ -599,7 +651,7 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
             ? 'Print spooler stalled mid-printing and timed out'
             : 'Counter agent did not acknowledge job in time';
           j.updated_at = now;
-          const it = memOrderItems.get(j.item_id || j.itemId);
+          const it = memOrderItems.get(jItemId);
           if (it) it.status = 'failed';
         }
         if (global.__printbk_invalidateCachedQueue) {
@@ -615,10 +667,14 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
 
     const epochs = global.__printbk_epochs || { _jobsDirty: true, _lastAgentDbPoll: 0 };
 
-    // 1. Check in-memory queued print jobs FIRST (filtered strictly to jobs belonging to this Counter PC)
+    // 1. Check in-memory queued print jobs FIRST (filtered strictly to jobs belonging to this Counter PC, never leasing finished items)
     let queuedJob = null;
     for (const [id, j] of memPrintJobs) {
       if (j.status === 'queued' && jobMatchesCaller(j)) {
+        if (await isItemOrOrderFinished(j.item_id || j.itemId)) {
+          await retireFinishedJob(j);
+          continue;
+        }
         queuedJob = { ...j, id };
         break;
       }
@@ -635,6 +691,11 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
           const cand = r.print_jobs;
           const memRec = memPrintJobs.get(cand.id);
           const mergedCand = memRec ? { ...cand, ...memRec } : cand;
+          if (mergedCand.status !== 'queued') continue;
+          if (await isItemOrOrderFinished(mergedCand.item_id || mergedCand.itemId)) {
+            await retireFinishedJob(memRec || mergedCand);
+            continue;
+          }
           if (jobMatchesCaller(mergedCand)) {
             queuedJob = mergedCand;
             break;
@@ -962,17 +1023,34 @@ router.post('/jobs/:id/complete', async (req, res) => {
       }
     }
 
+    // Retire any sibling queued/sending/printing jobs for the same item so it can NEVER reprint
+    if (itemId) {
+      for (const pj of memPrintJobs.values()) {
+        if ((pj.item_id === itemId || pj.itemId === itemId) && pj.id !== jobId && ['queued', 'sending', 'printing'].includes(pj.status)) {
+          pj.status = 'completed';
+          pj.updated_at = now;
+        }
+      }
+    }
+
     if (zcql) {
+      let dbPagesTotal = 1;
       try {
         if (!itemId) {
           const jobRows = await zcql.executeZCQLQuery(`SELECT item_id, pages_total FROM print_jobs WHERE id = '${esc(jobId)}'`);
           if (jobRows && jobRows.length > 0) {
             itemId = jobRows[0].print_jobs.item_id;
-            const total = Number(pages_printed || jobRows[0].print_jobs.pages_total || 1);
-            await zcql.executeZCQLQuery(
-              `UPDATE print_jobs SET status = 'completed', pages_done = ${total}, updated_at = ${now} WHERE id = '${esc(jobId)}'`
-            ).catch(() => {});
+            dbPagesTotal = Number(jobRows[0].print_jobs.pages_total || 1);
           }
+        }
+        const total = Number(pages_printed || memPrintJobs.get(jobId)?.pages_total || dbPagesTotal || 1);
+        await zcql.executeZCQLQuery(
+          `UPDATE print_jobs SET status = 'completed', pages_done = ${total}, updated_at = ${now} WHERE id = '${esc(jobId)}'`
+        ).catch(() => {});
+        if (itemId) {
+          await zcql.executeZCQLQuery(
+            `UPDATE print_jobs SET status = 'completed', updated_at = ${now} WHERE item_id = '${esc(itemId)}' AND id != '${esc(jobId)}'`
+          ).catch(() => {});
         }
       } catch (_) {}
 
@@ -1015,7 +1093,7 @@ router.post('/jobs/:id/complete', async (req, res) => {
     }
 
     if (global.__printbk_invalidateCachedQueue) {
-      await global.__printbk_invalidateCachedQueue(catalystApp);
+      await global.__printbk_invalidateCachedQueue(catalystApp, 'all');
     }
 
     return res.json({ ok: true, jobId, itemId, delete_after: deleteAfter });

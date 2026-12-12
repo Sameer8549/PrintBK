@@ -23,16 +23,19 @@ function inferRole(name: string, fallbackProfiles?: Record<string, string>): 'bw
   const lower = name.toLowerCase();
   if (fallbackProfiles) {
     if (fallbackProfiles.bw && fallbackProfiles.bw.trim().toLowerCase() === lower) return 'bw';
+    if (fallbackProfiles.bw_small && fallbackProfiles.bw_small.trim().toLowerCase() === lower) return 'bw';
     if (fallbackProfiles.colour && fallbackProfiles.colour.trim().toLowerCase() === lower) return 'colour';
+    if (fallbackProfiles.colour_small && fallbackProfiles.colour_small.trim().toLowerCase() === lower) return 'colour';
     if (fallbackProfiles.photo && fallbackProfiles.photo.trim().toLowerCase() === lower) return 'photo';
+    if (fallbackProfiles.passport_photo && fallbackProfiles.passport_photo.trim().toLowerCase() === lower) return 'photo';
   }
-  if (lower.includes('photo') || lower.includes('l805') || lower.includes('g570') || lower.includes('pixma')) {
+  if (lower.includes('photo') || lower.includes('l805') || lower.includes('l1800') || lower.includes('g570') || lower.includes('g670') || lower.includes('pixma')) {
     return 'photo';
   }
-  if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('l32') || lower.includes('ecotank')) {
+  if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('l32') || lower.includes('l51') || lower.includes('l52') || lower.includes('ecotank') || lower.includes('dcp-t') || lower.includes('mfc-t') || lower.includes('smart tank') || lower.includes('ink tank') || lower.includes('g20') || lower.includes('g30') || lower.includes('g40')) {
     return 'colour';
   }
-  if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-') || lower.includes('mfc-') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser') || lower.includes('pantum') || lower.includes('ricoh') || lower.includes('samsung') || lower.includes('m20') || lower.includes('m10') || lower.includes('2321') || lower.includes('2900')) {
+  if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-l') || lower.includes('dcp-b') || lower.includes('mfc-l') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser') || lower.includes('pantum') || lower.includes('ricoh') || lower.includes('samsung') || lower.includes('m20') || lower.includes('m10') || lower.includes('2321') || lower.includes('2900')) {
     return 'bw';
   }
   return 'both';
@@ -43,8 +46,11 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
   const now = Date.now();
   const profileSig = JSON.stringify({
     bw: fallbackProfiles?.bw || '',
+    bw_small: fallbackProfiles?.bw_small || '',
     colour: fallbackProfiles?.colour || '',
-    photo: fallbackProfiles?.photo || ''
+    colour_small: fallbackProfiles?.colour_small || '',
+    photo: fallbackProfiles?.photo || '',
+    passport_photo: fallbackProfiles?.passport_photo || ''
   });
 
   if (!forceRefresh && cachedPrinters.length > 0 && lastDiscoverProfileSig === profileSig && (now - lastDiscoverTime < 30000)) {

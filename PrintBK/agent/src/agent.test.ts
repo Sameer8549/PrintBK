@@ -347,7 +347,81 @@ async function runUnitTests() {
     'HP-BW-Main',
     '15p B&W report/document must route to Main B&W printer, even if job.printer said Colour'
   );
-  console.log('  ✓ Complete Passport, Custom Range, Split Colour, and Report routing matrix verified');
+
+  // 8E: A4 Photo B&W vs Colour + Zero Cross-Color Tolerance
+  const a4BwLayout = await processDocumentLayout(singlePhotoBytes, {
+    kind: 'photo',
+    paper: 'A4',
+    photoLayout: 'A4 Sheet',
+    colorMode: 'bw',
+  } as any);
+  assert.strictEqual(a4BwLayout.parts[0].role, 'bw', 'A4 Photo B&W must emit role=bw');
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: a4BwLayout.parts[0].role,
+      totalPartPages: 1,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: true,
+      jobPrinter: 'Epson-Photo-A4',
+      profiles,
+    }),
+    'HP-BW-Small',
+    'A4 Photo B&W (<=10p) must route ONLY to B&W <=10p printer, even if jobPrinter said Photo'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'photo',
+      totalPartPages: 1,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'HP-BW-Main',
+      profiles,
+    }),
+    'Epson-Photo-A4',
+    'A4 Photo Colour must route ONLY to A4 Photo printer, never B&W'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'photo',
+      totalPartPages: 2,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'HP-BW-Main',
+      profiles: { bw: 'HP-BW-Main', colour: 'Epson-Colour-Main', colour_small: 'Canon-Colour-Small' },
+    }),
+    'Canon-Colour-Small',
+    'A4 Photo Colour (<=10p) without dedicated photo printer routes to Colour <=10p, never B&W'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'photo',
+      totalPartPages: 1,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'HP-BW-Main',
+      profiles: { bw: 'HP-BW-Main', bw_small: 'HP-BW-Small' },
+    }),
+    '',
+    'Zero cross-color tolerance: Colour/Photo job returns empty instead of falling back to B&W printer'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'bw',
+      totalPartPages: 1,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'Epson-Photo-A4',
+      profiles: { colour: 'Epson-Colour-Main', photo: 'Epson-Photo-A4' },
+    }),
+    '',
+    'Zero cross-color tolerance: B&W job returns empty instead of falling back to Colour/Photo printer'
+  );
+  console.log('  ✓ Complete Passport, A4 Photo B&W/Colour, Custom Range, Split Colour, Report, and Zero Cross-Color matrix verified');
 
   console.log('\n🎉 All Agent Unit Tests passed successfully!\n');
 }

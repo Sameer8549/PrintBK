@@ -224,14 +224,32 @@ export function resolveTargetPrinterForPart(input: PrinterRoutingInput): string 
   const jobPrinterClean = sanitizePrinterName(input.jobPrinter);
 
   const isBwPart = input.partRole === 'bw' || input.isBwPhotoOrder;
-  const isPhotoPart = !isBwPart && (input.partRole === 'photo' || (input.isPhotoOrder && input.partRole !== 'colour'));
+  const isPhotoPart = !isBwPart && (input.partRole === 'photo' || input.isPhotoOrder);
   const isSmallPart = input.totalPartPages <= 10;
+
+  const bwOnlySet = new Set([profileBw, profileBwSmall].filter(Boolean).map(n => n.toLowerCase()));
+  const nonBwSet = new Set([profileColour, profileColourSmall, profilePhoto, profilePassportPhoto].filter(Boolean).map(n => n.toLowerCase()));
 
   if (isPhotoPart) {
     if (input.isPassportPhotoOrder && profilePassportPhoto) {
       return profilePassportPhoto;
     }
-    return profilePhoto || profileColour || jobPrinterClean;
+    if (profilePhoto) {
+      return profilePhoto;
+    }
+    if (isSmallPart && profileColourSmall) {
+      return profileColourSmall;
+    }
+    if (profileColour) {
+      return profileColour;
+    }
+    if (profileColourSmall) {
+      return profileColourSmall;
+    }
+    if (jobPrinterClean && !bwOnlySet.has(jobPrinterClean.toLowerCase())) {
+      return jobPrinterClean;
+    }
+    return '';
   }
 
   if (isBwPart) {
@@ -241,7 +259,9 @@ export function resolveTargetPrinterForPart(input: PrinterRoutingInput): string 
     if (profileBw) {
       return profileBw;
     }
-    const nonBwSet = new Set([profileColour, profileColourSmall, profilePhoto, profilePassportPhoto].filter(Boolean).map(n => n.toLowerCase()));
+    if (profileBwSmall) {
+      return profileBwSmall;
+    }
     if (jobPrinterClean && !nonBwSet.has(jobPrinterClean.toLowerCase())) {
       return jobPrinterClean;
     }
@@ -255,7 +275,9 @@ export function resolveTargetPrinterForPart(input: PrinterRoutingInput): string 
   if (profileColour) {
     return profileColour;
   }
-  const bwOnlySet = new Set([profileBw, profileBwSmall].filter(Boolean).map(n => n.toLowerCase()));
+  if (profileColourSmall) {
+    return profileColourSmall;
+  }
   if (jobPrinterClean && !bwOnlySet.has(jobPrinterClean.toLowerCase())) {
     return jobPrinterClean;
   }
@@ -1048,9 +1070,11 @@ class PrintAgentDaemon {
             const profileName = isBwPart
               ? (isSmallBwPart ? profileBwSmall : profileBw)
               : (part.role === 'colour'
-                ? profileColour
+                ? (totalPartPages <= 10 && profileColourSmall ? profileColourSmall : (profileColour || profileColourSmall))
                 : (part.role === 'photo'
-                  ? (isPassportPhotoOrder && profilePassportPhoto ? profilePassportPhoto : profilePhoto)
+                  ? (isPassportPhotoOrder && profilePassportPhoto
+                    ? profilePassportPhoto
+                    : (profilePhoto || (totalPartPages <= 10 && profileColourSmall ? profileColourSmall : '') || profileColour || profileColourSmall))
                   : profileBw));
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
@@ -1060,13 +1084,33 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
+            const bwAssignedSet = new Set([profileBw, profileBwSmall].filter(Boolean).map(n => n.toLowerCase()));
+            const colAssignedSet = new Set([profileColour, profileColourSmall, profilePhoto, profilePassportPhoto].filter(Boolean).map(n => n.toLowerCase()));
             const desiredRole = isBwPart ? 'bw' : part.role;
-            const roleMatch = discoveredPrinters.find(p => p.role === desiredRole)
-              || discoveredPrinters.find(p => p.role === 'both');
+            const compatibleDiscovered = discoveredPrinters.filter(p => {
+              const low = p.name.toLowerCase();
+              if (isBwPart) {
+                if (p.role === 'colour' || p.role === 'photo') return false;
+                if (colAssignedSet.has(low) && !bwAssignedSet.has(low)) return false;
+                return p.role === 'bw' || p.role === 'both';
+              }
+              if (p.role === 'bw') return false;
+              if (bwAssignedSet.has(low) && !colAssignedSet.has(low)) return false;
+              return p.role === 'photo' || p.role === 'colour' || p.role === 'both';
+            });
+            const roleMatch = compatibleDiscovered.find(p => p.role === desiredRole)
+              || (desiredRole === 'photo' ? compatibleDiscovered.find(p => p.role === 'colour') : undefined)
+              || compatibleDiscovered.find(p => p.role === 'both')
+              || compatibleDiscovered.find(p => p.isDefault)
+              || compatibleDiscovered[0];
             if (roleMatch) resolvedPrinter = roleMatch.name;
           }
 
-          targetPrinter = resolvedPrinter || discoveredPrinters.find(p => p.isDefault)?.name || discoveredPrinters[0]?.name || 'Default Printer';
+          if (!resolvedPrinter) {
+            const neededLabel = isBwPart ? 'B&W' : (part.role === 'photo' ? 'Photo / Colour' : 'Colour');
+            throw new Error(`No ${neededLabel} printer is selected on the Printers page. Please select a ${neededLabel} printer before printing.`);
+          }
+          targetPrinter = resolvedPrinter;
 
           const cleanSpoolBase = getCleanSpoolDir(this.config.workDir);
           const spoolSubdir = path.join(cleanSpoolBase, `j_${String(job.id).replace(/[^a-zA-Z0-9]/g, '').slice(0, 8)}`);

@@ -252,30 +252,30 @@ router.get('/version', (req, res) => {
   }
 
   const envLatest = process.env.COUNTER_LATEST_VERSION;
-  const latestVersion = (!envLatest || envLatest === '1.0.0' || envLatest === '1.0.1' || envLatest === '1.0.2' || envLatest === '1.0.3' || envLatest === '1.0.4' || envLatest === '1.0.5' || envLatest === '1.0.6') ? '1.0.7' : envLatest;
+  const latestVersion = (!envLatest || envLatest === '1.0.0' || envLatest === '1.0.1' || envLatest === '1.0.2' || envLatest === '1.0.3' || envLatest === '1.0.4' || envLatest === '1.0.5' || envLatest === '1.0.6' || envLatest === '1.0.7') ? '1.0.8' : envLatest;
   const minSupportedVersion = process.env.COUNTER_MIN_VERSION || '1.0.0';
   let fileSize = process.env.COUNTER_FILE_SIZE || '121.2 MB';
-  let fileSizeBytes = Number(process.env.COUNTER_FILE_SIZE_BYTES) || 127059084;
-  const releaseDate = (!process.env.COUNTER_RELEASE_DATE || process.env.COUNTER_RELEASE_DATE < '2026-12-09') ? '2026-12-09' : process.env.COUNTER_RELEASE_DATE;
-  let sha256 = process.env.COUNTER_SHA256 || 'f9211006085dfc63e88929376342f3fede9dba937d3ba571e37e1202bae92ea4';
+  let fileSizeBytes = Number(process.env.COUNTER_FILE_SIZE_BYTES) || 127080908;
+  const releaseDate = (!process.env.COUNTER_RELEASE_DATE || process.env.COUNTER_RELEASE_DATE < '2026-12-12') ? '2026-12-12' : process.env.COUNTER_RELEASE_DATE;
+  let sha256 = process.env.COUNTER_SHA256 || '1b3d0a5e0527d924e7af9aa74fd850fa08c92bf902fb6ded13ac1a96d4b65d22';
 
   // Sanitize stale legacy console env vars (e.g. '2.0 GB', '367 MB', or pinned legacy hashes)
-  if (!envLatest || envLatest === '1.0.0' || envLatest === '1.0.1' || envLatest === '1.0.2' || envLatest === '1.0.3' || envLatest === '1.0.4' || envLatest === '1.0.5' || envLatest === '1.0.6' || fileSize === '2.0 GB' || fileSize === '367 MB' || fileSizeBytes > 200000000 || sha256.startsWith('21bc58') || sha256.startsWith('8ba7d7') || sha256.startsWith('0d0474') || sha256.startsWith('b639e2') || sha256.startsWith('e90dca') || sha256.startsWith('023cc1') || sha256.startsWith('36ac21') || sha256.startsWith('2d9bbe') || sha256.startsWith('738de2') || sha256.startsWith('48994f') || sha256.startsWith('85c431') || sha256.startsWith('feaf13') || sha256.startsWith('ab547f')) {
+  if (!envLatest || envLatest === '1.0.0' || envLatest === '1.0.1' || envLatest === '1.0.2' || envLatest === '1.0.3' || envLatest === '1.0.4' || envLatest === '1.0.5' || envLatest === '1.0.6' || envLatest === '1.0.7' || fileSize === '2.0 GB' || fileSize === '367 MB' || fileSizeBytes > 200000000 || sha256.startsWith('21bc58') || sha256.startsWith('8ba7d7') || sha256.startsWith('0d0474') || sha256.startsWith('b639e2') || sha256.startsWith('e90dca') || sha256.startsWith('023cc1') || sha256.startsWith('36ac21') || sha256.startsWith('2d9bbe') || sha256.startsWith('738de2') || sha256.startsWith('48994f') || sha256.startsWith('85c431') || sha256.startsWith('feaf13') || sha256.startsWith('ab547f') || sha256.startsWith('f92110')) {
     fileSize = '121.2 MB';
-    fileSizeBytes = 127059084;
-    sha256 = 'f9211006085dfc63e88929376342f3fede9dba937d3ba571e37e1202bae92ea4';
+    fileSizeBytes = 127080908;
+    sha256 = '1b3d0a5e0527d924e7af9aa74fd850fa08c92bf902fb6ded13ac1a96d4b65d22';
   }
   const releasesOwner = process.env.GITHUB_RELEASES_OWNER || 'Sameer8549';
   const releasesRepo = process.env.GITHUB_RELEASES_REPO || 'PrintBK-releases';
   const defaultReleaseBase = `https://github.com/${releasesOwner}/${releasesRepo}/releases/latest/download`;
 
   const envDownloadUrl = process.env.COUNTER_DOWNLOAD_URL;
-  const downloadUrl = (!envDownloadUrl || envDownloadUrl.includes('1.0.0.exe') || envDownloadUrl.includes('1.0.1.exe') || envDownloadUrl.includes('1.0.2.exe') || envDownloadUrl.includes('1.0.3.exe') || envDownloadUrl.includes('1.0.4.exe') || envDownloadUrl.includes('1.0.5.exe') || envDownloadUrl.includes('1.0.6.exe'))
+  const downloadUrl = (!envDownloadUrl || envDownloadUrl.includes('1.0.0.exe') || envDownloadUrl.includes('1.0.1.exe') || envDownloadUrl.includes('1.0.2.exe') || envDownloadUrl.includes('1.0.3.exe') || envDownloadUrl.includes('1.0.4.exe') || envDownloadUrl.includes('1.0.5.exe') || envDownloadUrl.includes('1.0.6.exe') || envDownloadUrl.includes('1.0.7.exe'))
     ? `${defaultReleaseBase}/PrintBK-Counter-Setup-${latestVersion}.exe`
     : envDownloadUrl;
   const stableDownloadUrl = process.env.COUNTER_STABLE_DOWNLOAD_URL || `${defaultReleaseBase}/PrintBK-Counter-Setup.exe`;
   const updateFeedUrl = process.env.COUNTER_UPDATE_URL || defaultReleaseBase;
-  const releaseNotes = 'PrintBK Counter v1.0.7 Production Release: Updated Student QR v1.0.7 with attribution, full multi-PC counter device binding, instant approving-PC print routing, and automatic stale-lease unsticking.';
+  const releaseNotes = 'PrintBK Counter v1.0.8 Release: Dedicated Printers Selection page, zero cross-printer routing for A4/Passport/Docs/Reports/Custom Range, and anti-reprint protection for completed orders.';
 
   const data = {
     ok: true,

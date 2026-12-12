@@ -29,13 +29,13 @@ function inferRole(name: string, fallbackProfiles?: Record<string, string>): 'bw
     if (fallbackProfiles.photo && fallbackProfiles.photo.trim().toLowerCase() === lower) return 'photo';
     if (fallbackProfiles.passport_photo && fallbackProfiles.passport_photo.trim().toLowerCase() === lower) return 'photo';
   }
-  if (lower.includes('photo') || lower.includes('l805') || lower.includes('g570') || lower.includes('pixma')) {
+  if (lower.includes('photo') || lower.includes('l805') || lower.includes('l1800') || lower.includes('g570') || lower.includes('g670') || lower.includes('pixma')) {
     return 'photo';
   }
-  if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('l32') || lower.includes('ecotank')) {
+  if (lower.includes('color') || lower.includes('colour') || lower.includes('l31') || lower.includes('l32') || lower.includes('l51') || lower.includes('l52') || lower.includes('ecotank') || lower.includes('dcp-t') || lower.includes('mfc-t') || lower.includes('smart tank') || lower.includes('ink tank') || lower.includes('g20') || lower.includes('g30') || lower.includes('g40')) {
     return 'colour';
   }
-  if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-') || lower.includes('mfc-') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser') || lower.includes('pantum') || lower.includes('ricoh') || lower.includes('samsung') || lower.includes('m20') || lower.includes('m10') || lower.includes('2321') || lower.includes('2900')) {
+  if (lower.includes('bw') || lower.includes('b&w') || lower.includes('black') || lower.includes('monochrome') || lower.includes('laserjet') || lower.includes('m1005') || lower.includes('1020') || lower.includes('mono') || lower.includes('hl-') || lower.includes('dcp-l') || lower.includes('dcp-b') || lower.includes('mfc-l') || lower.includes('lbp') || lower.includes('laser') || lower.includes('neverstop') || lower.includes('phaser') || lower.includes('pantum') || lower.includes('ricoh') || lower.includes('samsung') || lower.includes('m20') || lower.includes('m10') || lower.includes('2321') || lower.includes('2900')) {
     return 'bw';
   }
   return 'both';
@@ -152,9 +152,14 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
   for (const [role, name] of Object.entries(profiles)) {
     const clean = String(name || '').trim();
     if (!clean) continue;
+    const mappedRole: 'bw' | 'colour' | 'photo' | 'both' =
+      (role === 'colour' || role === 'colour_small') ? 'colour'
+        : (role === 'bw' || role === 'bw_small') ? 'bw'
+          : (role === 'photo' || role === 'passport_photo') ? 'photo'
+            : 'both';
     results.push({
       name: clean,
-      role: (role === 'colour' || role === 'bw' || role === 'photo') ? role : 'both',
+      role: mappedRole,
       online: true,
       status: 'ready',
       paper_info: { A4: true, Legal: true, A3: role === 'a3' },
