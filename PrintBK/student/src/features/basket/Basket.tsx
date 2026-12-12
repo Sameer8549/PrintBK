@@ -8,7 +8,8 @@ import { browseAndAddFiles } from '../../lib/filePicker';
 import { api } from '../../services/api';
 import { type PrintFile, parsePageRange } from '@printbk/shared';
 import { DocumentPageSlot, getPdfJsLib } from '../preview/DocumentPageSlot';
-import { ensureFileInMemory } from '../../lib/fileStorage';
+import { ensureFileInMemory, saveFileBlob } from '../../lib/fileStorage';
+import { PDFDocument } from 'pdf-lib';
 
 
 /* ─── Option helper functions ─────────────────────── */
@@ -1426,6 +1427,9 @@ function FileCard({
   const [customRangeError, setCustomRangeError] = useState<string | null>(null);
   const [pageRangeText, setPageRangeText] = useState((s.range && s.range !== 'all') ? s.range : '');
   const [pageRangeError, setPageRangeError] = useState<string | null>(null);
+  const [editingSegId, setEditingSegId] = useState<string | null>(null);
+  const [removingSegId, setRemovingSegId] = useState<string | null>(null);
+  const [segRangeDraft, setSegRangeDraft] = useState<string>('');
 
   // Sync only if file id changes
   const prevFileId = useRef(file.id);
@@ -1515,6 +1519,184 @@ function FileCard({
     } else {
       upd({ colorMode: 'custom', colorPlan: { mode: 'custom', colorPages: nextColorPages } });
     }
+  };
+
+  const handleRemoveMergedSegment = async (segId: string) => {
+    const remainingSegs = mergedSegments.filter((sg) => sg.id !== segId);
+    if (remainingSegs.length === 0) {
+      onRemove();
+      notify('Document removed');
+      return;
+    }
+    const targetRaw = raw || (await ensureFileInMemory(file, rawFileMap));
+    if (!targetRaw) {
+      notify('Unable to load merged file to remove document');
+      return;
+    }
+    setRemovingSegId(segId);
+    try {
+      const srcDoc = await PDFDocument.load(await targetRaw.arrayBuffer());
+      const nextDoc = await PDFDocument.create();
+      const oldColorSet = new Set<number>(
+        s.colorMode === 'color' || s.colorMode === 'colour'
+          ? Array.from({ length: file.pages || 1 }, (_, i) => i + 1)
+          : (s.colorPlan?.colorPages || [])
+      );
+      const hasCustomPrintRange = Boolean(s.range && s.range !== 'all');
+      const oldSelectedSet = hasCustomPrintRange
+        ? new Set<number>(parsePageRange(String(s.range), file.pages || 1).pages)
+        : null;
+      const nextColorPages: number[] = [];
+      const nextSelectedPages: number[] = [];
+      const nextSegs: typeof mergedSegments = [];
+      let pageCursor = 1;
+
+      for (const seg of remainingSegs) {
+        const indices: number[] = [];
+        for (let p = seg.startPage; p <= seg.endPage; p++) {
+          if (p >= 1 && p <= srcDoc.getPageCount()) indices.push(p - 1);
+        }
+        const copied = indices.length > 0 ? await nextDoc.copyPages(srcDoc, indices) : [];
+        const newStart = pageCursor;
+        for (let k = 0; k < copied.length; k++) {
+          nextDoc.addPage(copied[k]);
+          const oldPageNum = seg.startPage + k;
+          if (oldColorSet.has(oldPageNum)) {
+            nextColorPages.push(pageCursor);
+          }
+          if (!oldSelectedSet || oldSelectedSet.has(oldPageNum)) {
+            nextSelectedPages.push(pageCursor);
+          }
+          pageCursor++;
+        }
+        const newEnd = Math.max(newStart, pageCursor - 1);
+        nextSegs.push({
+          ...seg,
+          startPage: newStart,
+          endPage: newEnd,
+          contentPages: copied.length,
+        });
+      }
+
+      const nextBytes = await nextDoc.save();
+      const nextTotal = nextDoc.getPageCount();
+      const nextFilename = nextSegs.length === 1
+        ? nextSegs[0].name
+        : `Merged-${nextSegs.length}-Docs.pdf`;
+      const rebuiltFile = new File([new Uint8Array(nextBytes)], nextFilename, { type: 'application/pdf' });
+      rawFileMap.set(file.id, rebuiltFile);
+      saveFileBlob(file.id, rebuiltFile).catch(() => {});
+
+      let nextCloudId = (file as any).cloudId;
+      try {
+        const uploaded = await api.uploadFile(rebuiltFile);
+        if (uploaded?.cloudId) nextCloudId = uploaded.cloudId;
+      } catch (_) {}
+
+      const nextColorMode = nextColorPages.length === 0
+        ? 'bw'
+        : nextColorPages.length >= nextTotal
+          ? 'color'
+          : 'custom';
+      const nextColorPlan = nextColorMode === 'bw'
+        ? { mode: 'bw' as const, colorPages: [] }
+        : nextColorMode === 'color'
+          ? { mode: 'colour' as const, colorPages: nextColorPages }
+          : { mode: 'custom' as const, colorPages: nextColorPages };
+
+      const formatCompactRange = (nums: number[]): string => {
+        if (nums.length === 0) return 'all';
+        const sorted = Array.from(new Set(nums)).sort((a, b) => a - b);
+        const parts: string[] = [];
+        let runStart = sorted[0];
+        let prev = sorted[0];
+        for (let i = 1; i < sorted.length; i++) {
+          if (sorted[i] === prev + 1) {
+            prev = sorted[i];
+          } else {
+            parts.push(runStart === prev ? `${runStart}` : `${runStart}-${prev}`);
+            runStart = sorted[i];
+            prev = sorted[i];
+          }
+        }
+        parts.push(runStart === prev ? `${runStart}` : `${runStart}-${prev}`);
+        return parts.join(', ');
+      };
+      const nextRange = (!oldSelectedSet || nextSelectedPages.length === 0 || nextSelectedPages.length >= nextTotal)
+        ? 'all'
+        : formatCompactRange(nextSelectedPages);
+
+      setEditingSegId(null);
+      setPageRangeText(nextRange === 'all' ? '' : nextRange);
+      setCustomRangeText(nextColorPages.join(', '));
+      onUpdate({
+        ...file,
+        name: nextFilename,
+        size: rebuiltFile.size,
+        pages: nextTotal,
+        cloudId: nextCloudId,
+        mergedSegments: nextSegs,
+        isMergedDocument: nextSegs.length > 1,
+        settings: {
+          ...s,
+          range: nextRange,
+          colorMode: nextColorMode,
+          colorPlan: nextColorPlan,
+        },
+      } as any);
+      notify(nextSegs.length === 1 ? `Removed file — kept ${nextFilename}` : `Removed file — ${nextSegs.length} docs remaining`);
+    } catch (err: any) {
+      notify(err?.message || 'Could not remove file from merged document');
+    } finally {
+      setRemovingSegId(null);
+    }
+  };
+
+  const handleApplySegmentRange = (seg: { startPage: number; endPage: number; contentPages: number }, rawDraft: string) => {
+    const clean = rawDraft.trim();
+    const totalP = file.pages || 1;
+    const currentSelected = (s.range && s.range !== 'all')
+      ? parsePageRange(String(s.range), totalP).pages
+      : Array.from({ length: totalP }, (_, i) => i + 1);
+    const otherPages = currentSelected.filter(p => p < seg.startPage || p > seg.endPage);
+
+    let localPages: number[];
+    if (!clean || clean.toLowerCase() === 'all') {
+      localPages = Array.from({ length: seg.contentPages }, (_, i) => i + 1);
+    } else {
+      localPages = parsePageRange(clean, seg.contentPages).pages;
+      if (localPages.length === 0) {
+        notify(`Enter valid pages between 1 and ${seg.contentPages}`);
+        return;
+      }
+    }
+    const mappedSeg = localPages.map(lp => seg.startPage + lp - 1);
+    const mergedSorted = Array.from(new Set([...otherPages, ...mappedSeg])).sort((a, b) => a - b);
+    if (mergedSorted.length >= totalP) {
+      setPageRangeText('');
+      setPageRangeError(null);
+      upd({ range: 'all' });
+      notify(`Updated range to all ${totalP} pages`);
+      return;
+    }
+    const parts: string[] = [];
+    let runStart = mergedSorted[0];
+    let prev = mergedSorted[0];
+    for (let i = 1; i < mergedSorted.length; i++) {
+      if (mergedSorted[i] === prev + 1) {
+        prev = mergedSorted[i];
+      } else {
+        parts.push(runStart === prev ? `${runStart}` : `${runStart}-${prev}`);
+        runStart = mergedSorted[i];
+        prev = mergedSorted[i];
+      }
+    }
+    parts.push(runStart === prev ? `${runStart}` : `${runStart}-${prev}`);
+    const rangeStr = parts.join(', ');
+    setPageRangeText(rangeStr);
+    setPageRangeError(null);
+    upd({ range: rangeStr });
+    notify(`Updated range to p.${rangeStr}`);
   };
 
   const handleCustomRangeInput = (val: string) => {
@@ -1922,13 +2104,13 @@ function FileCard({
                 </div>
               </div>
 
-              {/* PPT / Slide Orientation (Portrait or Landscape) */}
-              {isPptDoc && (
+              {/* Orientation (Portrait / Landscape / Auto for PDF, PPT, Docs) */}
+              {!isPhotoSheet && (
                 <div>
                   <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', letterSpacing: 1.2, marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                    <span>PPT ORIENTATION</span>
+                    <span>ORIENTATION</span>
                     <span style={{ color: '#0f172a', fontWeight: 800 }}>
-                      {(s.orientation ?? 'auto') === 'portrait' ? 'Portrait' : (s.orientation ?? 'auto') === 'landscape' ? 'Landscape' : 'Auto (From PPT)'}
+                      {(s.orientation ?? 'auto') === 'portrait' ? 'Portrait' : (s.orientation ?? 'auto') === 'landscape' ? 'Landscape' : (isPptDoc ? 'Auto (From PPT)' : 'Auto (From File)')}
                     </span>
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
@@ -2074,19 +2256,19 @@ function FileCard({
                 )}
               </div>
 
-              {/* 4. Upload Files Group (Merged segments or per-file Report group) */}
-              {(mergedSegments.length > 0 || Boolean((file as any).isReport)) && (
+              {/* 4. Upload Files Group (Merged segments or single/report document edit & remove) */}
+              {(mergedSegments.length > 0 || Boolean((file as any).isReport) || !isPhotoSheet) && (
                 <div style={{ background: '#f8fafc', border: '1.5px solid #e2e8f0', borderRadius: 10, padding: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
                     <span style={{ fontSize: 10.5, fontWeight: 800, color: '#475569', letterSpacing: 0.6 }}>
                       {Boolean((file as any).isReport) ? '4 · REPORT FILE GROUP' : '4 · UPLOADED FILES GROUP'}
                     </span>
                     <span style={{ fontSize: 10, color: '#64748b', fontWeight: 600 }}>
-                      {mergedSegments.length > 0 && isColourAvail && isBwAvail
-                        ? 'Tap any file to toggle Colour / B&W'
+                      {mergedSegments.length > 0
+                        ? `${mergedSegments.length} file${mergedSegments.length !== 1 ? 's' : ''} · Edit or Remove`
                         : Boolean((file as any).isReport)
-                          ? 'Separate per-file Report'
-                          : `${mergedSegments.length} file${mergedSegments.length !== 1 ? 's' : ''}`}
+                          ? 'Separate per-file Report · Edit or Remove'
+                          : 'Edit settings or Remove'}
                     </span>
                   </div>
                   {mergedSegments.length > 0 ? (
@@ -2100,46 +2282,143 @@ function FileCard({
                           Array.from({ length: seg.endPage - seg.startPage + 1 }, (_, i) => seg.startPage + i)
                             .every(p => segColorPages.has(p))
                         );
+                        const isEditingSeg = editingSegId === seg.id;
+                        const isRemovingSeg = removingSegId === seg.id;
                         return (
                           <div
                             key={seg.id}
                             style={{
                               display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              gap: 8,
-                              padding: '6px 8px',
+                              flexDirection: 'column',
+                              gap: 6,
+                              padding: '7px 9px',
                               background: '#fff',
                               borderRadius: 8,
                               border: `1px solid ${isSegColour ? '#93c5fd' : '#e2e8f0'}`
                             }}
                           >
-                            <div style={{ minWidth: 0, flex: 1 }}>
-                              <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {seg.name}
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                              <div style={{ minWidth: 0, flex: '1 1 130px' }}>
+                                <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {seg.name}
+                                </div>
+                                <div style={{ fontSize: 10, color: '#64748b' }}>
+                                  p.{seg.startPage}–{seg.endPage} ({seg.contentPages} pg{seg.contentPages !== 1 ? 's' : ''})
+                                </div>
                               </div>
-                              <div style={{ fontSize: 10, color: '#64748b' }}>
-                                p.{seg.startPage}–{seg.endPage} ({seg.contentPages} pg{seg.contentPages !== 1 ? 's' : ''})
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                                {isColourAvail && isBwAvail && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSegmentColour(seg.startPage, seg.endPage)}
+                                    style={{
+                                      padding: '4px 8px',
+                                      borderRadius: 6,
+                                      border: 'none',
+                                      fontSize: 10.5,
+                                      fontWeight: 800,
+                                      cursor: 'pointer',
+                                      background: isSegColour ? '#2563eb' : '#0f172a',
+                                      color: '#fff',
+                                    }}
+                                  >
+                                    {isSegColour ? '🎨 Colour' : '⬛ B&W'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditingSeg) {
+                                      setEditingSegId(null);
+                                    } else {
+                                      setEditingSegId(seg.id);
+                                      setSegRangeDraft(`1-${seg.contentPages}`);
+                                    }
+                                  }}
+                                  style={{
+                                    padding: '4px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid #cbd5e1',
+                                    background: isEditingSeg ? '#0f172a' : '#f8fafc',
+                                    color: isEditingSeg ? '#fff' : '#0f172a',
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {isEditingSeg ? 'Done' : '✎ Edit'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isRemovingSeg}
+                                  onClick={() => handleRemoveMergedSegment(seg.id)}
+                                  title={`Remove ${seg.name}`}
+                                  style={{
+                                    padding: '4px 8px',
+                                    borderRadius: 6,
+                                    border: '1px solid #fecaca',
+                                    background: '#fef2f2',
+                                    color: '#dc2626',
+                                    fontSize: 10.5,
+                                    fontWeight: 700,
+                                    cursor: isRemovingSeg ? 'wait' : 'pointer',
+                                  }}
+                                >
+                                  {isRemovingSeg ? '…' : 'Remove'}
+                                </button>
                               </div>
                             </div>
-                            {isColourAvail && isBwAvail && (
-                              <button
-                                type="button"
-                                onClick={() => toggleSegmentColour(seg.startPage, seg.endPage)}
-                                style={{
-                                  padding: '5px 10px',
-                                  borderRadius: 7,
-                                  border: 'none',
-                                  fontSize: 11,
-                                  fontWeight: 800,
-                                  cursor: 'pointer',
-                                  background: isSegColour ? '#2563eb' : '#0f172a',
-                                  color: '#fff',
-                                  flexShrink: 0
-                                }}
-                              >
-                                {isSegColour ? '🎨 Colour' : '⬛ B&W'}
-                              </button>
+                            {isEditingSeg && (
+                              <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11 }}>
+                                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                                  <span style={{ color: '#475569', fontWeight: 700 }}>File Pages (1–{seg.contentPages}):</span>
+                                  <input
+                                    type="text"
+                                    value={segRangeDraft}
+                                    onChange={(e) => setSegRangeDraft(e.target.value)}
+                                    placeholder={`1-${seg.contentPages}`}
+                                    style={{ flex: 1, minWidth: 85, padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 11.5 }}
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplySegmentRange(seg, segRangeDraft)}
+                                    style={{ padding: '4px 9px', borderRadius: 6, border: 'none', background: '#16a34a', color: '#fff', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                                  >
+                                    Apply Range
+                                  </button>
+                                </div>
+                                <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => upd({ sided: s.sided === 'double' ? 'single' : 'double' })}
+                                    style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: 10.5, fontWeight: 700, cursor: 'pointer' }}
+                                  >
+                                    Sides: {s.sided === 'double' ? '2-2 B2B' : '1-1 Single'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => upd({ orientation: (s.orientation ?? 'auto') === 'portrait' ? 'landscape' : (s.orientation ?? 'auto') === 'landscape' ? 'auto' : 'portrait' })}
+                                    style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: 10.5, fontWeight: 700, cursor: 'pointer' }}
+                                  >
+                                    Orient: {(s.orientation ?? 'auto').toUpperCase()}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => upd({ copies: Math.max(1, (s.copies || 1) - 1) })}
+                                    style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', fontWeight: 800, cursor: 'pointer' }}
+                                  >
+                                    −
+                                  </button>
+                                  <span style={{ fontWeight: 800 }}>×{s.copies || 1}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => upd({ copies: Math.min(99, (s.copies || 1) + 1) })}
+                                    style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', fontWeight: 800, cursor: 'pointer' }}
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </div>
                             )}
                           </div>
                         );
@@ -2149,41 +2428,136 @@ function FileCard({
                     <div
                       style={{
                         display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '6px 8px',
+                        flexDirection: 'column',
+                        gap: 6,
+                        padding: '7px 9px',
                         background: '#fff',
                         borderRadius: 8,
                         border: `1px solid ${s.colorMode === 'color' || s.colorMode === 'colour' ? '#93c5fd' : '#e2e8f0'}`
                       }}
                     >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {file.name}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                        <div style={{ minWidth: 0, flex: '1 1 130px' }}>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {file.name}
+                          </div>
+                          <div style={{ fontSize: 10, color: '#64748b' }}>
+                            {selectedBillableCount}/{billableTotalPages} pg{billableTotalPages !== 1 ? 's' : ''} · {s.sided === 'double' ? '2-2 Back-to-Back' : '1-1 Single'} · {(s.orientation ?? 'auto').toUpperCase()} · ×{s.copies}
+                          </div>
                         </div>
-                        <div style={{ fontSize: 10, color: '#64748b' }}>
-                          {billableTotalPages} pg{billableTotalPages !== 1 ? 's' : ''} · {s.sided === 'double' ? '2-2 Back-to-Back' : '1-1 Single'} · ×{s.copies}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                          {isColourAvail && isBwAvail && (
+                            <button
+                              type="button"
+                              onClick={() => upd({ colorMode: s.colorMode === 'color' || s.colorMode === 'colour' ? 'bw' : 'color' })}
+                              style={{
+                                padding: '4px 8px',
+                                borderRadius: 6,
+                                border: 'none',
+                                fontSize: 10.5,
+                                fontWeight: 800,
+                                cursor: 'pointer',
+                                background: (s.colorMode === 'color' || s.colorMode === 'colour') ? '#2563eb' : '#0f172a',
+                                color: '#fff',
+                              }}
+                            >
+                              {(s.colorMode === 'color' || s.colorMode === 'colour') ? '🎨 Colour' : '⬛ B&W'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingSegId === file.id) {
+                                setEditingSegId(null);
+                              } else {
+                                setEditingSegId(file.id);
+                                setPageRangeText((s.range && s.range !== 'all') ? s.range : `1-${file.pages || 1}`);
+                              }
+                            }}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: 6,
+                              border: '1px solid #cbd5e1',
+                              background: editingSegId === file.id ? '#0f172a' : '#f8fafc',
+                              color: editingSegId === file.id ? '#fff' : '#0f172a',
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {editingSegId === file.id ? 'Done' : '✎ Edit'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { onRemove(); notify('Document removed'); }}
+                            title={`Remove ${file.name}`}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: 6,
+                              border: '1px solid #fecaca',
+                              background: '#fef2f2',
+                              color: '#dc2626',
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            Remove
+                          </button>
                         </div>
                       </div>
-                      {isColourAvail && isBwAvail && (
-                        <button
-                          type="button"
-                          onClick={() => upd({ colorMode: s.colorMode === 'color' || s.colorMode === 'colour' ? 'bw' : 'color' })}
-                          style={{
-                            padding: '5px 10px',
-                            borderRadius: 7,
-                            border: 'none',
-                            fontSize: 11,
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            background: (s.colorMode === 'color' || s.colorMode === 'colour') ? '#2563eb' : '#0f172a',
-                            color: '#fff',
-                            flexShrink: 0
-                          }}
-                        >
-                          {(s.colorMode === 'color' || s.colorMode === 'colour') ? '🎨 Colour' : '⬛ B&W'}
-                        </button>
+                      {editingSegId === file.id && (
+                        <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11 }}>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <span style={{ color: '#475569', fontWeight: 700 }}>Range (1–{file.pages || 1}):</span>
+                            <input
+                              type="text"
+                              value={pageRangeText}
+                              onChange={(e) => handlePageRangeInput(e.target.value)}
+                              onBlur={handlePageRangeBlur}
+                              placeholder={`1-${file.pages || 1}`}
+                              style={{ flex: 1, minWidth: 85, padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 11.5 }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => { setPageRangeText(''); setPageRangeError(null); upd({ range: 'all' }); }}
+                              style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: 10.5, fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              All Pages
+                            </button>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              onClick={() => upd({ sided: s.sided === 'double' ? 'single' : 'double' })}
+                              style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: 10.5, fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              Sides: {s.sided === 'double' ? '2-2 B2B' : '1-1 Single'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => upd({ orientation: (s.orientation ?? 'auto') === 'portrait' ? 'landscape' : (s.orientation ?? 'auto') === 'landscape' ? 'auto' : 'portrait' })}
+                              style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', fontSize: 10.5, fontWeight: 700, cursor: 'pointer' }}
+                            >
+                              Orient: {(s.orientation ?? 'auto').toUpperCase()}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => upd({ copies: Math.max(1, (s.copies || 1) - 1) })}
+                              style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', fontWeight: 800, cursor: 'pointer' }}
+                            >
+                              −
+                            </button>
+                            <span style={{ fontWeight: 800 }}>×{s.copies || 1}</span>
+                            <button
+                              type="button"
+                              onClick={() => upd({ copies: Math.min(99, (s.copies || 1) + 1) })}
+                              style={{ padding: '3px 8px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff', fontWeight: 800, cursor: 'pointer' }}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
                   )}

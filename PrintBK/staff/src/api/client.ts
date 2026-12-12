@@ -260,9 +260,10 @@ export async function approvePrintItem(
   return data
 }
 
-export async function retryPrintItem(itemId: string) {
+export async function retryPrintItem(itemId: string, manualReprint = false) {
   const res = await staffFetch(`/staff/items/${itemId}/retry`, {
     method: "POST",
+    body: JSON.stringify({ manualReprint: Boolean(manualReprint) }),
   })
   const data = await res.json()
   if (!res.ok) {

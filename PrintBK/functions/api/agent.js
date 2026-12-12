@@ -593,7 +593,8 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
           }
         } catch (_) {}
       }
-      if (it && ['printed', 'done', 'cancelled', 'rejected'].includes(String(it.status || '').toLowerCase())) {
+      const itStatus = String(it?.status || '').toLowerCase();
+      if (it && ['printed', 'done', 'cancelled', 'rejected'].includes(itStatus)) {
         return true;
       }
       const oid = it?.order_id;
@@ -607,7 +608,11 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
             }
           } catch (_) {}
         }
-        if (ord && ['ready', 'printed', 'completed', 'done', 'cancelled', 'rejected'].includes(String(ord.status || '').toLowerCase())) {
+        const ordStatus = String(ord?.status || '').toLowerCase();
+        if (['cancelled', 'rejected'].includes(ordStatus)) {
+          return true;
+        }
+        if (ord && ['ready', 'printed', 'completed', 'done'].includes(ordStatus) && !['sending', 'printing'].includes(itStatus)) {
           return true;
         }
       }
@@ -775,7 +780,9 @@ router.get(['/jobs/next', '/jobs/poll'], async (req, res) => {
         item_id: queuedJob.item_id,
         itemId: queuedJob.item_id,
         printer: queuedJob.printer,
-        attempt: Number(queuedJob.attempt || 1)
+        attempt: Number(queuedJob.attempt || 1),
+        forceMainBw: Boolean(queuedJob.forceMainBw),
+        forceMainColour: Boolean(queuedJob.forceMainColour)
       };
 
       const itemPayload = itemRecord

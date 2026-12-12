@@ -517,6 +517,52 @@ router.get('/live', async (req, res) => {
     const items = [];
     const recentlyPrinted = [];
 
+    // Hydrate authoritative order_items and busy/completed print_jobs from ZCQL in two single queries
+    // so multi-container setups NEVER resurface already-approved/printed items from stale container RAM.
+    const dbItemsByOrder = new Map();
+    const busyOrDoneJobItemIds = new Set();
+    for (const pj of memPrintJobs.values()) {
+      if (['queued', 'sending', 'printing', 'completed'].includes(String(pj.status || '').toLowerCase())) {
+        busyOrDoneJobItemIds.add(String(pj.item_id || pj.itemId || ''));
+      }
+    }
+    if (zcql && ordersMap.size > 0) {
+      const nonTerminalIds = [];
+      for (const o of ordersMap.values()) {
+        if (!['ready', 'printed', 'completed', 'done', 'cancelled', 'rejected'].includes(String(o.status || '').toLowerCase())) {
+          nonTerminalIds.push(`'${esc(o.id)}'`);
+        }
+      }
+      if (nonTerminalIds.length > 0) {
+        try {
+          const allDbItRows = await zcql.executeZCQLQuery(
+            `SELECT id, order_id, kind, status, payload, price, file_refs, printer_role, created_at FROM order_items WHERE order_id IN (${nonTerminalIds.join(',')})`
+          );
+          for (const r of (allDbItRows || [])) {
+            const dbIt = r.order_items;
+            if (!dbIt?.id) continue;
+            const memIt = memOrderItems.get(dbIt.id);
+            // Only prefer RAM if this container updated it within the last 5s ahead of async ZCQL
+            const preferMem = memIt && (Number(memIt._localUpdatedAt || 0) >= now - 5) && ['sending', 'printing', 'printed', 'done', 'cancelled'].includes(String(memIt.status || '').toLowerCase());
+            const mergedIt = preferMem ? memIt : { ...(memIt || {}), ...dbIt };
+            memOrderItems.set(dbIt.id, mergedIt);
+            const list = dbItemsByOrder.get(dbIt.order_id) || [];
+            list.push(mergedIt);
+            dbItemsByOrder.set(dbIt.order_id, list);
+          }
+        } catch (_) {}
+      }
+      try {
+        const jobRows = await zcql.executeZCQLQuery(
+          `SELECT item_id, status FROM print_jobs WHERE status IN ('queued', 'sending', 'printing', 'completed') AND created_at >= ${now - 86400}`
+        );
+        for (const r of (jobRows || [])) {
+          const pj = r.print_jobs;
+          if (pj?.item_id) busyOrDoneJobItemIds.add(String(pj.item_id));
+        }
+      } catch (_) {}
+    }
+
     for (const o of ordersMap.values()) {
       let b = {};
       try { b = typeof o.basket === 'string' ? JSON.parse(o.basket || '{}') : (o.basket || {}); } catch (_) {}
@@ -545,34 +591,31 @@ router.get('/live', async (req, res) => {
       orders.push(orderObj);
 
       // If order is completed, printed, cancelled, or rejected, its items vacate active counter queue
-      if (['ready', 'printed', 'completed', 'done', 'cancelled', 'rejected'].includes(o.status)) {
+      const lowOrderStatus = String(o.status || '').toLowerCase();
+      if (['ready', 'printed', 'completed', 'done', 'cancelled', 'rejected'].includes(lowOrderStatus)) {
         continue;
       }
 
-      // Extract items: check memOrderItems first, hydrating from ZCQL on cold/cross-container hits
-      const orderMemItems = [];
-      for (const it of memOrderItems.values()) {
-        if (it.order_id === o.id) orderMemItems.push(it);
+      // Use DB-synced items first, falling back to RAM items for this order
+      let orderMemItems = dbItemsByOrder.get(o.id) || [];
+      if (orderMemItems.length === 0) {
+        for (const it of memOrderItems.values()) {
+          if (it.order_id === o.id) orderMemItems.push(it);
+        }
       }
-      if (orderMemItems.length === 0 && zcql) {
-        try {
-          const dbItRows = await zcql.executeZCQLQuery(
-            `SELECT id, order_id, kind, status, payload, price, file_refs, printer_role, created_at FROM order_items WHERE order_id = '${esc(o.id)}'`
-          );
-          for (const r of (dbItRows || [])) {
-            const dbIt = r.order_items;
-            if (dbIt && dbIt.id) {
-              memOrderItems.set(dbIt.id, dbIt);
-              orderMemItems.push(dbIt);
-            }
-          }
-        } catch (_) {}
-      }
+      const isOrderApproved = lowOrderStatus === 'processing' || lowOrderStatus === 'printing';
 
       if (orderMemItems.length > 0) {
         for (const it of orderMemItems) {
-          if (['printed', 'done', 'sending', 'printing', 'cancelled', 'rejected'].includes(String(it.status || '').toLowerCase())) {
+          const itLowStatus = String(it.status || '').toLowerCase();
+          if (['printed', 'done', 'sending', 'printing', 'cancelled', 'rejected'].includes(itLowStatus)) {
             continue; // Approved/sent/printed/cancelled items immediately vacate active counter queue
+          }
+          if (busyOrDoneJobItemIds.has(String(it.id)) && itLowStatus !== 'failed') {
+            continue;
+          }
+          if (isOrderApproved && itLowStatus !== 'failed') {
+            continue; // Whole order already approved; only re-show if explicitly failed
           }
           const specObj = typeof it.payload === 'string' ? JSON.parse(it.payload || '{}') : (it.payload || {});
           let fileRefsArr = [];
@@ -1207,34 +1250,27 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
     }
 
     const queuedJobs = [];
+    const pendingPrintableItems = printableItems.filter(
+      it => !['printed', 'done', 'sending', 'printing', 'cancelled', 'rejected'].includes(String(it.status || '').toLowerCase())
+    );
 
-    for (const itemToPrint of printableItems) {
-      if (['printed', 'done', 'sending', 'printing', 'cancelled', 'rejected'].includes(String(itemToPrint.status || '').toLowerCase())) continue;
-
-      const itemKind = String(itemToPrint.kind || 'document_bw').toLowerCase();
+    const analyzeItemMeta = (it) => {
+      const itemKind = String(it.kind || 'document_bw').toLowerCase();
       const isPhoto = itemKind.includes('photo');
       const isReport = itemKind === 'report' || itemKind === 'reports';
       let itemColourFlag = itemKind.includes('colour') && !isPhoto;
       let isMixedSplit = false;
-
-      const cleanPrinter = (name) => {
-        const s = String(name || '').trim();
-        const lower = s.toLowerCase();
-        if (!s || ['none', 'null', 'undefined', 'unassigned', 'bw', 'bw_small', 'colour', 'colour_small', 'color', 'photo', 'passport_photo', 'both', 'default printer', 'b&w printer', 'bw printer', 'colour printer', 'color printer', 'photo printer', 'no b&w printer', 'no bw printer', 'no colour printer', 'no color printer', 'no photo printer'].includes(lower)) {
-          return '';
-        }
-        return s;
-      };
-
       let totalPagesCount = 1;
+      let bwPagesInItem = 0;
+      let colourPagesInItem = 0;
       let isPassportPhoto = false;
       let isBwPhoto = false;
       let itemPayload = {};
       try {
-        const rawPayload = typeof itemToPrint.payload === 'string' ? JSON.parse(itemToPrint.payload || '{}') : (itemToPrint.payload || {});
+        const rawPayload = typeof it.payload === 'string' ? JSON.parse(it.payload || '{}') : (it.payload || {});
         itemPayload = rawPayload?.specifications ? { ...rawPayload.specifications, ...rawPayload } : rawPayload;
         const s = itemPayload.settings || itemPayload;
-        const copies = Math.max(1, Number(s.copies || itemToPrint.quantity || 1));
+        const copies = Math.max(1, Number(s.copies || it.quantity || 1));
         const filesArr = Array.isArray(itemPayload.files) ? itemPayload.files : [];
         const explicitPaper = String(itemPayload.paper || s.paper || itemPayload.size || '').toLowerCase();
         const perFileColorModes = filesArr
@@ -1252,7 +1288,10 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         isBwPhoto = isPhoto && (
           itemColorMode === 'bw' ||
           itemColorMode.includes('b&w') ||
-          (perFileColorModes.length > 0 && perFileColorModes.every((cm) => cm === 'bw' || cm.includes('b&w')))
+          itemColorMode.includes('mono') ||
+          itemColorMode.includes('gray') ||
+          (Number(itemPayload.bwPagesCount || 0) > 0 && Number(itemPayload.colourPagesCount || 0) === 0) ||
+          (perFileColorModes.length > 0 && perFileColorModes.every((cm) => cm === 'bw' || cm.includes('b&w') || cm.includes('mono') || cm.includes('gray')))
         );
         const isExplicitA4 = explicitPaper === 'a4' && String(itemPayload.size || '').toLowerCase() !== 'passport' && String(s.photoSize || '').toLowerCase() !== 'passport';
         isPassportPhoto = isPhoto && !isBwPhoto && !isExplicitA4 && (
@@ -1281,7 +1320,6 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           totalPagesCount = copies;
         }
 
-        // Determine accurate colour vs B&W vs mixed routing for Reports & Documents
         if (isReport || !isPhoto) {
           const hasColourFiles = filesArr.some((f) => {
             const fm = String(f?.settings?.colorMode || f?.colorMode || f?.colourMode || '').toLowerCase();
@@ -1296,9 +1334,9 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
             return fm === 'bw' || fbp > 0 || (fm === 'custom' && resolveSelectedPagesCount(f) > fcp);
           });
 
+          const colCnt = Number(itemPayload.colourPagesCount || 0);
+          const bwCnt = Number(itemPayload.bwPagesCount || 0);
           if (isReport) {
-            const colCnt = Number(itemPayload.colourPagesCount || 0);
-            const bwCnt = Number(itemPayload.bwPagesCount || 0);
             if ((hasColourFiles && hasBwFiles) || (colCnt > 0 && bwCnt > 0)) {
               isMixedSplit = true;
               itemColourFlag = true;
@@ -1308,12 +1346,61 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
               itemColourFlag = false;
             }
           } else if (itemColourFlag) {
-            const colCnt = Number(itemPayload.colourPagesCount || 0);
-            const bwCnt = Number(itemPayload.bwPagesCount || 0);
             if (colCnt > 0 && bwCnt > 0) isMixedSplit = true;
+          }
+          if (isMixedSplit) {
+            bwPagesInItem = bwCnt > 0 ? bwCnt : Math.max(0, totalPagesCount - colCnt);
+            colourPagesInItem = colCnt;
+          } else if (itemColourFlag) {
+            colourPagesInItem = totalPagesCount;
+          } else {
+            bwPagesInItem = totalPagesCount;
           }
         }
       } catch (_) {}
+
+      return {
+        itemToPrint: it,
+        itemKind,
+        isPhoto,
+        isReport,
+        itemColourFlag,
+        isMixedSplit,
+        totalPagesCount,
+        bwPagesInItem,
+        colourPagesInItem,
+        isPassportPhoto,
+        isBwPhoto,
+        itemPayload,
+      };
+    };
+
+    const analyzedItems = pendingPrintableItems.map(analyzeItemMeta);
+    // Same-order consolidation: if ANY item in this order has >10p for B&W (or >10p for Colour),
+    // send ALL items of that color family in this order to the >10p printer (strictly keeping B&W->B&W and Colour->Colour).
+    const orderHasBwOver10 = analyzedItems.some(a => !a.isPhoto && a.bwPagesInItem > 10);
+    const orderHasColourOver10 = analyzedItems.some(a => !a.isPhoto && a.colourPagesInItem > 10);
+
+    for (const meta of analyzedItems) {
+      const {
+        itemToPrint,
+        itemKind,
+        isPhoto,
+        itemColourFlag,
+        isMixedSplit,
+        totalPagesCount,
+        isPassportPhoto,
+        isBwPhoto,
+      } = meta;
+
+      const cleanPrinter = (name) => {
+        const s = String(name || '').trim();
+        const lower = s.toLowerCase();
+        if (!s || ['none', 'null', 'undefined', 'unassigned', 'bw', 'bw_small', 'photo_bw', 'colour', 'colour_small', 'color', 'photo', 'passport_photo', 'both', 'default printer', 'b&w printer', 'bw printer', 'colour printer', 'color printer', 'photo printer', 'no b&w printer', 'no bw printer', 'no colour printer', 'no color printer', 'no photo printer'].includes(lower)) {
+          return '';
+        }
+        return s;
+      };
 
       const effectiveItemRole = isBwPhoto ? 'bw' : (isPassportPhoto ? 'passport_photo' : (isPhoto ? 'photo' : (isMixedSplit ? 'both' : (itemColourFlag ? 'colour' : 'bw'))));
 
@@ -1351,24 +1438,25 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         const colBig = cleanPrinter(authoritativeMapping.colour);
         const colSmall = cleanPrinter(authoritativeMapping.colour_small);
         const photoPrn = cleanPrinter(authoritativeMapping.photo);
+        const photoBwPrn = cleanPrinter(authoritativeMapping.photo_bw);
         const passportPrn = cleanPrinter(authoritativeMapping.passport_photo);
 
-        const isSmallJob = totalPagesCount <= 10;
+        const isSmallBw = !orderHasBwOver10 && totalPagesCount <= 10;
+        const isSmallColour = !orderHasColourOver10 && totalPagesCount <= 10;
         if (isBwPhoto) {
-          itemTargetPrinter = (isSmallJob && bwSmall) ? bwSmall : (bwBig || bwSmall);
+          itemTargetPrinter = photoBwPrn || (isSmallBw && bwSmall ? bwSmall : '') || bwBig || bwSmall;
         } else if (isPassportPhoto) {
-          itemTargetPrinter = passportPrn || photoPrn || (isSmallJob && colSmall ? colSmall : '') || colBig || colSmall;
+          itemTargetPrinter = passportPrn || photoPrn || (totalPagesCount <= 10 && colSmall ? colSmall : '') || colBig || colSmall;
         } else if (isPhoto) {
-          // A4 Colour Photo: prefer Photo -> small colour (<=10p) -> colour (>10p); NEVER B&W
-          itemTargetPrinter = photoPrn || (isSmallJob && colSmall ? colSmall : '') || colBig || colSmall;
+          itemTargetPrinter = photoPrn || (totalPagesCount <= 10 && colSmall ? colSmall : '') || colBig || colSmall;
         } else if (itemColourFlag) {
-          itemTargetPrinter = (isSmallJob && colSmall) ? colSmall : (colBig || colSmall);
+          itemTargetPrinter = (isSmallColour && colSmall) ? colSmall : (colBig || colSmall);
         } else {
-          itemTargetPrinter = (isSmallJob && bwSmall) ? bwSmall : (bwBig || bwSmall);
+          itemTargetPrinter = (isSmallBw && bwSmall) ? bwSmall : (bwBig || bwSmall);
         }
       }
 
-      const bwAssignedSet = new Set([authoritativeMapping.bw, authoritativeMapping.bw_small].map(cleanPrinter).filter(Boolean).map(s => s.toLowerCase()));
+      const bwAssignedSet = new Set([authoritativeMapping.bw, authoritativeMapping.bw_small, authoritativeMapping.photo_bw].map(cleanPrinter).filter(Boolean).map(s => s.toLowerCase()));
       const colourAssignedSet = new Set([authoritativeMapping.colour, authoritativeMapping.colour_small, authoritativeMapping.photo, authoritativeMapping.passport_photo].map(cleanPrinter).filter(Boolean).map(s => s.toLowerCase()));
       const printerFitsColorFamily = (name, role) => {
         const lowName = String(name || '').toLowerCase();
@@ -1436,6 +1524,8 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
         pages_done: 0,
         pages_total: 1,
         printer: itemTargetPrinter,
+        forceMainBw: orderHasBwOver10,
+        forceMainColour: orderHasColourOver10,
         targetCounterId,
         targetAgentId,
         targetStaffDeviceId: approvingStaffDeviceId,
@@ -1445,6 +1535,7 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
 
       memPrintJobs.set(printJobId, jobRecord);
       itemToPrint.status = 'sending';
+      itemToPrint._localUpdatedAt = now;
       memOrderItems.set(itemToPrint.id, itemToPrint);
       if (global.__printbk_epochs) {
         global.__printbk_epochs._jobsDirty = true;
@@ -1455,9 +1546,20 @@ router.post(['/items/:id/approve-print', '/items/:id/approve', '/orders/:id/appr
           zcql.executeZCQLQuery(
             `INSERT INTO print_jobs (id, item_id, attempt, status, pages_done, pages_total, printer, created_at, updated_at) VALUES ('${printJobId}', '${esc(itemToPrint.id)}', 1, 'queued', 0, 1, '${esc(itemTargetPrinter)}', ${now}, ${now})`
           ).catch(() => {}),
-          zcql.executeZCQLQuery(
-            `UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemToPrint.id)}'`
-          ).catch(() => {})
+          (async () => {
+            try {
+              const existingItem = await zcql.executeZCQLQuery(`SELECT id FROM order_items WHERE id = '${esc(itemToPrint.id)}' LIMIT 1`);
+              if (existingItem && existingItem.length > 0) {
+                await zcql.executeZCQLQuery(`UPDATE order_items SET status = 'sending' WHERE id = '${esc(itemToPrint.id)}'`);
+              } else {
+                const payloadDb = esc(typeof itemToPrint.payload === 'string' ? itemToPrint.payload : JSON.stringify(itemToPrint.payload || {}));
+                const refsDb = esc(typeof itemToPrint.file_refs === 'string' ? itemToPrint.file_refs : JSON.stringify(itemToPrint.file_refs || []));
+                await zcql.executeZCQLQuery(
+                  `INSERT INTO order_items (id, order_id, kind, status, payload, price, file_refs, printer_role, created_at) VALUES ('${esc(itemToPrint.id)}', '${esc(orderId)}', '${esc(itemKind)}', 'sending', '${payloadDb}', ${Number(itemToPrint.price || 0)}, '${refsDb}', '${esc(effectiveItemRole)}', ${now})`
+                );
+              }
+            } catch (_) {}
+          })()
         ]);
       }
 
@@ -1531,7 +1633,9 @@ router.post(['/items/:id/retry-print', '/items/:id/retry'], async (req, res) => 
         }
       } catch (_) {}
     }
-    if (itemRecord && ['printed', 'done', 'cancelled', 'rejected'].includes(String(itemRecord.status || '').toLowerCase())) {
+    const isManualReprint = req.body?.manualReprint === true;
+    const itemCurStatus = String(itemRecord?.status || '').toLowerCase();
+    if (itemRecord && (['done', 'cancelled', 'rejected'].includes(itemCurStatus) || (itemCurStatus === 'printed' && !isManualReprint))) {
       return res.status(409).json({ error: `Cannot retry item already in status '${itemRecord.status}'` });
     }
 
@@ -1540,6 +1644,14 @@ router.post(['/items/:id/retry-print', '/items/:id/retry'], async (req, res) => 
       if ((pj.item_id === itemId || pj.itemId === itemId) && (!prevJob || Number(pj.created_at || 0) >= Number(prevJob.created_at || 0))) {
         prevJob = pj;
       }
+    }
+    if (!prevJob && zcql) {
+      try {
+        const pjRows = await zcql.executeZCQLQuery(
+          `SELECT id, attempt, printer, created_at FROM print_jobs WHERE item_id = '${esc(itemId)}' ORDER BY created_at DESC LIMIT 1`
+        );
+        if (pjRows && pjRows.length > 0) prevJob = pjRows[0].print_jobs;
+      } catch (_) {}
     }
     const retryCounterId = String(req.staffDevice?.counterId || req.body?.counterId || req.headers?.['x-counter-id'] || prevJob?.targetCounterId || '').trim();
     const retryPrinter = String(req.body?.targetPrinter || req.body?.printerName || prevJob?.printer || '').trim();
@@ -1561,6 +1673,7 @@ router.post(['/items/:id/retry-print', '/items/:id/retry'], async (req, res) => 
       targetCounterId: retryCounterId,
       targetAgentId: retryAgentId,
       targetStaffDeviceId: String(req.headers?.['x-staff-device-id'] || req.staffDevice?.id || prevJob?.targetStaffDeviceId || ''),
+      manualReprint: isManualReprint,
       created_at: now,
       updated_at: now
     });
@@ -1569,7 +1682,10 @@ router.post(['/items/:id/retry-print', '/items/:id/retry'], async (req, res) => 
     }
 
     const it = memOrderItems.get(itemId);
-    if (it) it.status = 'sending';
+    if (it) {
+      it.status = 'sending';
+      it._localUpdatedAt = now;
+    }
 
     if (zcql) {
       await zcql.executeZCQLQuery(
@@ -1848,9 +1964,9 @@ router.post('/printers/add', async (req, res) => {
     const now = nowSec();
     const printerId = crypto.randomUUID();
     const deviceKey = String(device_id || req.headers?.['x-staff-device-id'] || req.staffDevice?.id || '').trim();
-    const isSubRole = role === 'bw_small' || role === 'colour_small' || role === 'passport_photo';
+    const isSubRole = role === 'bw_small' || role === 'colour_small' || role === 'photo_bw' || role === 'passport_photo';
 
-    const dbPrinterRole = (role === 'bw_small') ? 'bw' : (role === 'colour_small' ? 'colour' : (role === 'passport_photo' ? 'photo' : role));
+    const dbPrinterRole = (role === 'bw_small' || role === 'photo_bw') ? 'bw' : (role === 'colour_small' ? 'colour' : (role === 'passport_photo' ? 'photo' : role));
     if (zcql) {
       try {
         const existing = await zcql.executeZCQLQuery(`SELECT id FROM printers WHERE name = '${esc(printerName)}' LIMIT 1`);
@@ -1881,7 +1997,7 @@ router.post('/printers/add', async (req, res) => {
     }
 
     // Keep authoritative printer mapping scoped to THIS PC when deviceKey is provided (never clobber other PCs)
-    if (['bw', 'bw_small', 'colour', 'colour_small', 'photo', 'passport_photo'].includes(role)) {
+    if (['bw', 'bw_small', 'colour', 'colour_small', 'photo', 'photo_bw', 'passport_photo'].includes(role)) {
       const memShop = global.__printbk_shop_settings || (global.__printbk_shop_settings = {});
       let currentInfo = typeof memShop.shop_info === 'string' ? JSON.parse(memShop.shop_info || '{}') : (memShop.shop_info || {});
       if (zcql) {

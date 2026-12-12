@@ -3,6 +3,8 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import net from 'net';
+import https from 'https';
+import http from 'http';
 import crypto from 'crypto';
 import { execFile, spawn } from 'child_process';
 import { autoUpdater } from 'electron-updater';
@@ -586,6 +588,7 @@ interface CounterUpdateState {
   downloadUrl?: string;
   stableDownloadUrl?: string;
   updateFeedUrl?: string;
+  fileSizeBytes?: number;
   progress?: number;
   error?: string;
   checkedAt?: number;
@@ -657,6 +660,7 @@ async function checkForAppUpdates(manual = false): Promise<CounterUpdateState> {
           latestVersion: latestVer,
           releaseNotes: data.releaseNotes || `PrintBK Counter v${latestVer} is ready to install.`,
           fileSize: data.fileSize || undefined,
+          fileSizeBytes: Number(data.fileSizeBytes || 0) || undefined,
           sha256: data.sha256 || undefined,
           downloadUrl: data.downloadUrl || undefined,
           stableDownloadUrl: data.stableDownloadUrl || undefined,
@@ -702,6 +706,147 @@ async function checkForAppUpdates(manual = false): Promise<CounterUpdateState> {
   }
 }
 
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+    rs.on('error', reject);
+  });
+}
+
+async function streamUrlWithResume(
+  startUrl: string,
+  targetPartPath: string,
+  expectedTotalBytes: number,
+  onProgress: (pct: number) => void
+): Promise<number> {
+  let received = fs.existsSync(targetPartPath) ? fs.statSync(targetPartPath).size : 0;
+  let totalBytes = expectedTotalBytes || 0;
+  let lastPct = -1;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (totalBytes > 0 && received >= totalBytes) {
+      return received;
+    }
+    try {
+      const done = await new Promise<boolean>((resolve, reject) => {
+        const fetchWithRedirect = (currentUrl: string, redirectsLeft: number) => {
+          let settled = false;
+          const finish = (err?: Error, completed = false) => {
+            if (settled) return;
+            settled = true;
+            if (err) reject(err);
+            else resolve(completed);
+          };
+
+          const client = currentUrl.startsWith('https:') ? https : http;
+          const headers: Record<string, string> = {
+            'User-Agent': `PrintBK-Counter/${app.getVersion()}`
+          };
+          if (received > 0) {
+            headers['Range'] = `bytes=${received}-`;
+          }
+          const req = client.get(currentUrl, { headers, timeout: 45000 }, (res) => {
+            const status = res.statusCode || 0;
+            if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirectsLeft > 0) {
+              res.resume();
+              const nextUrl = new URL(res.headers.location, currentUrl).toString();
+              fetchWithRedirect(nextUrl, redirectsLeft - 1);
+              return;
+            }
+            if (status === 416 && totalBytes > 0 && received >= totalBytes) {
+              res.resume();
+              finish(undefined, true);
+              return;
+            }
+            if (status !== 200 && status !== 206) {
+              res.resume();
+              finish(new Error(`Download returned HTTP ${status}`));
+              return;
+            }
+            // If server ignored Range (200 instead of 206), restart file cleanly from byte 0
+            const appendMode = status === 206 && received > 0;
+            if (!appendMode) {
+              received = 0;
+            }
+            const cl = Number(res.headers['content-length'] || 0);
+            if (!appendMode && cl > 0) {
+              totalBytes = cl;
+            } else if (appendMode && cl > 0 && totalBytes <= 0) {
+              totalBytes = received + cl;
+            }
+
+            const ws = fs.createWriteStream(targetPartPath, { flags: appendMode ? 'a' : 'w' });
+            let inactivityTimer = setTimeout(() => {
+              res.destroy(new Error('Download stalled (45s without data)'));
+            }, 45000);
+            const resetTimer = () => {
+              clearTimeout(inactivityTimer);
+              inactivityTimer = setTimeout(() => {
+                res.destroy(new Error('Download stalled (45s without data)'));
+              }, 45000);
+            };
+
+            res.on('data', (chunk: Buffer) => {
+              resetTimer();
+              received += chunk.length;
+              if (!ws.write(chunk)) {
+                res.pause();
+                ws.once('drain', () => res.resume());
+              }
+              if (totalBytes > 0) {
+                const pct = Math.max(1, Math.min(99, Math.round((received / totalBytes) * 100)));
+                if (pct >= lastPct + 2) {
+                  lastPct = pct;
+                  onProgress(pct);
+                }
+              }
+            });
+
+            res.on('end', () => {
+              clearTimeout(inactivityTimer);
+              ws.end(() => {
+                if (totalBytes > 0 && received < totalBytes) {
+                  finish(new Error(`Stream ended early (${received}/${totalBytes} bytes)`));
+                } else {
+                  finish(undefined, true);
+                }
+              });
+            });
+
+            res.on('error', (err) => {
+              clearTimeout(inactivityTimer);
+              ws.destroy();
+              finish(err);
+            });
+
+            ws.on('error', (err) => {
+              clearTimeout(inactivityTimer);
+              res.destroy();
+              finish(err);
+            });
+          });
+
+          req.on('timeout', () => {
+            req.destroy(new Error('Connection timed out connecting to update server'));
+          });
+          req.on('error', (err) => finish(err));
+        };
+
+        fetchWithRedirect(startUrl, 8);
+      });
+      if (done) return received;
+    } catch (err: any) {
+      console.warn(`[Updater] Download attempt ${attempt + 1}/8 interrupted at ${received} bytes: ${err?.message || err}`);
+      if (attempt === 7) throw err;
+      await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
+    }
+  }
+  return received;
+}
+
 async function startCounterUpdateDownload(): Promise<CounterUpdateState> {
   if (updateDownloadInFlight) return updateDownloadInFlight;
   updateDownloadInFlight = (async () => {
@@ -724,69 +869,42 @@ async function startCounterUpdateDownload(): Promise<CounterUpdateState> {
     broadcastUpdateState({ status: 'downloading', progress: 1, error: undefined });
 
     let lastErr: Error | null = null;
-    for (const dlUrl of candidates) {
-      try {
-        const res = await robustFetch(dlUrl, { method: 'GET' }, 180000);
-        if (!res.ok) throw new Error(`Download returned HTTP ${res.status}`);
+    const expectedHash = String(counterUpdateState.sha256 || '').trim().toLowerCase();
+    const expectedBytes = Number((counterUpdateState as any).fileSizeBytes || 0);
 
-        const totalBytes = Number(res.headers.get('content-length') || 0);
-        const targetPath = path.join(
-          os.tmpdir(),
-          `PrintBK-Counter-Setup-${counterUpdateState.latestVersion || 'latest'}.exe`
+    for (const dlUrl of candidates) {
+      const targetPath = path.join(
+        os.tmpdir(),
+        `PrintBK-Counter-Setup-${counterUpdateState.latestVersion || 'latest'}.exe`
+      );
+      const targetPartPath = `${targetPath}.part`;
+      try {
+        try { if (fs.existsSync(targetPartPath)) fs.unlinkSync(targetPartPath); } catch (_) {}
+        const received = await streamUrlWithResume(
+          dlUrl,
+          targetPartPath,
+          expectedBytes,
+          (pct) => broadcastUpdateState({ status: 'downloading', progress: pct })
         );
 
-        const hash = crypto.createHash('sha256');
-        const ws = fs.createWriteStream(targetPath);
-        let received = 0;
-        let lastBroadcastPct = 0;
-
-        if (res.body && typeof (res.body as any).getReader === 'function') {
-          const reader = (res.body as any).getReader();
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value && value.length > 0) {
-              const chunk = Buffer.from(value);
-              hash.update(chunk);
-              if (!ws.write(chunk)) {
-                await new Promise<void>(resolve => ws.once('drain', resolve));
-              }
-              received += chunk.length;
-              if (totalBytes > 0) {
-                const pct = Math.max(1, Math.min(99, Math.round((received / totalBytes) * 100)));
-                if (pct >= lastBroadcastPct + 2) {
-                  lastBroadcastPct = pct;
-                  broadcastUpdateState({ status: 'downloading', progress: pct });
-                }
-              }
-            }
-          }
-        } else {
-          const buf = Buffer.from(await res.arrayBuffer());
-          hash.update(buf);
-          ws.write(buf);
-          received = buf.length;
+        if (received < 50 * 1024 * 1024) {
+          throw new Error(`Downloaded installer is incomplete (${received} bytes)`);
         }
-        await new Promise<void>((resolve, reject) => {
-          ws.on('finish', resolve);
-          ws.on('error', reject);
-          ws.end();
-        });
-
-        if (received < 1024 * 1024) {
-          throw new Error('Downloaded installer is incomplete');
-        }
-        const computedHash = hash.digest('hex').toLowerCase();
-        const expectedHash = String(counterUpdateState.sha256 || '').trim().toLowerCase();
+        const computedHash = await computeFileSha256(targetPartPath);
         if (expectedHash && expectedHash.length === 64 && computedHash !== expectedHash) {
-          try { fs.unlinkSync(targetPath); } catch (_) {}
+          try { fs.unlinkSync(targetPartPath); } catch (_) {}
           throw new Error(`Checksum mismatch (expected ${expectedHash.slice(0, 8)}, got ${computedHash.slice(0, 8)})`);
         }
 
+        if (fs.existsSync(targetPath)) {
+          try { fs.unlinkSync(targetPath); } catch (_) {}
+        }
+        fs.renameSync(targetPartPath, targetPath);
         downloadedInstallerPath = targetPath;
         return broadcastUpdateState({ status: 'downloaded', progress: 100, error: undefined });
       } catch (err: any) {
         lastErr = err;
+        try { if (fs.existsSync(targetPartPath)) fs.unlinkSync(targetPartPath); } catch (_) {}
         console.warn(`[Updater] Download failed from ${dlUrl}: ${err?.message || err}`);
       }
     }
@@ -810,10 +928,24 @@ async function installCounterUpdateNow(): Promise<{ ok: boolean; error?: string 
     return { ok: true };
   }
 
-  if (!downloadedInstallerPath || !fs.existsSync(downloadedInstallerPath)) {
+  if (!downloadedInstallerPath || !fs.existsSync(downloadedInstallerPath) || fs.statSync(downloadedInstallerPath).size < 50 * 1024 * 1024) {
+    downloadedInstallerPath = null;
     const dlState = await startCounterUpdateDownload();
-    if (dlState.status !== 'downloaded' || !downloadedInstallerPath) {
-      return { ok: false, error: dlState.error || 'Installer not ready' };
+    if (dlState.status !== 'downloaded' || !downloadedInstallerPath || !fs.existsSync(downloadedInstallerPath)) {
+      return { ok: false, error: dlState.error || 'Installer download incomplete — app kept open' };
+    }
+  }
+
+  // Final cryptographic integrity verify BEFORE closing the running Counter window
+  const expectedHash = String(counterUpdateState.sha256 || '').trim().toLowerCase();
+  if (expectedHash && expectedHash.length === 64) {
+    const actualHash = await computeFileSha256(downloadedInstallerPath);
+    if (actualHash !== expectedHash) {
+      try { fs.unlinkSync(downloadedInstallerPath); } catch (_) {}
+      downloadedInstallerPath = null;
+      const errMsg = `Checksum verification failed before install (${actualHash.slice(0, 8)})`;
+      broadcastUpdateState({ status: 'error', error: errMsg });
+      return { ok: false, error: errMsg };
     }
   }
 
@@ -821,11 +953,31 @@ async function installCounterUpdateNow(): Promise<{ ok: boolean; error?: string 
   const installerExe = downloadedInstallerPath!;
   const currentExe = process.execPath;
 
-  // Launch silent NSIS in-place upgrade that preserves paired credentials & relaunches automatically
+  // Release all app/agent process locks cleanly BEFORE running NSIS /S so the binary upgrades in place cleanly
   if (process.platform === 'win32') {
     const escPs = (p: string) => p.replace(/'/g, "''");
-    const cmd = `Start-Sleep -Milliseconds 700; Start-Process -FilePath '${escPs(installerExe)}' -ArgumentList '/S' -Wait; Start-Process -FilePath '${escPs(currentExe)}'`;
-    spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd], {
+    const installDir = path.dirname(currentExe);
+    const runnerScript = path.join(os.tmpdir(), `printbk-updater-${Date.now()}.ps1`);
+    const psBody = `
+$ErrorActionPreference = 'SilentlyContinue'
+$appPid = ${process.pid}
+$installDir = '${escPs(installDir)}'
+$installerExe = '${escPs(installerExe)}'
+$currentExe = '${escPs(currentExe)}'
+try { Wait-Process -Id $appPid -Timeout 12 } catch {}
+Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($installDir, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object {
+  try { Stop-Process -Id $_.Id -Force } catch {}
+}
+Start-Sleep -Milliseconds 600
+$proc = Start-Process -FilePath $installerExe -ArgumentList '/S' -Wait -PassThru
+Start-Sleep -Milliseconds 800
+if (Test-Path $currentExe) {
+  Start-Process -FilePath $currentExe
+}
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force
+`.trim();
+    fs.writeFileSync(runnerScript, psBody, 'utf8');
+    spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', runnerScript], {
       detached: true,
       stdio: 'ignore'
     }).unref();
@@ -837,11 +989,14 @@ async function installCounterUpdateNow(): Promise<{ ok: boolean; error?: string 
     isQuitting = true;
     supervisor?.stop();
     app.quit();
-  }, 350);
+  }, 400);
   return { ok: true };
 }
 
 // 10. IPC Handlers
+ipcMain.on('counter:get-version-sync', (event) => {
+  event.returnValue = app.getVersion();
+});
 ipcMain.on('counter:get-credentials-sync', (event) => {
   const creds = store.get();
   if (!creds.paired || !creds.staffToken || creds.staffToken.includes('9021') || (creds.agentToken && creds.agentToken.includes('9021'))) {
@@ -876,6 +1031,7 @@ ipcMain.handle('counter:get-local-printers', async () => {
     colour: s.colourPrinter || '',
     colour_small: s.colourSmallPrinter || '',
     photo: s.photoPrinter || '',
+    photo_bw: s.photoBwPrinter || '',
     passport_photo: s.passportPhotoPrinter || '',
     staffDeviceId: s.staffDeviceId || '',
     agentDeviceId: s.agentDeviceId || '',
@@ -884,7 +1040,7 @@ ipcMain.handle('counter:get-local-printers', async () => {
   };
 });
 
-ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo', specificPrinter?: string) => {
+ipcMain.handle('counter:test-print', async (_event, role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'photo_bw' | 'passport_photo', specificPrinter?: string) => {
   if (supervisor) {
     const ok = await supervisor.sendTestPrint(role || 'bw', specificPrinter);
     if (ok) {
@@ -1072,13 +1228,14 @@ ipcMain.handle('counter:repair', async () => {
   return { ok: true, message: 'Repaired auto-start registration and restarted supervisor.' };
 });
 
-ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string }) => {
+ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; photo_bw?: string; passport_photo?: string }) => {
   const existing = store.get();
   const nextBw = printers?.bw !== undefined ? printers.bw : (existing.bwPrinter || '');
   const nextBwSmall = printers?.bw_small !== undefined ? printers.bw_small : (existing.bwSmallPrinter || '');
   const nextColour = printers?.colour !== undefined ? printers.colour : (existing.colourPrinter || '');
   const nextColourSmall = printers?.colour_small !== undefined ? printers.colour_small : (existing.colourSmallPrinter || '');
   const nextPhoto = printers?.photo !== undefined ? printers.photo : (existing.photoPrinter || '');
+  const nextPhotoBw = printers?.photo_bw !== undefined ? printers.photo_bw : (existing.photoBwPrinter || '');
   const nextPassportPhoto = printers?.passport_photo !== undefined ? printers.passport_photo : (existing.passportPhotoPrinter || '');
 
   store.set({
@@ -1087,6 +1244,7 @@ ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string
     colourPrinter: nextColour,
     colourSmallPrinter: nextColourSmall,
     photoPrinter: nextPhoto,
+    photoBwPrinter: nextPhotoBw,
     passportPhotoPrinter: nextPassportPhoto
   });
 
@@ -1107,24 +1265,26 @@ ipcMain.handle('counter:update-printers', async (_event, printers: { bw?: string
         ...(printers?.colour !== undefined ? { colour: printers.colour } : {}),
         ...(printers?.colour_small !== undefined ? { colour_small: printers.colour_small } : {}),
         ...(printers?.photo !== undefined ? { photo: printers.photo } : {}),
+        ...(printers?.photo_bw !== undefined ? { photo_bw: printers.photo_bw } : {}),
         ...(printers?.passport_photo !== undefined ? { passport_photo: printers.passport_photo } : {})
       }
     }, null, 2), 'utf8');
   } catch (_) {}
 
-  const partial: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string } = {};
+  const partial: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; photo_bw?: string; passport_photo?: string } = {};
   if (printers?.bw !== undefined) partial.bw = printers.bw;
   if (printers?.bw_small !== undefined) partial.bw_small = printers.bw_small;
   if (printers?.colour !== undefined) partial.colour = printers.colour;
   if (printers?.colour_small !== undefined) partial.colour_small = printers.colour_small;
   if (printers?.photo !== undefined) partial.photo = printers.photo;
+  if (printers?.photo_bw !== undefined) partial.photo_bw = printers.photo_bw;
   if (printers?.passport_photo !== undefined) partial.passport_photo = printers.passport_photo;
   supervisor?.updatePrinters(partial);
 
   return { ok: true };
 });
 
-ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
+ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string; role?: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'photo_bw' | 'passport_photo' | 'both'; ip: string; port?: number; protocol?: 'raw' | 'lpr' }) => {
   const ip = String(payload?.ip || '').trim();
   const port = Number(payload?.port) || (payload?.protocol === 'lpr' ? 515 : 9100);
   const protocol: 'raw' | 'lpr' = payload?.protocol === 'lpr' ? 'lpr' : 'raw';
@@ -1177,6 +1337,7 @@ ipcMain.handle('counter:add-ip-printer', async (_event, payload: { name: string;
     colour: 'colourPrinter',
     colour_small: 'colourSmallPrinter',
     photo: 'photoPrinter',
+    photo_bw: 'photoBwPrinter',
     passport_photo: 'passportPhotoPrinter'
   };
   if (roleKeyMap[role]) {
@@ -1299,6 +1460,7 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
       colourPrinter: config.colourPrinter,
       colourSmallPrinter: config.colourSmallPrinter || '',
       photoPrinter: config.photoPrinter || config.colourPrinter,
+      photoBwPrinter: config.photoBwPrinter || '',
       passportPhotoPrinter: config.passportPhotoPrinter || '',
       openAtLogin: config.openAtLogin !== false
     });
@@ -1315,6 +1477,7 @@ ipcMain.handle('counter:finish-wizard', async (_event, config) => {
           colour: config.colourPrinter || '',
           colour_small: config.colourSmallPrinter || '',
           photo: config.photoPrinter || config.colourPrinter || '',
+          photo_bw: config.photoBwPrinter || '',
           passport_photo: config.passportPhotoPrinter || ''
         }
       }, null, 2), 'utf8');
@@ -1387,6 +1550,7 @@ function startAgentSupervisor() {
       colour: creds.colourPrinter,
       colour_small: creds.colourSmallPrinter,
       photo: creds.photoPrinter,
+      photo_bw: creds.photoBwPrinter,
       passport_photo: creds.passportPhotoPrinter
     }, {
       counterId: creds.counterId,
@@ -1412,6 +1576,7 @@ function startAgentSupervisor() {
     colourPrinter: creds.colourPrinter,
     colourSmallPrinter: creds.colourSmallPrinter,
     photoPrinter: creds.photoPrinter,
+    photoBwPrinter: creds.photoBwPrinter,
     passportPhotoPrinter: creds.passportPhotoPrinter,
     fetchHandler: async (url: string, options: any = {}) => {
       const res = await robustFetch(url, options, options?.timeoutMs || 20000);

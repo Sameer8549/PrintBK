@@ -197,6 +197,8 @@ export interface PrinterRoutingInput {
   isPhotoOrder: boolean;
   isPassportPhotoOrder: boolean;
   isBwPhotoOrder: boolean;
+  forceMainBw?: boolean;
+  forceMainColour?: boolean;
   jobPrinter?: string;
   profiles: {
     bw?: string;
@@ -204,6 +206,7 @@ export interface PrinterRoutingInput {
     colour?: string;
     colour_small?: string;
     photo?: string;
+    photo_bw?: string;
     passport_photo?: string;
   };
 }
@@ -212,7 +215,8 @@ export interface PrinterRoutingInput {
  * Deterministically routes a prepared PrintPart to the right physical printer.
  * Part color role ALWAYS wins over any stale job-level printer guess so Colour never
  * lands on B&W and B&W (including B&W Passport/A4 photos, custom range, and Reports)
- * never lands on Colour.
+ * never lands on Colour. When the same order contains >10p pages in a color family,
+ * forceMainBw / forceMainColour routes all items of that color family to the main (>10p) printer.
  */
 export function resolveTargetPrinterForPart(input: PrinterRoutingInput): string {
   const profileBw = sanitizePrinterName(input.profiles.bw);
@@ -220,14 +224,17 @@ export function resolveTargetPrinterForPart(input: PrinterRoutingInput): string 
   const profileColour = sanitizePrinterName(input.profiles.colour);
   const profileColourSmall = sanitizePrinterName(input.profiles.colour_small);
   const profilePhoto = sanitizePrinterName(input.profiles.photo);
+  const profilePhotoBw = sanitizePrinterName(input.profiles.photo_bw);
   const profilePassportPhoto = sanitizePrinterName(input.profiles.passport_photo);
   const jobPrinterClean = sanitizePrinterName(input.jobPrinter);
 
   const isBwPart = input.partRole === 'bw' || input.isBwPhotoOrder;
   const isPhotoPart = !isBwPart && (input.partRole === 'photo' || input.isPhotoOrder);
-  const isSmallPart = input.totalPartPages <= 10;
+  const isSmallPart = isBwPart
+    ? (!input.forceMainBw && input.totalPartPages <= 10)
+    : (!input.forceMainColour && input.totalPartPages <= 10);
 
-  const bwOnlySet = new Set([profileBw, profileBwSmall].filter(Boolean).map(n => n.toLowerCase()));
+  const bwOnlySet = new Set([profileBw, profileBwSmall, profilePhotoBw].filter(Boolean).map(n => n.toLowerCase()));
   const nonBwSet = new Set([profileColour, profileColourSmall, profilePhoto, profilePassportPhoto].filter(Boolean).map(n => n.toLowerCase()));
 
   if (isPhotoPart) {
@@ -253,6 +260,9 @@ export function resolveTargetPrinterForPart(input: PrinterRoutingInput): string 
   }
 
   if (isBwPart) {
+    if (input.isPhotoOrder && profilePhotoBw) {
+      return profilePhotoBw;
+    }
     if (isSmallPart && profileBwSmall) {
       return profileBwSmall;
     }
@@ -396,6 +406,7 @@ class PrintAgentDaemon {
           if (pp.colour !== undefined) this.config.printerProfiles.colour = sanitizePrinterName(pp.colour);
           if (pp.colour_small !== undefined) this.config.printerProfiles.colour_small = sanitizePrinterName(pp.colour_small);
           if (pp.photo !== undefined) this.config.printerProfiles.photo = sanitizePrinterName(pp.photo);
+          if (pp.photo_bw !== undefined) this.config.printerProfiles.photo_bw = sanitizePrinterName(pp.photo_bw);
           if (pp.passport_photo !== undefined) this.config.printerProfiles.passport_photo = sanitizePrinterName(pp.passport_photo);
           if (msg.ipPrinters && typeof msg.ipPrinters === 'object') {
             this.config.ipPrinters = { ...(this.config.ipPrinters || {}), ...msg.ipPrinters };
@@ -404,7 +415,7 @@ class PrintAgentDaemon {
             printerProfiles: this.config.printerProfiles,
             ...(this.config.ipPrinters ? { ipPrinters: this.config.ipPrinters } : {})
           });
-          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", colour_small="${this.config.printerProfiles.colour_small}", photo="${this.config.printerProfiles.photo}", passport_photo="${this.config.printerProfiles.passport_photo}"`);
+          logger.info(`[Agent] IPC printerProfiles updated: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", colour_small="${this.config.printerProfiles.colour_small}", photo="${this.config.printerProfiles.photo}", photo_bw="${this.config.printerProfiles.photo_bw}", passport_photo="${this.config.printerProfiles.passport_photo}"`);
           await discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => []);
           await this.sendHeartbeat().catch(() => {});
         } else if (msg?.type === 'poll_now') {
@@ -550,6 +561,7 @@ class PrintAgentDaemon {
             const nextColour = sanitizePrinterName(pm.colour);
             const nextColourSmall = sanitizePrinterName(pm.colour_small);
             const nextPhoto = sanitizePrinterName(pm.photo);
+            const nextPhotoBw = sanitizePrinterName(pm.photo_bw);
             const nextPassportPhoto = sanitizePrinterName(pm.passport_photo);
             let changed = false;
             if (nextBw && this.config.printerProfiles.bw !== nextBw) {
@@ -572,13 +584,17 @@ class PrintAgentDaemon {
               this.config.printerProfiles.photo = nextPhoto;
               changed = true;
             }
+            if (pm.photo_bw !== undefined && this.config.printerProfiles.photo_bw !== nextPhotoBw) {
+              this.config.printerProfiles.photo_bw = nextPhotoBw;
+              changed = true;
+            }
             if (pm.passport_photo !== undefined && this.config.printerProfiles.passport_photo !== nextPassportPhoto) {
               this.config.printerProfiles.passport_photo = nextPassportPhoto;
               changed = true;
             }
             if (changed) {
               saveConfig({ printerProfiles: this.config.printerProfiles });
-              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", colour_small="${this.config.printerProfiles.colour_small}", photo="${this.config.printerProfiles.photo}", passport_photo="${this.config.printerProfiles.passport_photo}"`);
+              logger.info(`[Agent] Synced printerProfiles from server: bw="${this.config.printerProfiles.bw}", bw_small="${this.config.printerProfiles.bw_small}", colour="${this.config.printerProfiles.colour}", colour_small="${this.config.printerProfiles.colour_small}", photo="${this.config.printerProfiles.photo}", photo_bw="${this.config.printerProfiles.photo_bw}", passport_photo="${this.config.printerProfiles.passport_photo}"`);
               discoverPrinters(this.config.dryRun, this.config.printerProfiles, true).catch(() => {});
             }
           }
@@ -709,6 +725,7 @@ class PrintAgentDaemon {
       itemIdRole === 'colour' ||
       itemIdRole === 'colour_small' ||
       itemIdRole === 'photo' ||
+      itemIdRole === 'photo_bw' ||
       itemIdRole === 'passport_photo' ||
       itemIdRole === 'bw' ||
       itemIdRole === 'bw_small'
@@ -720,6 +737,8 @@ class PrintAgentDaemon {
         printerName = this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
       } else if (printerName === 'bw_small' || detectedRole === 'bw_small') {
         printerName = this.config.printerProfiles.bw_small || this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
+      } else if (printerName === 'photo_bw' || detectedRole === 'photo_bw') {
+        printerName = this.config.printerProfiles.photo_bw || this.config.printerProfiles.bw_small || this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
       } else if (printerName === 'colour' || detectedRole === 'colour') {
         printerName = this.config.printerProfiles.colour || discovered.find(p => p.role === 'colour' || p.role === 'both')?.name || '';
       } else if (printerName === 'colour_small' || detectedRole === 'colour_small') {
@@ -739,6 +758,8 @@ class PrintAgentDaemon {
           printerName = this.config.printerProfiles.passport_photo || this.config.printerProfiles.photo || discovered.find(p => p.role === 'photo' || p.role === 'colour')?.name || '';
         } else if (detectedRole === 'photo' || targetPrinter === 'photo') {
           printerName = this.config.printerProfiles.photo || discovered.find(p => p.role === 'photo' || p.role === 'colour')?.name || '';
+        } else if (detectedRole === 'photo_bw' || targetPrinter === 'photo_bw') {
+          printerName = this.config.printerProfiles.photo_bw || this.config.printerProfiles.bw_small || this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
         } else if (detectedRole === 'bw_small' || targetPrinter === 'bw_small') {
           printerName = this.config.printerProfiles.bw_small || this.config.printerProfiles.bw || discovered.find(p => p.role === 'bw' || p.role === 'both')?.name || '';
         } else {
@@ -1000,7 +1021,10 @@ class PrintAgentDaemon {
         const isBwPhotoOrder = isPhotoItem && (
           itemColorMode === 'bw' ||
           itemColorMode.includes('b&w') ||
-          (perFileColorModes.length > 0 && perFileColorModes.every(cm => cm === 'bw' || cm.includes('b&w')))
+          itemColorMode.includes('mono') ||
+          itemColorMode.includes('gray') ||
+          (Number((item.payload as any)?.bwPagesCount || 0) > 0 && Number((item.payload as any)?.colourPagesCount || 0) === 0) ||
+          (perFileColorModes.length > 0 && perFileColorModes.every(cm => cm === 'bw' || cm.includes('b&w') || cm.includes('mono') || cm.includes('gray')))
         );
         const isExplicitA4Photo =
           explicitPhotoPaper === 'a4' &&
@@ -1025,8 +1049,18 @@ class PrintAgentDaemon {
           colour: this.config.printerProfiles.colour || mapping.colour,
           colour_small: this.config.printerProfiles.colour_small !== undefined && process.env.DESKTOP_SUPERVISED === 'true' ? this.config.printerProfiles.colour_small : (this.config.printerProfiles.colour_small || mapping.colour_small),
           photo: this.config.printerProfiles.photo || mapping.photo,
+          photo_bw: this.config.printerProfiles.photo_bw !== undefined && process.env.DESKTOP_SUPERVISED === 'true' ? this.config.printerProfiles.photo_bw : (this.config.printerProfiles.photo_bw || mapping.photo_bw),
           passport_photo: this.config.printerProfiles.passport_photo !== undefined && process.env.DESKTOP_SUPERVISED === 'true' ? this.config.printerProfiles.passport_photo : (this.config.printerProfiles.passport_photo || mapping.passport_photo),
         };
+
+        const jobBwTotal = finalParts
+          .filter(p => p.role === 'bw' || isBwPhotoOrder)
+          .reduce((acc, p) => acc + p.pageCount * Math.max(1, Number(p.copies || 1)), 0);
+        const jobColourTotal = finalParts
+          .filter(p => !(p.role === 'bw' || isBwPhotoOrder) && !isPhotoItem)
+          .reduce((acc, p) => acc + p.pageCount * Math.max(1, Number(p.copies || 1)), 0);
+        const forceMainBw = Boolean(job.forceMainBw || jobBwTotal > 10);
+        const forceMainColour = Boolean(job.forceMainColour || jobColourTotal > 10);
 
         for (const part of finalParts) {
           partIdx++;
@@ -1035,11 +1069,12 @@ class PrintAgentDaemon {
           const profileColour = sanitizePrinterName(scopedProfiles.colour);
           const profileColourSmall = sanitizePrinterName(scopedProfiles.colour_small);
           const profilePhoto = sanitizePrinterName(scopedProfiles.photo);
+          const profilePhotoBw = sanitizePrinterName(scopedProfiles.photo_bw);
           const profilePassportPhoto = sanitizePrinterName(scopedProfiles.passport_photo);
 
           const isBwPart = part.role === 'bw' || isBwPhotoOrder;
           const totalPartPages = part.pageCount * Math.max(1, Number(part.copies || 1));
-          const isSmallBwPart = isBwPart && totalPartPages <= 10 && Boolean(profileBwSmall);
+          const isSmallBwPart = isBwPart && !forceMainBw && totalPartPages <= 10 && Boolean(profileBwSmall);
 
           let targetPrinter = resolveTargetPrinterForPart({
             partRole: part.role,
@@ -1047,6 +1082,8 @@ class PrintAgentDaemon {
             isPhotoOrder: isPhotoItem,
             isPassportPhotoOrder,
             isBwPhotoOrder,
+            forceMainBw,
+            forceMainColour,
             jobPrinter: job.printer,
             profiles: scopedProfiles,
           });
@@ -1068,13 +1105,13 @@ class PrintAgentDaemon {
 
           if (!resolvedPrinter) {
             const profileName = isBwPart
-              ? (isSmallBwPart ? profileBwSmall : profileBw)
+              ? (isBwPhotoOrder && profilePhotoBw ? profilePhotoBw : (isSmallBwPart ? profileBwSmall : (profileBw || profileBwSmall)))
               : (part.role === 'colour'
-                ? (totalPartPages <= 10 && profileColourSmall ? profileColourSmall : (profileColour || profileColourSmall))
+                ? (!forceMainColour && totalPartPages <= 10 && profileColourSmall ? profileColourSmall : (profileColour || profileColourSmall))
                 : (part.role === 'photo'
                   ? (isPassportPhotoOrder && profilePassportPhoto
                     ? profilePassportPhoto
-                    : (profilePhoto || (totalPartPages <= 10 && profileColourSmall ? profileColourSmall : '') || profileColour || profileColourSmall))
+                    : (profilePhoto || (!forceMainColour && totalPartPages <= 10 && profileColourSmall ? profileColourSmall : '') || profileColour || profileColourSmall))
                   : profileBw));
             if (profileName) {
               const profileMatch = discoveredPrinters.find(p => p.name.toLowerCase() === profileName.toLowerCase())
@@ -1084,7 +1121,7 @@ class PrintAgentDaemon {
           }
 
           if (!resolvedPrinter) {
-            const bwAssignedSet = new Set([profileBw, profileBwSmall].filter(Boolean).map(n => n.toLowerCase()));
+            const bwAssignedSet = new Set([profileBw, profileBwSmall, profilePhotoBw].filter(Boolean).map(n => n.toLowerCase()));
             const colAssignedSet = new Set([profileColour, profileColourSmall, profilePhoto, profilePassportPhoto].filter(Boolean).map(n => n.toLowerCase()));
             const desiredRole = isBwPart ? 'bw' : part.role;
             const compatibleDiscovered = discoveredPrinters.filter(p => {

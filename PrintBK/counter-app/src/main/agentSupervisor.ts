@@ -30,6 +30,7 @@ export interface AgentSupervisorOptions {
   colourPrinter?: string;
   colourSmallPrinter?: string;
   photoPrinter?: string;
+  photoBwPrinter?: string;
   passportPhotoPrinter?: string;
   fetchHandler?: (url: string, options?: any) => Promise<SupervisedFetchResponse>;
 }
@@ -74,7 +75,7 @@ export class AgentSupervisor extends EventEmitter {
     token: string,
     label?: string,
     apiBase?: string,
-    printers?: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string },
+    printers?: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; photo_bw?: string; passport_photo?: string },
     ids?: { counterId?: string; staffDeviceId?: string; agentDeviceId?: string }
   ): void {
     this.options.agentToken = token;
@@ -89,6 +90,7 @@ export class AgentSupervisor extends EventEmitter {
       if (printers.colour !== undefined) this.options.colourPrinter = printers.colour;
       if (printers.colour_small !== undefined) this.options.colourSmallPrinter = printers.colour_small;
       if (printers.photo !== undefined) this.options.photoPrinter = printers.photo;
+      if (printers.photo_bw !== undefined) this.options.photoBwPrinter = printers.photo_bw;
       if (printers.passport_photo !== undefined) this.options.passportPhotoPrinter = printers.passport_photo;
     }
     if (this.child) {
@@ -97,7 +99,7 @@ export class AgentSupervisor extends EventEmitter {
   }
 
   public updatePrinters(
-    printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string },
+    printers: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; photo_bw?: string; passport_photo?: string },
     ipPrinters?: Record<string, { ip: string; port: number; protocol: 'raw' | 'lpr' }>
   ): void {
     const partialProfiles: Record<string, string> = {};
@@ -120,6 +122,10 @@ export class AgentSupervisor extends EventEmitter {
     if (printers.photo !== undefined) {
       this.options.photoPrinter = printers.photo;
       partialProfiles.photo = printers.photo;
+    }
+    if (printers.photo_bw !== undefined) {
+      this.options.photoBwPrinter = printers.photo_bw;
+      partialProfiles.photo_bw = printers.photo_bw;
     }
     if (printers.passport_photo !== undefined) {
       this.options.passportPhotoPrinter = printers.passport_photo;
@@ -238,6 +244,7 @@ export class AgentSupervisor extends EventEmitter {
     if (this.options.colourPrinter) env.COLOUR_PRINTER = this.options.colourPrinter;
     if (this.options.colourSmallPrinter) env.COLOUR_SMALL_PRINTER = this.options.colourSmallPrinter;
     if (this.options.photoPrinter) env.PHOTO_PRINTER = this.options.photoPrinter;
+    if (this.options.photoBwPrinter) env.PHOTO_BW_PRINTER = this.options.photoBwPrinter;
     if (this.options.passportPhotoPrinter) env.PASSPORT_PHOTO_PRINTER = this.options.passportPhotoPrinter;
     if (this.options.sumatraPath) env.SUMATRA_PATH = this.options.sumatraPath;
     if (this.options.libreOfficePath) env.LIBREOFFICE_PATH = this.options.libreOfficePath;
@@ -340,7 +347,7 @@ export class AgentSupervisor extends EventEmitter {
     }
   }
 
-  public sendTestPrint(role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'passport_photo', specificPrinter?: string): Promise<boolean> {
+  public sendTestPrint(role: 'bw' | 'bw_small' | 'colour' | 'colour_small' | 'photo' | 'photo_bw' | 'passport_photo', specificPrinter?: string): Promise<boolean> {
     return new Promise((resolve) => {
       if (!this.child || !this.child.connected) {
         return resolve(false);

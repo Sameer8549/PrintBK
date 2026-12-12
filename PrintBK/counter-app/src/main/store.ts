@@ -18,6 +18,7 @@ export interface CounterStoreData {
   colourPrinter?: string;
   colourSmallPrinter?: string;
   photoPrinter?: string;
+  photoBwPrinter?: string;
   passportPhotoPrinter?: string;
   openAtLogin?: boolean;
   windowBounds?: {

@@ -477,7 +477,7 @@ function PrinterDropdownRow({
   printers?: LivePrinter[]
   onSelect?: (printerName: string) => void
   onTest: () => void
-  role?: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo" | "both"
+  role?: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "photo_bw" | "passport_photo" | "both"
   allowEmpty?: boolean
   emptyLabel?: string
 }) {
@@ -1141,6 +1141,7 @@ function PrintersSelectionPage({
   const configuredColour = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
   const configuredColourSmall = (shop as any)?.printer_mapping?.colour_small || (shop as any)?.shop_info?.printer_mapping?.colour_small || ""
   const configuredPhoto = (shop as any)?.printer_mapping?.photo || (shop as any)?.shop_info?.printer_mapping?.photo || ""
+  const configuredPhotoBw = (shop as any)?.printer_mapping?.photo_bw || (shop as any)?.shop_info?.printer_mapping?.photo_bw || ""
   const configuredPassportPhoto = (shop as any)?.printer_mapping?.passport_photo || (shop as any)?.shop_info?.printer_mapping?.passport_photo || ""
 
   const [selectedBw, setSelectedBw] = useState<string>(configuredBw)
@@ -1148,6 +1149,7 @@ function PrintersSelectionPage({
   const [selectedColour, setSelectedColour] = useState<string>(configuredColour)
   const [selectedColourSmall, setSelectedColourSmall] = useState<string>(configuredColourSmall)
   const [selectedPhoto, setSelectedPhoto] = useState<string>(configuredPhoto)
+  const [selectedPhotoBw, setSelectedPhotoBw] = useState<string>(configuredPhotoBw)
   const [selectedPassportPhoto, setSelectedPassportPhoto] = useState<string>(configuredPassportPhoto)
   const [mixedMode, setMixedMode] = useState(shop.mixed_colour_mode || "split")
   const [localSystemPrinters, setLocalSystemPrinters] = useState<LivePrinter[]>([])
@@ -1200,6 +1202,9 @@ function PrintersSelectionPage({
     if (configuredPhoto !== undefined) setSelectedPhoto(configuredPhoto)
   }, [configuredPhoto])
   useEffect(() => {
+    if (configuredPhotoBw !== undefined) setSelectedPhotoBw(configuredPhotoBw)
+  }, [configuredPhotoBw])
+  useEffect(() => {
     if (configuredPassportPhoto !== undefined) setSelectedPassportPhoto(configuredPassportPhoto)
   }, [configuredPassportPhoto])
   useEffect(() => {
@@ -1222,26 +1227,29 @@ function PrintersSelectionPage({
   const colourPrinter = selectedColour ? (allPrinters.find((p) => p.name === selectedColour) || { id: selectedColour, name: selectedColour, role: "colour", online: true }) : allPrinters.find((p) => p.role === "colour")
   const colourSmallPrinter = selectedColourSmall ? (allPrinters.find((p) => p.name === selectedColourSmall) || { id: selectedColourSmall, name: selectedColourSmall, role: "colour_small", online: true }) : null
   const photoPrinter = selectedPhoto ? (allPrinters.find((p) => p.name === selectedPhoto) || { id: selectedPhoto, name: selectedPhoto, role: "photo", online: true }) : allPrinters.find((p) => p.role === "photo")
+  const photoBwPrinter = selectedPhotoBw ? (allPrinters.find((p) => p.name === selectedPhotoBw) || { id: selectedPhotoBw, name: selectedPhotoBw, role: "photo_bw", online: true }) : null
   const passportPhotoPrinter = selectedPassportPhoto ? (allPrinters.find((p) => p.name === selectedPassportPhoto) || { id: selectedPassportPhoto, name: selectedPassportPhoto, role: "passport_photo", online: true }) : null
 
-  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo", name: string) => {
+  const handleAssignPrinter = async (role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "photo_bw" | "passport_photo", name: string) => {
     const cleanName = String(name || "").trim()
-    const isOptionalRole = role === "bw_small" || role === "colour_small" || role === "passport_photo"
+    const isOptionalRole = role === "bw_small" || role === "colour_small" || role === "photo_bw" || role === "passport_photo"
     if (!cleanName && !isOptionalRole) return
     if (role === "bw") setSelectedBw(cleanName)
     if (role === "bw_small") setSelectedBwSmall(cleanName)
     if (role === "colour") setSelectedColour(cleanName)
     if (role === "colour_small") setSelectedColourSmall(cleanName)
     if (role === "photo") setSelectedPhoto(cleanName)
+    if (role === "photo_bw") setSelectedPhotoBw(cleanName)
     if (role === "passport_photo") setSelectedPassportPhoto(cleanName)
 
-    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; passport_photo?: string } = { [role]: cleanName }
+    const partialUpdate: { bw?: string; bw_small?: string; colour?: string; colour_small?: string; photo?: string; photo_bw?: string; passport_photo?: string } = { [role]: cleanName }
     const nextMapping: Record<string, string> = {
       bw: role === "bw" ? cleanName : (selectedBw || configuredBw || bwPrinter?.name || ""),
       bw_small: role === "bw_small" ? cleanName : (selectedBwSmall || configuredBwSmall || ""),
       colour: role === "colour" ? cleanName : (selectedColour || configuredColour || colourPrinter?.name || ""),
       colour_small: role === "colour_small" ? cleanName : (selectedColourSmall || configuredColourSmall || ""),
       photo: role === "photo" ? cleanName : (selectedPhoto || configuredPhoto || photoPrinter?.name || ""),
+      photo_bw: role === "photo_bw" ? cleanName : (selectedPhotoBw || configuredPhotoBw || ""),
       passport_photo: role === "passport_photo" ? cleanName : (selectedPassportPhoto || configuredPassportPhoto || ""),
     }
 
@@ -1281,7 +1289,7 @@ function PrintersSelectionPage({
     }
   }
 
-  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "passport_photo" = "bw") => {
+  const handleTestPrint = async (printerIdOrName?: string, role: "bw" | "bw_small" | "colour" | "colour_small" | "photo" | "photo_bw" | "passport_photo" = "bw") => {
     const target = printerIdOrName || (allPrinters[0]?.name || allPrinters[0]?.id)
     if (!target) {
       setErrorMsg("No printer selected to test. Choose a printer from the dropdown first.")
@@ -1320,6 +1328,7 @@ function PrintersSelectionPage({
   const effColBig = selectedColour || colourPrinter?.name || "Not selected"
   const effColSmall = selectedColourSmall || effColBig
   const effPhotoA4 = selectedPhoto || effColSmall || effColBig
+  const effPhotoBw = selectedPhotoBw || effBwSmall
   const effPassport = selectedPassportPhoto || effPhotoA4 || effColSmall || effColBig
 
   return (
@@ -1461,8 +1470,8 @@ function PrintersSelectionPage({
           <div className="setting-card-title">
             <div>
               <span>A4 Photo (Colour) printer</span>
-              <strong><i className="status-dot" /> {photoPrinter ? (photoPrinter.online ? "Online · A4 Photo" : "Ready · A4 Photo") : selectedPhoto ? "Configured" : "None (uses Colour printer)"}</strong>
-              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>A4 Colour Photo Sheets (B&amp;W A4 Photos always go to B&amp;W printer)</small>
+              <strong><i className="status-dot" /> {photoPrinter ? (photoPrinter.online ? "Online · A4 Photo Colour" : "Ready · A4 Photo Colour") : selectedPhoto ? "Configured" : "None (uses Colour printer)"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>A4 Colour Photo Sheets (B&amp;W A4 Photos use A4 Photo B&amp;W printer)</small>
             </div>
             <Icon name="photo" size={28} />
           </div>
@@ -1475,6 +1484,29 @@ function PrintersSelectionPage({
           />
           {(selectedPhoto || photoPrinter?.name || photoPrinter?.id) && testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""] && (
             <div className="test-result success"><Icon name="check" />{testStatus[selectedPhoto || photoPrinter?.name || photoPrinter?.id || ""]}</div>
+          )}
+        </section>
+
+        <section className="setting-card printer-choice">
+          <div className="setting-card-title">
+            <div>
+              <span>A4 Photo (B&amp;W) printer</span>
+              <strong><i className="status-dot" /> {photoBwPrinter ? (photoBwPrinter.online ? "Online · A4 Photo B&W" : "Ready · A4 Photo B&W") : "Optional (uses B&W printer)"}</strong>
+              <small style={{ display: "block", fontSize: 11.5, color: "#64748b", marginTop: 2 }}>A4 Black &amp; White Photo Sheets (strictly separated from Photo Colour)</small>
+            </div>
+            <Icon name="photo" size={28} />
+          </div>
+          <PrinterDropdownRow
+            value={selectedPhotoBw || ""}
+            printers={allPrinters}
+            role="photo_bw"
+            allowEmpty={true}
+            emptyLabel="— None (use B&W printer) —"
+            onSelect={(name) => handleAssignPrinter("photo_bw", name)}
+            onTest={() => handleTestPrint(selectedPhotoBw || bwSmallPrinter?.name || bwPrinter?.name, "photo_bw")}
+          />
+          {selectedPhotoBw && testStatus[selectedPhotoBw] && (
+            <div className="test-result success"><Icon name="check" />{testStatus[selectedPhotoBw]}</div>
           )}
         </section>
 
@@ -1518,7 +1550,7 @@ function PrintersSelectionPage({
         <section className="setting-card">
           <div className="setting-card-title"><div><span>ACTIVE STRICT ROUTING TABLE</span><strong>Guaranteed destination per order type</strong></div></div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 12px", fontSize: 12.5 }}>
-            <div><strong>A4 Photo B&amp;W:</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effBwSmall}</div>
+            <div><strong>A4 Photo B&amp;W:</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effPhotoBw}</div>
             <div><strong>A4 Photo Colour:</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effPhotoA4}</div>
             <div><strong>Passport Colour (4×6&quot;):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effPassport}</div>
             <div><strong>B&amp;W (≤10p / Custom):</strong></div><div style={{ color: "#0f172a", fontWeight: 700 }}>{effBwSmall}</div>
@@ -1765,6 +1797,7 @@ function PrinterSettingsPanel({
   const configuredColour = (shop as any)?.printer_mapping?.colour || (shop as any)?.shop_info?.printer_mapping?.colour || ""
   const configuredColourSmall = (shop as any)?.printer_mapping?.colour_small || (shop as any)?.shop_info?.printer_mapping?.colour_small || ""
   const configuredPhoto = (shop as any)?.printer_mapping?.photo || (shop as any)?.shop_info?.printer_mapping?.photo || ""
+  const configuredPhotoBw = (shop as any)?.printer_mapping?.photo_bw || (shop as any)?.shop_info?.printer_mapping?.photo_bw || ""
   const configuredPassportPhoto = (shop as any)?.printer_mapping?.passport_photo || (shop as any)?.shop_info?.printer_mapping?.passport_photo || ""
 
   const handleUndo = async () => {
@@ -1836,6 +1869,7 @@ function PrinterSettingsPanel({
         colour: configuredColour || "",
         colour_small: configuredColourSmall || "",
         photo: configuredPhoto || "",
+        photo_bw: configuredPhotoBw || "",
         passport_photo: configuredPassportPhoto || "",
       }
       const payload: any = {
@@ -3849,8 +3883,26 @@ export default function App() {
   const [isCounterApp] = useState(() => isDesktopCounterApp())
   const [isPaired, setIsPaired] = useState(() => isStaffPaired())
   const [counterUpdate, setCounterUpdate] = useState<any>(null)
+  const [installedCounterVersion, setInstalledCounterVersion] = useState<string>(() => {
+    if (typeof window === "undefined") return ""
+    return String((window as any).printbkCounter?.version || "")
+  })
   const [updateModalDismissed, setUpdateModalDismissed] = useState(false)
+  const [updateActionBusy, setUpdateActionBusy] = useState(false)
   const [netToast, setNetToast] = useState<string | null>(null)
+
+  const compareSemverStr = (a?: string, b?: string) => {
+    const pa = String(a || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0)
+    const pb = String(b || "").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0)
+    const len = Math.max(pa.length, pb.length, 3)
+    for (let i = 0; i < len; i++) {
+      const av = pa[i] || 0
+      const bv = pb[i] || 0
+      if (av > bv) return 1
+      if (av < bv) return -1
+    }
+    return 0
+  }
 
   useEffect(() => {
     if (!netToast) return
@@ -3862,10 +3914,18 @@ export default function App() {
     if (typeof window === "undefined") return
     const bridge = (window as any).printbkCounter
     let unsub: (() => void) | undefined
+    if (bridge?.getAppVersion) {
+      bridge.getAppVersion().then((v: string) => {
+        if (v) setInstalledCounterVersion(String(v))
+      }).catch(() => {})
+    }
     if (bridge?.onUpdateStatus) {
       unsub = bridge.onUpdateStatus((st: any) => {
         if (st) {
           setCounterUpdate(st)
+          if (st.currentVersion && !bridge?.version && !bridge?.getAppVersion) {
+            setInstalledCounterVersion(String(st.currentVersion))
+          }
           if (st.updateAvailable && st.status === "available") {
             setUpdateModalDismissed(false)
           }
@@ -3886,6 +3946,19 @@ export default function App() {
       if (unsub) unsub()
     }
   }, [])
+
+  const effectiveInstalledVersion = installedCounterVersion || String(counterUpdate?.currentVersion || "")
+  const effectiveCounterUpdate = useMemo(() => {
+    if (!counterUpdate) return null
+    const hasNewerVersion = Boolean(counterUpdate.latestVersion) && (
+      !effectiveInstalledVersion || compareSemverStr(counterUpdate.latestVersion, effectiveInstalledVersion) > 0
+    )
+    return {
+      ...counterUpdate,
+      currentVersion: effectiveInstalledVersion || counterUpdate.currentVersion,
+      updateAvailable: Boolean(counterUpdate.updateAvailable) && hasNewerVersion,
+    }
+  }, [counterUpdate, effectiveInstalledVersion])
 
   const STUDENT_APP_VERSION = "1.0.7"
   const rawStudentUrl = typeof window !== "undefined"
@@ -3950,6 +4023,7 @@ export default function App() {
             colour: cfg.colour || "",
             colour_small: cfg.colour_small || "",
             photo: cfg.photo || "",
+            photo_bw: cfg.photo_bw || "",
             passport_photo: cfg.passport_photo || "",
           })
         }
@@ -3972,6 +4046,7 @@ export default function App() {
           colour: localPrinterConfig.colour || serverMap.colour || "",
           colour_small: localPrinterConfig.colour_small !== undefined ? localPrinterConfig.colour_small : (serverMap.colour_small || ""),
           photo: localPrinterConfig.photo || serverMap.photo || "",
+          photo_bw: localPrinterConfig.photo_bw !== undefined ? localPrinterConfig.photo_bw : (serverMap.photo_bw || ""),
           passport_photo: localPrinterConfig.passport_photo !== undefined ? localPrinterConfig.passport_photo : (serverMap.passport_photo || ""),
         }
       : serverMap
@@ -3992,12 +4067,14 @@ export default function App() {
         (scopedShop as any)?.printer_mapping?.colour,
         (scopedShop as any)?.printer_mapping?.colour_small,
         (scopedShop as any)?.printer_mapping?.photo,
+        (scopedShop as any)?.printer_mapping?.photo_bw,
         (scopedShop as any)?.printer_mapping?.passport_photo,
         (scopedShop as any)?.shop_info?.printer_mapping?.bw,
         (scopedShop as any)?.shop_info?.printer_mapping?.bw_small,
         (scopedShop as any)?.shop_info?.printer_mapping?.colour,
         (scopedShop as any)?.shop_info?.printer_mapping?.colour_small,
         (scopedShop as any)?.shop_info?.printer_mapping?.photo,
+        (scopedShop as any)?.shop_info?.printer_mapping?.photo_bw,
         (scopedShop as any)?.shop_info?.printer_mapping?.passport_photo,
       ]
         .map((n) => String(n || "").trim().toLowerCase())
@@ -4075,12 +4152,75 @@ export default function App() {
     return () => window.removeEventListener("printbk-unauthorized", handleUnauthorized)
   }, [])
 
+  const [suppressedMap, setSuppressedMap] = useState<Record<string, number>>(() => {
+    if (typeof window === "undefined") return {}
+    try {
+      const raw = window.sessionStorage.getItem("printbk_suppressed_keys")
+      if (!raw) return {}
+      const parsed = JSON.parse(raw) as Record<string, number>
+      const now = Date.now()
+      const clean: Record<string, number> = {}
+      for (const [k, exp] of Object.entries(parsed || {})) {
+        if (typeof exp === "number" && exp > now) clean[k] = exp
+      }
+      return clean
+    } catch {
+      return {}
+    }
+  })
+
+  const updateSuppressedMap = (updater: (prev: Record<string, number>) => Record<string, number>) => {
+    setSuppressedMap((prev) => {
+      const next = updater(prev)
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem("printbk_suppressed_keys", JSON.stringify(next))
+        } catch {}
+      }
+      return next
+    })
+  }
+
+  const suppressKeys = (keys: Array<string | number | undefined | null>, ttlMs = 10 * 60 * 1000) => {
+    const exp = Date.now() + ttlMs
+    const normalized = keys.map((k) => String(k || "").trim()).filter(Boolean)
+    if (normalized.length === 0) return
+    updateSuppressedMap((prev) => {
+      const now = Date.now()
+      const next: Record<string, number> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        if (v > now) next[k] = v
+      }
+      for (const k of normalized) next[k] = exp
+      return next
+    })
+  }
+
+  const unsuppressKeys = (keys: Array<string | number | undefined | null>) => {
+    const normalized = new Set(keys.map((k) => String(k || "").trim()).filter(Boolean))
+    if (normalized.size === 0) return
+    updateSuppressedMap((prev) => {
+      const next: Record<string, number> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        if (!normalized.has(k)) next[k] = v
+      }
+      return next
+    })
+  }
+
   const jobs: Job[] = useMemo(() => {
     if (overrideJobs !== null) return overrideJobs
+    const now = Date.now()
     return liveItems
-      .filter((item) => item.status !== "printed" && item.status !== "done")
+      .filter((item) => {
+        if (item.status === "printed" || item.status === "done") return false
+        const keyExp = suppressedMap[String(item.key || "")] || 0
+        const ordExp = suppressedMap[`order:${String(item.order || "")}`] || 0
+        if (keyExp > now || ordExp > now) return false
+        return true
+      })
       .map(mapLiveItemToJob)
-  }, [overrideJobs, liveItems])
+  }, [overrideJobs, liveItems, suppressedMap])
 
   const [selected, setSelected] = useState<string>("")
   const [expanded, setExpanded] = useState("")
@@ -4176,21 +4316,30 @@ export default function App() {
       }
 
       const isPrint = job.service === "bw" || job.service === "colour" || job.service === "photos" || job.service === "passport" || job.service === "report"
+      const orderItemKeys = liveItems
+        .filter((it) => it.order === job.order || it.orderId === (job.orderId || job.order))
+        .map((it) => it.key)
       if (isPrint) {
         if (job.state.includes("Error")) {
           await retryPrintItem(job.key)
         } else {
-          // Instant millisecond optimistic deletion from active counter queue
+          // Instant millisecond optimistic deletion + sticky session suppression so multi-container lag cannot resurrect printed orders
+          suppressKeys([job.key, ...orderItemKeys, `order:${job.order}`])
           setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
           await approvePrintItem(job.key, job.orderId || job.order, undefined, (scopedShop as any)?.printer_mapping)
         }
       } else {
         // Instant optimistic deletion for completed physical service items
+        suppressKeys([job.key, ...orderItemKeys, `order:${job.order}`])
         setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
         await markItemDone(job.key)
       }
       await refreshLive()
     } catch (err: any) {
+      const orderItemKeys = liveItems
+        .filter((it) => it.order === job.order || it.orderId === (job.orderId || job.order))
+        .map((it) => it.key)
+      unsuppressKeys([job.key, ...orderItemKeys, `order:${job.order}`])
       setNetToast(err?.message ? `Network issue: ${err.message} — retrying live sync.` : "Low connectivity — action could not complete. Please retry.")
       await refreshLive()
     } finally {
@@ -4200,19 +4349,24 @@ export default function App() {
 
   const handleRejectOrder = async (job: Job, reason: string) => {
     // Instant optimistic deletion from active counter queue
+    const orderItemKeys = liveItems
+      .filter((it) => it.order === job.order || it.orderId === (job.orderId || job.order))
+      .map((it) => it.key)
+    suppressKeys([job.key, ...orderItemKeys, `order:${job.order}`])
     setLiveItems((prev) => prev.filter((it) => it.key !== job.key && it.order !== job.order))
     try {
       await rejectOrder(job.orderId || job.order, reason)
       setExpanded("")
       await refreshLive()
     } catch (_) {
+      unsuppressKeys([job.key, ...orderItemKeys, `order:${job.order}`])
       await refreshLive()
     }
   }
 
   const handlePrintAgain = async (item: RecentPrint) => {
     try {
-      await retryPrintItem(item.key)
+      await retryPrintItem(item.key, true)
       setRecentOpen(false)
       await refreshLive()
     } catch (_) {}
@@ -4315,7 +4469,7 @@ export default function App() {
         online={isLiveOnline || activePrinters.some((p) => p.online)}
         refreshing={isRefreshingLive}
         onRefresh={() => { refreshLive() }}
-        updateInfo={counterUpdate}
+        updateInfo={effectiveCounterUpdate}
         onOpenUpdate={() => setUpdateModalDismissed(false)}
         view={view}
         onPrinters={() => { setView("printers"); setExpanded(""); setHistoryJob(null) }}
@@ -4480,7 +4634,7 @@ export default function App() {
       />
       {!shopOpen && <div className="closed-overlay"><div><span>SHOP CLOSED</span><strong>Orders are paused</strong><p>Open the shop from the top bar when you’re ready.</p></div></div>}
 
-      {counterUpdate?.updateAvailable && (!updateModalDismissed || counterUpdate.status === "downloading" || counterUpdate.status === "installing") && (
+      {effectiveCounterUpdate?.updateAvailable && (!updateModalDismissed || effectiveCounterUpdate.status === "downloading" || effectiveCounterUpdate.status === "installing") && (
         <div
           role="dialog"
           aria-modal="true"
@@ -4515,67 +4669,82 @@ export default function App() {
                 NEW COUNTER UPDATE AVAILABLE
               </span>
               <span style={{ fontSize: 12, fontWeight: 700, color: "#475569" }}>
-                v{counterUpdate.currentVersion} → v{counterUpdate.latestVersion}
+                v{effectiveCounterUpdate.currentVersion} → v{effectiveCounterUpdate.latestVersion}
               </span>
             </div>
             <strong style={{ fontSize: 20, color: "#0b1020" }}>
-              PrintBK Counter v{counterUpdate.latestVersion}
+              PrintBK Counter v{effectiveCounterUpdate.latestVersion}
             </strong>
             <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: "#334155" }}>
-              {counterUpdate.releaseNotes || "Includes latest bug fixes, printer speedups, and stability updates. Installs in place while keeping your printers paired."}
+              {effectiveCounterUpdate.releaseNotes || "Includes latest bug fixes, printer speedups, and stability updates. Installs in place while keeping your printers paired."}
             </p>
-            {counterUpdate.fileSize && (
+            {effectiveCounterUpdate.fileSize && (
               <div style={{ fontSize: 12, color: "#64748b", fontWeight: 600 }}>
-                Package size: {counterUpdate.fileSize} · Automatic in-app installer
+                Package size: {effectiveCounterUpdate.fileSize} · Automatic in-app installer
               </div>
             )}
 
-            {(counterUpdate.status === "downloading" || counterUpdate.status === "downloaded" || counterUpdate.status === "installing") && (
+            {(effectiveCounterUpdate.status === "downloading" || effectiveCounterUpdate.status === "downloaded" || effectiveCounterUpdate.status === "installing") && (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <div style={{ height: 10, borderRadius: 999, background: "#e2e8f0", overflow: "hidden", border: "1px solid #cbd5e1" }}>
-                  <div style={{ width: `${counterUpdate.progress || (counterUpdate.status === "downloaded" ? 100 : 12)}%`, height: "100%", background: "#16a34a", transition: "width 0.25s ease" }} />
+                  <div style={{ width: `${effectiveCounterUpdate.progress || (effectiveCounterUpdate.status === "downloaded" ? 100 : 12)}%`, height: "100%", background: "#16a34a", transition: "width 0.25s ease" }} />
                 </div>
                 <span style={{ fontSize: 12, fontWeight: 700, color: "#15803d" }}>
-                  {counterUpdate.status === "downloading"
-                    ? `Downloading update… ${counterUpdate.progress || 0}%`
-                    : counterUpdate.status === "downloaded"
+                  {effectiveCounterUpdate.status === "downloading"
+                    ? `Downloading update… ${effectiveCounterUpdate.progress || 0}%`
+                    : effectiveCounterUpdate.status === "downloaded"
                       ? "✓ Update downloaded and SHA-256 verified! Ready to restart."
                       : "Applying update & restarting PrintBK Counter…"}
                 </span>
               </div>
             )}
 
-            {counterUpdate.status === "error" && counterUpdate.error && (
+            {effectiveCounterUpdate.status === "error" && effectiveCounterUpdate.error && (
               <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", padding: "8px 10px", borderRadius: 8, fontSize: 12, fontWeight: 600 }}>
-                Update error: {counterUpdate.error}
+                Update error: {effectiveCounterUpdate.error}
               </div>
             )}
 
             <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 6 }}>
-              {counterUpdate.status !== "downloading" && counterUpdate.status !== "installing" && (
+              {effectiveCounterUpdate.status !== "downloading" && effectiveCounterUpdate.status !== "installing" && (
                 <Button kind="ghost" onClick={() => setUpdateModalDismissed(true)}>Later</Button>
               )}
-              {counterUpdate.status === "downloaded" ? (
+              {effectiveCounterUpdate.status === "downloaded" ? (
                 <Button
                   kind="primary"
-                  onClick={() => { (window as any).printbkCounter?.installUpdate?.(); }}
-                >
-                  Restart &amp; Apply Update
-                </Button>
-              ) : counterUpdate.status !== "downloading" && counterUpdate.status !== "installing" && (
-                <Button
-                  kind="primary"
+                  disabled={updateActionBusy}
                   onClick={async () => {
-                    const bridge = (window as any).printbkCounter;
-                    if (bridge?.downloadUpdate) {
-                      const st = await bridge.downloadUpdate();
-                      if (st?.status === "downloaded" && bridge?.installUpdate) {
-                        await bridge.installUpdate();
-                      }
+                    if (updateActionBusy) return
+                    setUpdateActionBusy(true)
+                    try {
+                      await (window as any).printbkCounter?.installUpdate?.()
+                    } finally {
+                      setUpdateActionBusy(false)
                     }
                   }}
                 >
-                  Download &amp; Install v{counterUpdate.latestVersion}
+                  Restart &amp; Apply Update
+                </Button>
+              ) : effectiveCounterUpdate.status !== "downloading" && effectiveCounterUpdate.status !== "installing" && (
+                <Button
+                  kind="primary"
+                  disabled={updateActionBusy}
+                  onClick={async () => {
+                    if (updateActionBusy) return
+                    const bridge = (window as any).printbkCounter
+                    if (!bridge?.downloadUpdate) return
+                    setUpdateActionBusy(true)
+                    try {
+                      const st = await bridge.downloadUpdate()
+                      if (st?.status === "downloaded" && !st?.error && bridge?.installUpdate) {
+                        await bridge.installUpdate()
+                      }
+                    } finally {
+                      setUpdateActionBusy(false)
+                    }
+                  }}
+                >
+                  Download &amp; Install v{effectiveCounterUpdate.latestVersion}
                 </Button>
               )}
             </div>

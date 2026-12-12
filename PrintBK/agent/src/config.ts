@@ -64,6 +64,7 @@ const DEFAULT_CONFIG: AgentConfig = {
     colour: process.env.COLOUR_PRINTER || '',
     colour_small: process.env.COLOUR_SMALL_PRINTER || '',
     photo: process.env.PHOTO_PRINTER || '',
+    photo_bw: process.env.PHOTO_BW_PRINTER || '',
     passport_photo: process.env.PASSPORT_PHOTO_PRINTER || ''
   }
 };
@@ -114,6 +115,7 @@ export function loadConfig(cliArgs: string[] = process.argv.slice(2)): AgentConf
       colour: (isSupervised ? process.env.COLOUR_PRINTER : undefined) || fileConfig.printerProfiles?.colour || process.env.COLOUR_PRINTER || DEFAULT_CONFIG.printerProfiles.colour || '',
       colour_small: (isSupervised ? process.env.COLOUR_SMALL_PRINTER : undefined) || fileConfig.printerProfiles?.colour_small || process.env.COLOUR_SMALL_PRINTER || DEFAULT_CONFIG.printerProfiles.colour_small || '',
       photo: (isSupervised ? process.env.PHOTO_PRINTER : undefined) || fileConfig.printerProfiles?.photo || process.env.PHOTO_PRINTER || DEFAULT_CONFIG.printerProfiles.photo || '',
+      photo_bw: (isSupervised ? process.env.PHOTO_BW_PRINTER : undefined) || fileConfig.printerProfiles?.photo_bw || process.env.PHOTO_BW_PRINTER || DEFAULT_CONFIG.printerProfiles.photo_bw || '',
       passport_photo: (isSupervised ? process.env.PASSPORT_PHOTO_PRINTER : undefined) || fileConfig.printerProfiles?.passport_photo || process.env.PASSPORT_PHOTO_PRINTER || DEFAULT_CONFIG.printerProfiles.passport_photo || ''
     },
     agentToken: tokenCli || (isSupervised && process.env.AGENT_TOKEN) || resolvedToken,

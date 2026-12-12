@@ -24,6 +24,7 @@ function inferRole(name: string, fallbackProfiles?: Record<string, string>): 'bw
   if (fallbackProfiles) {
     if (fallbackProfiles.bw && fallbackProfiles.bw.trim().toLowerCase() === lower) return 'bw';
     if (fallbackProfiles.bw_small && fallbackProfiles.bw_small.trim().toLowerCase() === lower) return 'bw';
+    if (fallbackProfiles.photo_bw && fallbackProfiles.photo_bw.trim().toLowerCase() === lower) return 'bw';
     if (fallbackProfiles.colour && fallbackProfiles.colour.trim().toLowerCase() === lower) return 'colour';
     if (fallbackProfiles.colour_small && fallbackProfiles.colour_small.trim().toLowerCase() === lower) return 'colour';
     if (fallbackProfiles.photo && fallbackProfiles.photo.trim().toLowerCase() === lower) return 'photo';
@@ -50,6 +51,7 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
     colour: fallbackProfiles?.colour || '',
     colour_small: fallbackProfiles?.colour_small || '',
     photo: fallbackProfiles?.photo || '',
+    photo_bw: fallbackProfiles?.photo_bw || '',
     passport_photo: fallbackProfiles?.passport_photo || ''
   });
 
@@ -154,7 +156,7 @@ export async function discoverPrinters(dryRun = false, fallbackProfiles?: Record
     if (!clean) continue;
     const mappedRole: 'bw' | 'colour' | 'photo' | 'both' =
       (role === 'colour' || role === 'colour_small') ? 'colour'
-        : (role === 'bw' || role === 'bw_small') ? 'bw'
+        : (role === 'bw' || role === 'bw_small' || role === 'photo_bw') ? 'bw'
           : (role === 'photo' || role === 'passport_photo') ? 'photo'
             : 'both';
     results.push({

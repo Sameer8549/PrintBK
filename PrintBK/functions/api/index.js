@@ -1437,7 +1437,20 @@ app.post('/orders', async (req, res) => {
         rawFileRefs = resolvedCloudId ? [resolvedCloudId] : (item.specifications?.fileId ? [item.specifications.fileId] : []);
       }
 
-      const payloadStr = esc(JSON.stringify(item.specifications || {}));
+      const compactSpecs = (() => {
+        const prune = (obj) => {
+          if (!obj || typeof obj !== 'object') return obj;
+          if (Array.isArray(obj)) return obj.map(prune);
+          const out = {};
+          for (const [k, v] of Object.entries(obj)) {
+            if (['pagePreviewUrls', 'pageDataUrls', 'previewUrl', 'thumbUrl', 'dataUrl', 'rawFile'].includes(k)) continue;
+            out[k] = typeof v === 'object' ? prune(v) : v;
+          }
+          return out;
+        };
+        return prune(item.specifications || {});
+      })();
+      const payloadStr = esc(JSON.stringify(compactSpecs));
       const price = Number(item.computedPricing?.lineTotal || 0);
       const fileRefs = esc(JSON.stringify(rawFileRefs));
       const spColor = String(item.specifications?.colorMode || item.specifications?.colourMode || '').toLowerCase();
@@ -1452,7 +1465,7 @@ app.post('/orders', async (req, res) => {
         order_number: orderNumber,
         kind,
         status: itemStatus,
-        payload: JSON.stringify(item.specifications || {}),
+        payload: JSON.stringify(compactSpecs),
         price,
         file_refs: JSON.stringify(rawFileRefs),
         printer_role: printerRole,
@@ -2336,14 +2349,19 @@ async function setCachedQueue(catalystApp, queueData, expiryHours = 1) {
   const currentEpoch = `${memEpochs.config}-${memEpochs.queue}-${memEpochs.printers}-${memEpochs.jobs}`;
   const isClosed = queueData?.open === false;
   const hasActiveOrders = Array.isArray(queueData?.items) && queueData.items.length > 0;
-  // Keep warm RAM cache for 15-20s when open (300s closed) so multi-container setups sync quickly while saving >95% ZCQL scans; mutations invalidate in 0ms
-  const ttlSec = isClosed ? 300 : (hasActiveOrders ? 15 : 20);
+  // NEVER cache non-empty active order queues in multi-container RAM or Catalyst Cache,
+  // so approved/printed items never reappear from a sibling container or stale cache.
+  if (hasActiveOrders) {
+    memQueueCache = null;
+    memQueueCacheExpires = 0;
+    return;
+  }
+  const ttlSec = isClosed ? 120 : 10;
   memQueueCache = queueData;
   memQueueCacheEpoch = currentEpoch;
   memQueueCacheExpires = now + ttlSec;
 
-  // Skip external Catalyst Cache writes on every poll unless needed for active multi-container warm-up
-  if (!hasActiveOrders) return;
+  if (!isClosed) return;
   try {
     if (!catalystApp) return;
     const cache = catalystApp.cache();
@@ -2364,7 +2382,6 @@ async function invalidateCachedQueue(catalystApp, domain = 'queue') {
   memQueueCacheEpoch = 0;
   bumpEpoch(domain === 'all' ? 'all' : 'queue');
   memEpochs._jobsDirty = true;
-  if (!catalystCachePopulated) return;
   catalystCachePopulated = false;
   try {
     if (!catalystApp) return;

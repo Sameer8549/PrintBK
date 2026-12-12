@@ -421,7 +421,110 @@ async function runUnitTests() {
     '',
     'Zero cross-color tolerance: B&W job returns empty instead of falling back to Colour/Photo printer'
   );
-  console.log('  ✓ Complete Passport, A4 Photo B&W/Colour, Custom Range, Split Colour, Report, and Zero Cross-Color matrix verified');
+
+  // 8F: Dedicated A4 Photo B&W printer (photo_bw) + zero cross-routing
+  const profilesWithPhotoBw = {
+    ...profiles,
+    photo_bw: 'Canon-Photo-BW',
+  };
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'bw',
+      totalPartPages: 2,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: true,
+      jobPrinter: 'Epson-Photo-A4',
+      profiles: profilesWithPhotoBw,
+    }),
+    'Canon-Photo-BW',
+    'A4 Photo B&W must route STRICTLY to dedicated A4 Photo (B&W) printer when configured'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'photo',
+      totalPartPages: 2,
+      isPhotoOrder: true,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      jobPrinter: 'Canon-Photo-BW',
+      profiles: profilesWithPhotoBw,
+    }),
+    'Epson-Photo-A4',
+    'A4 Photo Colour must route STRICTLY to A4 Photo Colour printer even if jobPrinter said photo_bw'
+  );
+
+  // 8G: Same-order mixed page count consolidation (forceMainBw / forceMainColour, strictly within color family)
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'bw',
+      totalPartPages: 4,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      forceMainBw: true,
+      forceMainColour: false,
+      jobPrinter: 'HP-BW-Small',
+      profiles: profilesWithPhotoBw,
+    }),
+    'HP-BW-Main',
+    '4p B&W part in an order with >10p B&W consolidates onto Main B&W (>10p) printer'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'colour',
+      totalPartPages: 4,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      forceMainBw: true,
+      forceMainColour: false,
+      jobPrinter: 'Canon-Colour-Small',
+      profiles: profilesWithPhotoBw,
+    }),
+    'Canon-Colour-Small',
+    'forceMainBw must NEVER push a Colour <=10p part onto B&W or Main Colour printer'
+  );
+  assert.strictEqual(
+    resolveTargetPrinterForPart({
+      partRole: 'colour',
+      totalPartPages: 3,
+      isPhotoOrder: false,
+      isPassportPhotoOrder: false,
+      isBwPhotoOrder: false,
+      forceMainBw: false,
+      forceMainColour: true,
+      jobPrinter: 'Canon-Colour-Small',
+      profiles: profilesWithPhotoBw,
+    }),
+    'Epson-Colour-Main',
+    '3p Colour part in an order with >10p Colour consolidates onto Main Colour (>10p) printer'
+  );
+
+  // 8H: Forced PDF Orientation (Landscape & Portrait) normalization via processDocumentLayout
+  const { PDFDocument: CheckPdfDoc } = require('pdf-lib');
+  const mixedOrientSrc = await CheckPdfDoc.create();
+  mixedOrientSrc.addPage([595.28, 841.89]).drawText('Portrait Source Page');
+  const mixedOrientBytes = Buffer.from(await mixedOrientSrc.save());
+  const forcedLandscape = await processDocumentLayout(
+    mixedOrientBytes,
+    { kind: 'document', paper: 'A4', orientation: 'landscape', colorMode: 'bw' } as any
+  );
+  const outLandDoc = await CheckPdfDoc.load(forcedLandscape.parts[0].pdfBytes);
+  const landSize = outLandDoc.getPage(0).getSize();
+  assert.ok(landSize.width > landSize.height, `Forced landscape PDF page must have width > height, got ${landSize.width}x${landSize.height}`);
+
+  const landSrcDoc = await CheckPdfDoc.create();
+  landSrcDoc.addPage([841.89, 595.28]).drawText('Landscape Source Page');
+  const landSrcBytes = Buffer.from(await landSrcDoc.save());
+  const forcedPortrait = await processDocumentLayout(
+    landSrcBytes,
+    { kind: 'document', paper: 'A4', orientation: 'portrait', colorMode: 'bw' } as any
+  );
+  const outPortDoc = await CheckPdfDoc.load(forcedPortrait.parts[0].pdfBytes);
+  const portSize = outPortDoc.getPage(0).getSize();
+  assert.ok(portSize.height > portSize.width, `Forced portrait PDF page must have height > width, got ${portSize.width}x${portSize.height}`);
+  console.log('  ✓ Complete Passport, A4 Photo B&W/Colour, Mixed Consolidation, Forced PDF Orientation, Custom Range, Split Colour, Report, and Zero Cross-Color matrix verified');
 
   console.log('\n🎉 All Agent Unit Tests passed successfully!\n');
 }
